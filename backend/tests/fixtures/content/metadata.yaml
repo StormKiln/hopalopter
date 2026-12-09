@@ -1,0 +1,10 @@
+collections:
+  - id: legends
+    title: Legends of Magic Woods
+    subtitle: Old stories
+    seasons:
+      - number: 1
+        title: The First Season
+        episodes:
+          6:
+            description: A kitten tale.

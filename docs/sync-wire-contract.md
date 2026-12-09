@@ -1,0 +1,169 @@
+# Sync wire contract (SyncOp JSON)
+
+Cross-language contract between `MWPCore` (`Sync/SyncOp.swift`) and the Python backend.
+
+## Envelope
+
+Every op is `{"type": <string>, "data": <object>}`. The Swift encoder emits keys sorted
+alphabetically at every level. `type` is one of `profile`, `progress`, `state`, `listen`;
+unknown types are a decode error (the Swift outbox quarantines such rows).
+
+## Fields (camelCase)
+
+| type | `data` fields |
+|---|---|
+| `profile` | `id`, `name`, `avatar` (`{"symbol","colorHex"}`), `sortOrder` (int), `updatedAt`, `deviceId`, `deleted` (bool) |
+| `progress` | `profileId`, `episodeId`, `positionSec` (number), `updatedAt`, `deviceId` |
+| `state` | `profileId`, `lastEpisodeId`, `updatedAt`, `deviceId` |
+| `listen` | `id`, `profileId`, `episodeId`, `completedAt`, `deviceId` |
+
+## Dates
+
+ISO-8601 UTC with exactly three fractional digits and a trailing `Z`, for example
+`2026-12-07T19:00:00.123Z`. Instants are floored to whole milliseconds with
+`epochMillis(t) = floor(t * 1000 + 0.001)` (the `0.001` absorbs Double representation error).
+Swift also accepts dates without fractional seconds on decode; the backend should always send
+three digits.
+
+## Last-writer-wins (profile, progress, state)
+
+For the same key (`id`; `profileId`+`episodeId`; `profileId`), compare the incoming and
+existing `(updatedAt, deviceId)`:
+
+1. Later millisecond `updatedAt` wins.
+2. On an equal millisecond, the greater `deviceId` wins, by plain ASCII (byte-wise) string comparison.
+3. If both are equal, the existing value stays.
+
+`deviceId` MUST be a lowercase ASCII UUID string, so every implementation orders it identically.
+A device never emits two different writes with the same (millisecond, `deviceId`).
+
+## Listen events
+
+Append-only and idempotent by `id`, a lowercase UUID string (Swift's default uppercase
+`UUID` encoding is converted on the wire). Replaying an event with a known `id` is a no-op.
+
+## Values
+
+`positionSec` is always finite (never NaN or infinity) and `>= 0`; the recorder clamps it to
+`0...durationSec` when the duration is known.
+
+## HTTP API
+
+API Gateway HTTP API (payload format 2.0) in front of one Lambda (`mwp.handler`). Every
+request and response body is JSON (`Content-Type: application/json`); request bodies are at
+most 1 MiB (API Gateway and Lambda also cap requests at 6 MB). Errors from the Lambda are
+`{"error": "<code>"}` (plus `index` for `invalid_op` and `device_mismatch`). Only the three routes below exist; the
+stage throttles at a burst of 20 and 10 requests per second.
+
+### Gateway-generated errors
+
+API Gateway answers some requests itself, before or instead of the Lambda, with the shape
+`{"message": "<text>"}` and **no `error` key**:
+
+- 404 `{"message": "Not Found"}` for any method or path other than the three routes.
+- 429 `{"message": "Too Many Requests"}` when the stage throttle is exceeded, or when the
+  Lambda is busy: it runs with reserved concurrency 1, so concurrent requests from several
+  devices can be throttled.
+- 500/502/503/504 (for example `{"message": "Internal Server Error"}` or
+  `{"message": "Service Unavailable"}`) for Lambda throttling, timeouts and integration failures.
+- 413 or a 5xx for a request over Lambda's 6 MB payload limit (it never reaches the handler).
+
+Clients MUST treat any non-2xx response without an `error` key by its status alone, and MUST
+retry 429, 500, 502, 503 and 504 responses and network errors with exponential backoff and
+jitter. `/sync` is safe to retry: LWW ops and listen events are idempotent.
+
+### `POST /pair/redeem` (no auth)
+
+Request `{"code": "<6-char pairing code>", "deviceName": "<1-40 code points>"}`. The code is
+case-insensitive, single use, and valid for 10 minutes. Response:
+`{"familyId", "deviceId", "token", "audioKey", "cdnBase"}`. Keep `token` secret; send it as
+`Authorization: Bearer <token>`. `cdnBase` is the CDN origin (`https://<domain>`, no trailing
+slash); append `audioKey` to every CDN URL as `?k=<audioKey>`.
+
+**Endpoints via pairing.** The app ships with no hard-coded endpoints. The pairing QR/URL is
+`mwp://pair?code=XXXXXX&api=<urlencoded API base URL>`; the app takes the sync API base URL
+from `api` and the CDN origin from `cdnBase` in this response, and persists both.
+
+**Audio key rotation.** The key is a single shared secret. The operator rotates it with
+`terraform apply -replace=random_password.audio_key`, which updates the SSM parameter and the
+CloudFront KeyValueStore. The Lambda caches the key for at most 5 minutes, and `/sync` returns
+the current key as `audioKey` on every success, so devices pick up a rotated key on their next
+sync. Until CloudFront's KVS change has propagated (typically seconds, occasionally longer) and
+the device has synced, requests with the old or new key may 403: refresh the key from `/sync`
+and retry.
+
+### `POST /pair/codes` (bearer)
+
+Empty body. Creates a pairing code for the caller's family. Response
+`{"code": "<6 chars>", "expiresAt": "<wire date>"}`.
+
+### `POST /sync` (bearer)
+
+Request `{"cursor": <int, 0 at first>, "ops": [<op>, ...]}` with at most 500 ops, each
+stamped with the caller's own `deviceId` and with a date no more than 24 h in the future.
+Response `{"applied": <int>, "changes": [<op>, ...], "cursor": <int>, "hasMore": <bool>,
+"audioKey": "<current audio key>"}`.
+`changes` holds at most 500 ops with server sequence greater than `cursor`, in order;
+`cursor` is the last one's sequence (the request cursor if there are none). While `hasMore`
+is true, call again with the new cursor (and empty `ops`). `changes` may include the caller's
+own ops; applying them again is harmless.
+
+### Error codes
+
+| HTTP | `error` | Meaning |
+|---|---|---|
+| 400 | `invalid_json` | Body is not a JSON object (or bad base64) |
+| 400 | `invalid_code` | Pairing code malformed, unknown, used or expired |
+| 400 | `invalid_device_name` | `deviceName` missing, empty after trimming, over 40 code points, or has control/format characters (ZWJ and VS16 are allowed) |
+| 400 | `invalid_cursor` | `cursor` is not an integer in `0 ..< 2^63` |
+| 400 | `invalid_ops` | `ops` is not an array |
+| 400 | `invalid_op` | Op at `index` (body `{"error": "invalid_op", "index": <i>}`) fails the contract or is dated more than 24 h ahead |
+| 400 | `device_mismatch` | Op at `index` (body `{"error": "device_mismatch", "index": <i>}`) has a `deviceId` that is not the caller's |
+| 401 | `unauthorized` | Missing, malformed, unknown or revoked bearer token |
+| 404 | `not_found` | Defensive: unknown route reached the Lambda (API Gateway normally answers first, see above) |
+| 405 | `method_not_allowed` | Defensive: known path with a method other than POST reached the Lambda |
+| 413 | `too_many_ops` | More than 500 ops |
+| 413 | `too_large` | Body over 1 MiB |
+| 429 | `rate_limited` | Too many failed redeems from this IP or overall; retry with backoff |
+| 500 | `internal` | Unexpected server error; retry with backoff |
+
+`/sync` is all-or-nothing on validation: if any op is rejected, none are applied.
+
+## Limits and string rules
+
+All length limits count Unicode code points, not UTF-16 units or grapheme clusters. Swift MUST
+use `unicodeScalars.count` (not `String.count`). Strings must not contain surrogate code points
+(U+D800 to U+DFFF); the backend rejects them in every string field.
+
+| Field | Limit |
+|---|---|
+| profile `name` | 1-60 code points |
+| avatar `symbol` | 1-64 code points |
+| ids (`id`, `profileId`, `episodeId`, `lastEpisodeId`) | 1-128 code points, no `#` |
+| avatar `colorHex` | `#RRGGBB` or `#RRGGBBAA` |
+| `sortOrder` | integer in `-2^31 ... 2^31-1` |
+| device name (`deviceName`) | 1-40 code points after NFC normalisation and trimming; no category Cc/Cf (except U+200D ZWJ and U+FE0F VS16, kept for emoji sequences), Cs, Co, Cn, Zl or Zp |
+| ops per `/sync` request | at most 500 (clients cap uploads at 100) |
+| request body | at most 1 MiB |
+
+## Client requirements
+
+- **Retry/backoff.** Retry 429, 500, 502, 503, 504 and network errors with exponential backoff
+  and jitter (see Gateway-generated errors). Other 4xx are not retried; 401 means re-pair.
+- **Decode individually.** Decode each change op on its own. Skip any that cannot be decoded
+  (unknown type, bad shape) but still advance the cursor past them.
+- **Quarantine.** On `invalid_op` or `device_mismatch`, quarantine the outbox op at `index`
+  (it will never succeed) and resend the rest; do not retry the whole batch unchanged.
+- **Paging.** While `hasMore` is true, call `/sync` again with the returned cursor and empty
+  `ops`. Persist the new cursor only after the changes it covers have been applied locally.
+- **Upload cap.** Send at most 100 ops per request (the server accepts 500).
+- **Audio key.** Take `audioKey` from every successful `/sync` and replace the stored key.
+- **Server-originated ops.** Never re-queue ops that arrived in `changes` into the outbox.
+- **Re-pair.** After re-pairing the device has a new `deviceId`: rewrite or drop outbox rows that
+  carry the old `deviceId` (the server rejects them with `device_mismatch`).
+- **Downloads.** Key downloaded audio by episode id plus `sha256`, not by `audioPath`, which
+  changes when an episode is renamed.
+- **CDN URLs.** Append `?k=<audioKey>` to every CDN URL: audio, artwork, `catalog.json` and
+  URLs handed to Cast. The CDN sends CORS headers (`Access-Control-Allow-Origin: *`, allow
+  `Range`, expose `Content-Range, Content-Length, Accept-Ranges`) and answers
+  `OPTIONS` preflights (204, at the edge) without a key, so a Cast receiver can fetch with `Range`.

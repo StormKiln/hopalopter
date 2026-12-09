@@ -1,0 +1,16 @@
+{
+  "data": [
+    {
+      "type": "apps",
+      "id": "6700000001",
+      "attributes": {
+        "name": "Magic Woods",
+        "bundleId": "com.stormkiln.magicwoodsplayer",
+        "sku": "magicwoodsplayer",
+        "primaryLocale": "en-US"
+      }
+    }
+  ],
+  "links": {"self": "https://api.appstoreconnect.apple.com/v1/apps?filter%5BbundleId%5D=com.stormkiln.magicwoodsplayer&limit=10"},
+  "meta": {"paging": {"total": 1, "limit": 10}}
+}

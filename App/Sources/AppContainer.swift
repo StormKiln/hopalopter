@@ -1,0 +1,537 @@
+import Foundation
+import MWPCore
+import MWPKit
+import Observation
+import os
+
+/// Opens the app: builds the `AppContainer`, or records that the family store couldn't be
+/// opened so the app shows a blocking error with Retry.
+@MainActor @Observable final class AppHost {
+  private(set) var container: AppContainer?
+  private(set) var openFailed = false
+
+  init() { open() }
+
+  func open() {
+    guard container == nil else { return }
+    do {
+      container = try AppContainer()
+      openFailed = false
+    } catch {
+      Logger(subsystem: "MagicWoods", category: "app")
+        .fault("family store failed to open: \(error)")
+      openFailed = true
+    }
+  }
+}
+
+/// Builds and owns every long-lived object, once, for the app's lifetime.
+@MainActor @Observable final class AppContainer {
+  let store: any FamilyStore
+  let outbox: any SyncOutbox
+  /// Sync credentials (Keychain); the sync engine reads and writes them.
+  let credentials: any SyncCredentialsStoring
+  /// Uploads this device's changes and applies the family's (see `wireSync`).
+  let sync: SyncEngine
+  /// For "Add a device" (`createPairingCode`); the engine has its own reference.
+  let syncAPI = SyncAPI()
+  /// Which API hosts pairing links may name (Info.plist `MWPAllowedAPIHosts`).
+  let pairingPolicy = PairingPolicy.fromInfoPlist()
+  @ObservationIgnored private var syncTriggers: SyncTriggers?
+  /// The id new writes carry: the server-issued one once paired, else the local Keychain id.
+  let deviceIds: DeviceIdProvider
+  /// Paired CDN + audio key; `didChange(endpoint:)` follows key rotations.
+  let networkEndpoint: NetworkContentEndpointProvider
+  private let defaults: UserDefaults
+  let catalog: CatalogStore
+  let files: FileStore
+  let downloads: DownloadManager
+  let resumer: DownloadResumer
+  let engine: PlaybackEngine
+  let audio: AppAudio
+  let profiles: ProfileService
+  let selection: ListenerSelection
+  let who: WhoListeningModel
+  let home: HomeModel
+  let nowPlaying: NowPlayingModel
+  /// The CarPlay lists (Continue, Stories, Listeners); `CarPlayTemplates` shows them.
+  let carPlay: CarPlayModel
+  /// Google Cast: the session state Now Playing shows, and the handover to and from the speaker.
+  let cast: CastSessionModel
+  @ObservationIgnored private let castBridge: GoogleCastBridge
+  @ObservationIgnored private var castController: CastController?
+
+  /// Launch work (catalog, first profile read) finished: screens can decide what to show.
+  private(set) var isReady = false
+  /// Shows "Who's listening?" full screen (launch with no saved selection).
+  var needsWhoListening = false
+  var showNowPlaying = false
+  /// Family edits are unlocked until this time (the grown-up check).
+  var grownUpUntil: Date?
+  /// Bumped when Home should reload (selection, playback or profile changes).
+  private(set) var modelsVersion = 0
+  /// Set by DEBUG `-StartScreen`; read once by the main view.
+  var startScreen: StartScreen?
+
+  // MARK: Pairing state
+
+  /// A `mwp://pair` link opened from outside the app, waiting for Family → Connect (behind the
+  /// grown-up check). Cleared when the Connect screen takes it.
+  var pendingPairingURL: URL?
+  /// The API of the last pairing link scanned or pasted in this session (for a typed code).
+  @ObservationIgnored var lastPairingApiBase: URL?
+  /// Pairing is running: profile edits are refused and playback stays unloaded.
+  private(set) var isPairing = false
+  @ObservationIgnored private var profileEditsInFlight = 0
+  /// Pairing waiting for the in-flight profile edits to finish.
+  @ObservationIgnored private var editsDrained: [CheckedContinuation<Void, Never>] = []
+  /// The Connect screen, presented from the root so it survives onboarding → main tabs.
+  var connectRequest: ConnectRequest?
+
+  struct ConnectRequest: Identifiable {
+    let id = UUID()
+    /// A link to confirm, if Connect was opened by one.
+    var url: URL?
+  }
+
+  /// A pairing link may open Connect without the grown-up check only on a never-paired device.
+  var mayConnectWithoutGrownUpCheck: Bool {
+    PairingGate.mayOpenWithoutGrownUpCheck(credentials.load())
+  }
+
+  @ObservationIgnored private var collectionModels: [String: CollectionModel] = [:]
+  @ObservationIgnored private let log = Logger(subsystem: "MagicWoods", category: "app")
+  static let allowCellularKey = "mwp.downloads.allowCellular"
+
+  /// Where this launch keeps its state: the app's own folders, or under `-UITestFixture`
+  /// (DEBUG) a temporary folder and defaults suite wiped at every launch, with the family
+  /// store in memory.
+  private struct Storage {
+    let support: URL
+    let defaults: UserDefaults
+    let filesRoot: URL
+    let storeURL: URL?
+    var credentials: any SyncCredentialsStoring = KeychainSyncCredentialsStore()
+
+    static func make() -> Storage {
+      #if DEBUG
+        if DebugLaunch.isUITestFixture {
+          let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("uitest-fixture", isDirectory: true)
+          try? FileManager.default.removeItem(at: root)
+          try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+          let suite = "mwp.uitest-fixture"
+          UserDefaults().removePersistentDomain(forName: suite)
+          // Its own Keychain item, forgotten at every launch like the rest of the fixture.
+          let credentials = KeychainSyncCredentialsStore(
+            store: KeychainStore(service: "mwp.sync.uitest-fixture"))
+          credentials.clear()
+          return Storage(
+            support: root, defaults: UserDefaults(suiteName: suite) ?? .standard,
+            filesRoot: root.appendingPathComponent("Audio", isDirectory: true), storeURL: nil,
+            credentials: credentials)
+        }
+      #endif
+      let support =
+        (try? FileManager.default.url(
+          for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil,
+          create: true)) ?? FileManager.default.temporaryDirectory
+      return Storage(
+        support: support, defaults: .standard, filesRoot: FileStore.defaultRoot(),
+        storeURL: support.appendingPathComponent("Family.store"))
+    }
+  }
+
+  /// Throws when the family store can't be opened: `AppHost` then blocks the app rather than
+  /// silently keeping everyone's places in memory for this session only.
+  init() throws {
+    let storage = Storage.make()
+    let support = storage.support
+    let defaults = storage.defaults
+    self.defaults = defaults
+    #if DEBUG
+      try DebugLaunch.simulateStoreFailureOnce()
+    #endif
+    let stack = try SwiftDataStack.make(url: storage.storeURL)
+    store = stack.store
+    outbox = stack.outbox
+    let credentials = storage.credentials
+    self.credentials = credentials
+    let deviceIds = DeviceIdProvider(local: DeviceIdentity.current(), credentials: credentials)
+    self.deviceIds = deviceIds
+    let deviceId: @MainActor () -> String = { deviceIds.resolve() }
+    let networkEndpoint = NetworkContentEndpointProvider(credentials: credentials)
+    self.networkEndpoint = networkEndpoint
+    let clock = SystemClock()
+
+    let provider: CompositeContentEndpointProvider
+    let downloadConfiguration: URLSessionConfiguration
+    #if DEBUG
+      // Paired content first; unpaired DEBUG builds fall back to the bundled DevContent.
+      provider = CompositeContentEndpointProvider([
+        networkEndpoint,
+        DevContentEndpointProvider(
+          bundleSubdirectory: DebugLaunch.isUITestFixture ? "UITestContent" : "DevContent"),
+      ])
+      // DevContent is served from file URLs, which background sessions can't fetch.
+      downloadConfiguration = .default
+    #else
+      provider = CompositeContentEndpointProvider([networkEndpoint])
+      downloadConfiguration = .background(withIdentifier: DownloadManager.backgroundIdentifier)
+    #endif
+
+    catalog = CatalogStore(
+      provider: provider,
+      cacheDirectory: support.appendingPathComponent("Catalog", isDirectory: true))
+    files = FileStore(root: storage.filesRoot)
+    downloads = DownloadManager(
+      files: files, endpoint: provider, configuration: downloadConfiguration,
+      removedCollections: RemovedCollections(defaults: defaults))
+    downloads.allowCellular = defaults.bool(forKey: Self.allowCellularKey)
+    resumer = DownloadResumer(downloads: downloads)
+    let localPlayer = AVQueueAudioPlayer()
+    engine = PlaybackEngine(
+      player: localPlayer, catalog: catalog, endpoint: provider, files: files,
+      prefetcher: downloads, store: store, outbox: outbox, deviceId: deviceId, clock: clock)
+    audio = AppAudio(engine: engine, catalog: catalog)
+    profiles = ProfileService(store: store, outbox: outbox, deviceId: deviceId, clock: clock)
+    selection = ListenerSelection(defaults: defaults)
+    // Until the first profile read completes, nothing may prune the saved selection.
+    selection.reconcile(with: [], loaded: false)
+    who = WhoListeningModel(profiles: profiles, selection: selection)
+    home = HomeModel(
+      catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
+    nowPlaying = NowPlayingModel(engine: engine, catalog: catalog, profiles: profiles)
+    carPlay = CarPlayModel(home: home, who: who, catalog: catalog, engine: engine, store: store)
+    sync = SyncEngine(
+      api: syncAPI, credentials: credentials, outbox: stack.outbox, store: store, clock: clock)
+    let castBridge = GoogleCastBridge()
+    self.castBridge = castBridge
+    cast = CastSessionModel(
+      engine: engine, castPlayer: CastAudioPlayer(remote: castBridge),
+      endpoint: provider, catalog: catalog)
+    audio.isPairing = { [weak self] in self?.isPairing ?? false }
+    wireSync()
+    wireCast()
+  }
+
+  // MARK: Cast
+
+  /// Session events go to `cast`; it hands playback to the speaker and back.
+  private func wireCast() {
+    var hooks = CastSessionModel.Hooks()
+    hooks.endSession = { [weak self] in self?.castController?.endSession() }
+    hooks.deactivateLocalAudio = { [audio] in await audio.session.deactivateIfIdle() }
+    hooks.savePoint = { [weak self] in self?.requestSync(.savePoint) }
+    // A story the speaker already plays after a relaunch is adopted for whoever is selected.
+    hooks.listeners = { [weak self] in self?.selection.selectedIds ?? [] }
+    cast.hooks = hooks
+    castController = CastController(model: cast, bridge: castBridge)
+  }
+
+  // MARK: Sync
+
+  /// Engine callbacks. They run after a run has finished, so they may request more syncs.
+  private func wireSync() {
+    sync.onPaired = { [deviceIds] deviceId in deviceIds.didPair(deviceId: deviceId) }
+    sync.onAudioKeyChanged = { [weak self] endpoint in
+      guard let self else { return }
+      // A run that finished just after "Disconnect" may still report a key: ignore it.
+      guard case .paired = self.credentials.load() else { return }
+      self.networkEndpoint.didChange(endpoint: endpoint)
+      self.cast.send(.audioKeyChanged)  // a story on the speaker reloads under the new key
+      Task { await self.contentEndpointChanged() }
+    }
+    sync.onRemoteChanges = { [weak self] in
+      guard let self else { return }
+      do {
+        try await self.who.refresh()
+      } catch {
+        self.log.error("profile read after sync failed: \(error)")
+      }
+      await self.listenersChanged()
+    }
+  }
+
+  /// The CDN or audio key changed (pairing, rotation, disconnect): reload the catalog with it
+  /// and retry downloads that failed under the old one.
+  private func contentEndpointChanged() async {
+    await catalog.reloadEndpoint()
+    if let index = catalog.index { await resumer.resume(index: index) }
+    await refreshModels()
+  }
+
+  func requestSync(_ reason: SyncReason) {
+    guard isReady else { return }
+    sync.requestSync(reason: reason)
+  }
+
+  /// The API base of the family this device is paired with, if any.
+  var pairedApiBase: URL? {
+    if case .paired(let c) = credentials.load() { return c.apiBase }
+    return nil
+  }
+
+  /// A `mwp://` link was opened: Family → Connect shows it once the grown-up check passes.
+  func openPairingURL(_ url: URL) {
+    guard url.scheme?.lowercased() == "mwp" else { return }
+    pendingPairingURL = url
+  }
+
+  /// Joins a family. Quiesces first, so no recorder or profile write is live while the device
+  /// id switches: profile edits are refused, in-flight ones finish, and the story is unloaded
+  /// (place saved) and the audio session let go. Nothing resumes afterwards.
+  ///
+  /// Returns once the device is paired (credentials saved, outbox rewritten). The family's data
+  /// then streams in through the background sync; `onRemoteChanges` refreshes the screens.
+  func pair(_ link: PairingLink, deviceName: String, replacingExisting: Bool) async throws {
+    guard !isPairing else { throw SyncEngineError.pairingInProgress }
+    isPairing = true
+    defer { isPairing = false }
+    if profileEditsInFlight > 0 {
+      await withCheckedContinuation { editsDrained.append($0) }
+    }
+    showNowPlaying = false
+    await audio.stopForPairing()
+    try await sync.pair(link, deviceName: deviceName, replacingExisting: replacingExisting)
+    isPairing = false  // the new device id is in place: edits may go on during the first drain
+    await contentEndpointChanged()
+    do {
+      try await who.refresh()
+    } catch {
+      log.error("profile read after pairing failed: \(error)")
+    }
+    await listenersChanged()
+  }
+
+  /// Forgets the family on this device. Local profiles, places and listens stay.
+  func disconnectSync() async {
+    showNowPlaying = false
+    await audio.stopForPairing()  // the next writes carry the local id again
+    sync.disconnect()
+    await contentEndpointChanged()
+  }
+
+  // MARK: Profile edits (refused while pairing; each one triggers a sync)
+
+  struct PairingInProgress: Error {}
+
+  private func profileEdit<T>(_ body: () async throws -> T) async throws -> T {
+    guard !isPairing else { throw PairingInProgress() }
+    profileEditsInFlight += 1
+    defer {
+      profileEditsInFlight -= 1
+      if profileEditsInFlight == 0 {
+        let waiters = editsDrained
+        editsDrained = []
+        for waiter in waiters { waiter.resume() }
+      }
+    }
+    let result = try await body()
+    requestSync(.profileEdit)
+    return result
+  }
+
+  func createProfile(name: String, symbol: String, colorHex: String) async throws -> Profile {
+    try await profileEdit { try await profiles.create(name: name, symbol: symbol, colorHex: colorHex) }
+  }
+
+  func updateProfile(_ p: Profile) async throws {
+    try await profileEdit { try await profiles.update(p) }
+  }
+
+  func deleteProfile(id: String) async throws {
+    try await profileEdit { try await profiles.delete(id: id) }
+  }
+
+  #if DEBUG
+    /// The current device id (for DEBUG seeding).
+    var deviceId: String { deviceIds.resolve() }
+  #endif
+
+  // MARK: Launch
+
+  private var started = false
+
+  func start() async {
+    guard !started else { return }
+    started = true
+    await catalog.load()
+    do {
+      try await who.refresh()
+    } catch {
+      log.error("profile read failed: \(error)")
+    }
+    #if DEBUG
+      await DebugLaunch.apply(to: self)
+    #endif
+    needsWhoListening = !profiles.profiles.isEmpty && who.selectedProfiles.isEmpty
+    await listenersChanged()
+    isReady = true
+    adoptDownloads()
+    sync.requestSync(reason: .launch)
+    let triggers = SyncTriggers(engine: engine) { [weak self] in self?.requestSync($0) }
+    triggers.start()
+    syncTriggers = triggers
+    #if DEBUG
+      await DebugLaunch.applyStartScreen(to: self)
+    #endif
+  }
+
+  /// Re-attaches to background downloads that kept running while the app was closed and
+  /// finishes interrupted collections (never ones the user removed).
+  private func adoptDownloads() {
+    guard let index = catalog.index else { return }
+    Task { await resumer.resume(index: index) }
+  }
+
+  /// The app became active: retry downloads that failed (at most every few minutes).
+  func didBecomeActive() {
+    guard started, isReady else { return }
+    requestSync(.foreground)
+    guard let index = catalog.index else { return }
+    Task { await resumer.resumeIfDue(index: index) }
+  }
+
+  // MARK: Changes
+
+  /// Which listener choosers are open (the phone's "Who's listening?", CarPlay's Listeners
+  /// tab): selection changes wait until the last one closes, so picking (and briefly having
+  /// nobody selected) never stops or re-records the story.
+  @ObservationIgnored private var choosing = ListenerChoosing()
+  var isChoosingListeners: Bool { choosing.isChoosing }
+  /// A chooser closed with nobody selected while the story played: it keeps its listeners
+  /// (no stop) until someone is selected or a story is started.
+  @ObservationIgnored private var holdEmptySelection = false
+
+  /// A chooser opened: a debounced change from before it must not land mid-choice.
+  func beginChoosingListeners(_ chooser: ListenerChooser = .phone) {
+    choosing.begin(chooser)
+    pendingListeners?.cancel()
+    pendingListeners = nil
+  }
+
+  /// A chooser closed: once the last one has, apply the selection once.
+  func endChoosingListeners(_ chooser: ListenerChooser = .phone) {
+    guard choosing.end(chooser) else { return }
+    holdEmptySelection = ListenerChoosing.holdsEmptySelection(
+      choosingEnded: true, isPlaying: engine.isPlaying)
+    Task { await listenersChanged() }
+  }
+
+  /// Selection or profiles changed (or launch finished): the engine follows the selection,
+  /// then models reload. With nobody (still existing) selected, a loaded story is stopped
+  /// (place saved, nothing more recorded) and "Who's listening?" is shown.
+  func listenersChanged() async {
+    who.reconcile()
+    let live = Set(profiles.profiles.filter { !$0.deleted }.map(\.id))
+    if selection.selectedIds.contains(where: live.contains) { holdEmptySelection = false }
+    switch ListenerSync.action(
+      selected: selection.selectedIds, engineListeners: engine.listeners, liveProfileIds: live,
+      profilesLoaded: who.hasLoaded, storyLoaded: engine.current != nil,
+      holdEmptySelection: holdEmptySelection, choosing: isChoosingListeners)
+    {
+    case .none: break
+    case .change(let ids): await engine.changeListeners(ids)
+    case .askWhoIsListening(let stop):
+      holdEmptySelection = false
+      if stop {
+        showNowPlaying = false
+        await engine.stop()
+      }
+      if !live.isEmpty { needsWhoListening = true }
+    }
+    await refreshModels()
+  }
+
+  @ObservationIgnored private var pendingListeners: Task<Void, Never>?
+
+  /// Called on every selection change. Ignored while "Who's listening?" is open (it applies
+  /// the result when it closes); otherwise coalesced with a short debounce.
+  func selectionDidChange() {
+    guard !isChoosingListeners else { return }
+    pendingListeners?.cancel()
+    pendingListeners = Task {
+      try? await Task.sleep(for: .milliseconds(350))
+      guard !Task.isCancelled else { return }
+      await listenersChanged()
+    }
+  }
+
+  /// Profiles were created, edited or deleted.
+  func profilesChanged() async {
+    await listenersChanged()
+  }
+
+  /// Reloads Home and tells open collection screens to reload (each refreshes itself when
+  /// `modelsVersion` changes, so off-screen collections cost nothing). Overlapping calls are
+  /// coalesced by the models.
+  func refreshModels() async {
+    modelsVersion += 1
+    await home.refresh()
+  }
+
+  /// Collection models, most recently used last; capped so old ones are let go.
+  @ObservationIgnored private var collectionOrder: [String] = []
+  static let maxCollectionModels = 4
+
+  func collectionModel(_ id: String) -> CollectionModel {
+    collectionOrder.removeAll { $0 == id }
+    collectionOrder.append(id)
+    if let model = collectionModels[id] { return model }
+    let downloads = downloads
+    let model = CollectionModel(
+      collectionId: id, catalog: catalog, engine: engine, store: store, profiles: profiles,
+      selection: selection, downloadState: { downloads.state[$0] })
+    collectionModels[id] = model
+    while collectionOrder.count > Self.maxCollectionModels {
+      collectionModels[collectionOrder.removeFirst()] = nil
+    }
+    return model
+  }
+
+  // MARK: Playback
+
+  /// Plays for the selected listeners; with nobody selected, asks who's listening instead.
+  func play(_ episodeId: String, reason: StartReason = .userSelected) async {
+    guard !isPairing else { return }
+    guard !selection.selectedIds.isEmpty else {
+      needsWhoListening = true
+      return
+    }
+    holdEmptySelection = false
+    await audio.play(episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
+  }
+
+  /// The Continue card's Play: toggles when that story is already loaded.
+  func playOrToggle(_ episodeId: String) async {
+    if engine.current?.id == episodeId, engine.isLoaded {
+      await audio.togglePlayPause()
+    } else {
+      await play(episodeId)
+    }
+  }
+
+  /// CarPlay disconnected: pause a story playing here, save its place and sync it (a save
+  /// point, like a pause on the phone).
+  func carPlayDisconnected() async {
+    await audio.pauseForCarDisconnect()
+    requestSync(.savePoint)
+  }
+
+  func setAllowCellular(_ on: Bool) {
+    downloads.allowCellular = on
+    defaults.set(on, forKey: Self.allowCellularKey)
+  }
+}
+
+enum StartScreen: String {
+  case who, home, collection, nowplaying, stories, family
+}
+
+#if DEBUG
+  extension AppContainer {
+    /// Unlocks the grown-up check (DEBUG launch arguments only).
+    func debugUnlock() { grownUpUntil = Date().addingTimeInterval(FamilyView.unlockDuration) }
+  }
+#endif

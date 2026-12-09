@@ -1,0 +1,362 @@
+import Foundation
+import MWPCore
+
+public enum SyncEngineError: Error, Equatable, Sendable {
+  /// This device already has credentials; pass `replacingExisting: true` (after the user
+  /// confirms) to pair it again.
+  case alreadyPaired
+  /// The Keychain could not be read, so we cannot tell whether the device is paired.
+  case credentialsUnavailable
+  case pairingInProgress
+}
+
+extension SyncOp {
+  /// The device that made this write.
+  var deviceId: String {
+    switch self {
+    case .profile(let v): v.deviceId
+    case .progress(let v): v.deviceId
+    case .state(let v): v.deviceId
+    case .listen(let v): v.deviceId
+    }
+  }
+}
+
+/// A pending change the server keeps refusing (so nothing queued after it goes either).
+/// Today only `device_mismatch` on an op carrying our own id: the token's device and our stored
+/// device id disagree, so every op would fail. Skipping is no fix; renewing the connection is.
+public struct StuckOp: Equatable, Sendable {
+  /// Outbox `seq` of the op.
+  public let seq: Int
+  /// The server's error code (for example `device_mismatch`).
+  public let code: String
+}
+
+/// Uploads the outbox and applies the family's changes (docs/sync-wire-contract.md, "Client
+/// requirements"). Never more than one run in flight; triggers while running coalesce into one
+/// follow-up run.
+///
+/// A run loops: take up to 100 pending ops (rewriting any whose `deviceId` is not ours first),
+/// POST them with the stored cursor, acknowledge them, apply each change through
+/// `FamilyStore.apply` (never re-queued), then save the new cursor, audio key and
+/// `lastSyncedAt`. The cursor is saved only after the whole page is applied, so a run killed in
+/// between re-applies the page next time, which is idempotent (LWW and listen ids). It goes on
+/// while the server says `hasMore` or the outbox still has ops.
+@MainActor @Observable public final class SyncEngine {
+  public static let uploadBatch = 100
+  public static let maxAttempts = 5
+
+  public private(set) var status: SyncStatus
+  /// Undecodable changes skipped since launch (diagnostics only).
+  public private(set) var skippedChanges = 0
+  /// Set when the last run stopped on an op the server refuses for a reason retrying can't fix
+  /// (head of line: nothing after it is sent). The app offers to reconnect (`disconnect`, then
+  /// `pair`). Cleared by a successful run, `pair` and `disconnect`.
+  public private(set) var stuckOp: StuckOp?
+
+  /// Called after a run that applied at least one change made by another device.
+  @ObservationIgnored public var onRemoteChanges: (@MainActor () async -> Void)?
+  /// Called when `/sync` returns an audio key different from the stored one (already saved).
+  @ObservationIgnored public var onAudioKeyChanged: (@MainActor (ContentEndpoint) -> Void)?
+  /// Called during `pair` with the server-issued device id, before the first sync. The app
+  /// switches its `DeviceIdProvider` here so new writes carry the new id.
+  @ObservationIgnored public var onPaired: (@MainActor (String) -> Void)?
+
+  @ObservationIgnored private let api: SyncAPI
+  @ObservationIgnored private let credentials: any SyncCredentialsStoring
+  @ObservationIgnored private let outbox: any SyncOutbox
+  @ObservationIgnored private let store: any FamilyStore
+  @ObservationIgnored private let clock: any WallClock
+  @ObservationIgnored private let sleeper: @Sendable (Duration) async throws -> Void
+  @ObservationIgnored private let jitter: @Sendable () -> Double
+
+  @ObservationIgnored private var runTask: Task<Void, Never>?
+  @ObservationIgnored private var rerunRequested = false
+  @ObservationIgnored private var manualRequested = false
+  @ObservationIgnored private var isPairing = false
+  /// Bumped by `pair` and `disconnect`; a run started under an older generation never saves.
+  @ObservationIgnored private var generation = 0
+  /// The token the server last answered 401 for: background triggers skip it, manual syncs retry.
+  @ObservationIgnored private var revokedToken: String?
+  /// Callbacks owed to the app, delivered by `drive()` once `runTask` is cleared.
+  @ObservationIgnored private var pendingRemoteChanges = false
+  @ObservationIgnored private var pendingEndpoint: ContentEndpoint?
+
+  public init(
+    api: SyncAPI, credentials: any SyncCredentialsStoring, outbox: any SyncOutbox,
+    store: any FamilyStore, clock: any WallClock,
+    sleeper: @escaping @Sendable (Duration) async throws -> Void = {
+      try await Task.sleep(for: $0)
+    },
+    jitter: @escaping @Sendable () -> Double = { .random(in: 0...1) }
+  ) {
+    self.api = api
+    self.credentials = credentials
+    self.outbox = outbox
+    self.store = store
+    self.clock = clock
+    self.sleeper = sleeper
+    self.jitter = jitter
+    switch credentials.load() {
+    case .paired(let c): status = .idle(lastSyncedAt: c.lastSyncedAt)
+    case .notPaired: status = .notConnected
+    case .unavailable: status = .unknown
+    }
+  }
+
+  // MARK: Triggers
+
+  /// Starts a run, or (while one is running) asks for exactly one follow-up run.
+  public func requestSync(reason: SyncReason) {
+    if reason == .manual { manualRequested = true }
+    guard !isPairing else { return }  // `pair` syncs when it is done
+    if runTask != nil {
+      rerunRequested = true
+      return
+    }
+    runTask = Task { [weak self] in await self?.drive() }
+  }
+
+  /// Requests a manual run and waits for it (and any follow-ups) to finish.
+  public func syncNow() async {
+    requestSync(reason: .manual)
+    await waitForCurrentRun()
+  }
+
+  func waitForCurrentRun() async {
+    await runTask?.value
+  }
+
+  /// Runs until no follow-up is requested, then clears `runTask` and only then calls
+  /// `onAudioKeyChanged` / `onRemoteChanges`, so those callbacks may call `requestSync` or
+  /// `syncNow` (which starts a fresh run instead of waiting on this one).
+  private func drive() async {
+    repeat {
+      rerunRequested = false
+      let manual = manualRequested
+      manualRequested = false
+      await runOnce(manual: manual)
+    } while rerunRequested && !Task.isCancelled
+    runTask = nil
+    let endpoint = pendingEndpoint
+    let remote = pendingRemoteChanges
+    pendingEndpoint = nil
+    pendingRemoteChanges = false
+    if let endpoint { onAudioKeyChanged?(endpoint) }
+    // The store changed even if a run then failed or was cancelled: let the app refresh.
+    if remote, let onRemoteChanges { await onRemoteChanges() }
+  }
+
+  // MARK: Pairing
+
+  /// Pairs this device. The caller guarantees quiescence: playback unloaded and no profile edit
+  /// in flight.
+  ///
+  /// Order, chosen so no local write can be lost:
+  /// 1. `redeem` (consumes the code).
+  /// 2. Save the credentials. If this fails, the outbox is untouched (still the local id) and
+  ///    the error is thrown; the user needs a new code.
+  /// 3. Rewrite the outbox to the server `deviceId`. A failure here is not thrown: every run
+  ///    checks each batch before upload and rewrites any op whose `deviceId` is not ours, so
+  ///    nothing is uploaded with the old id (which the server would reject and we would
+  ///    quarantine). The same check covers ops appended between these steps.
+  /// 4. `onPaired(deviceId)`, so new writes use the server id.
+  /// 5. `requestSync(.paired)` and return: the first drain (possibly many pages of the family's
+  ///    history) runs in the background, so the app is usable while it streams in.
+  ///
+  /// If redeem or the save fails, the status is restored from the stored credentials and (if
+  /// still paired) a sync is requested, since a run in flight was cancelled.
+  public func pair(_ link: PairingLink, deviceName: String, replacingExisting: Bool = false)
+    async throws
+  {
+    guard !isPairing else { throw SyncEngineError.pairingInProgress }
+    switch credentials.load() {
+    case .paired where !replacingExisting: throw SyncEngineError.alreadyPaired
+    case .unavailable where !replacingExisting: throw SyncEngineError.credentialsUnavailable
+    default: break
+    }
+    isPairing = true
+    defer { isPairing = false }
+    generation += 1
+    runTask?.cancel()
+    await runTask?.value
+
+    let creds: SyncCredentials
+    do {
+      creds = try await api.redeem(link, deviceName: deviceName)
+      try credentials.save(creds)
+    } catch {
+      // We may have cancelled a run: put the status back and sync the old credentials again.
+      isPairing = false
+      switch credentials.load() {
+      case .paired(let c):
+        status = c.token == revokedToken ? .disconnected : .idle(lastSyncedAt: c.lastSyncedAt)
+        requestSync(reason: .paired)
+      case .notPaired: status = .notConnected
+      case .unavailable: status = .unknown
+      }
+      throw error
+    }
+    revokedToken = nil
+    stuckOp = nil
+    status = .idle(lastSyncedAt: nil)
+    _ = try? await outbox.rewriteDeviceId(to: creds.deviceId)
+    onPaired?(creds.deviceId)
+    isPairing = false
+    requestSync(reason: .paired)
+  }
+
+  /// Forgets the credentials. Local profiles, places and listens stay; pending ops stay in the
+  /// outbox and are rewritten to the new device id if this device is paired again.
+  public func disconnect() {
+    generation += 1
+    runTask?.cancel()
+    credentials.clear()
+    revokedToken = nil
+    stuckOp = nil
+    status = .notConnected
+  }
+
+  // MARK: Run
+
+  private enum RunError: Error {
+    case exhausted(offline: Bool)
+    case rewriteFailed
+    case stuck(StuckOp)
+  }
+
+  private func runOnce(manual: Bool) async {
+    let start: SyncCredentials
+    switch credentials.load() {
+    case .notPaired:
+      status = .notConnected
+      return
+    case .unavailable:
+      // Never treat an unreadable Keychain as "not paired".
+      if manual { status = .error(SyncStatus.lockedText) }
+      return
+    case .paired(let c):
+      start = c
+    }
+    if start.token == revokedToken && !manual {
+      status = .disconnected
+      return
+    }
+    let gen = generation
+    status = .syncing
+    var outcome: SyncStatus?
+    do {
+      let final = try await exchange(start, generation: gen)
+      revokedToken = nil
+      if generation == gen { stuckOp = nil }
+      outcome = .idle(lastSyncedAt: final.lastSyncedAt)
+    } catch RunError.stuck(let op) {
+      if generation == gen { stuckOp = op }
+      outcome = .error(SyncStatus.stuckText)
+    } catch is CancellationError {
+      outcome = nil
+    } catch SyncAPIError.unauthorized {
+      revokedToken = start.token
+      outcome = .disconnected
+    } catch RunError.exhausted(let offline) {
+      outcome = offline ? .offline : .error(SyncStatus.unreachableText)
+    } catch {
+      outcome = .error(SyncStatus.failedText)
+    }
+    guard generation == gen else { return }  // disconnected or re-paired meanwhile
+    if let outcome {
+      status = outcome
+    } else if case .paired(let c) = credentials.load() {
+      status = .idle(lastSyncedAt: c.lastSyncedAt)
+    }
+  }
+
+  private func exchange(_ start: SyncCredentials, generation gen: Int) async throws
+    -> SyncCredentials
+  {
+    var c = start
+    var needFeed = true  // the first request always reads the feed
+    var failures = 0
+    while true {
+      try Task.checkCancellation()
+      var batch = try await outbox.pending(limit: Self.uploadBatch)
+      // Two passes: an op appended (with the old id) between a rewrite and the re-read gets
+      // the second one. Never upload a foreign id: the server would reject it for good.
+      for _ in 0..<2 where batch.contains(where: { $0.op.deviceId != c.deviceId }) {
+        _ = try await outbox.rewriteDeviceId(to: c.deviceId)
+        batch = try await outbox.pending(limit: Self.uploadBatch)
+      }
+      guard batch.allSatisfy({ $0.op.deviceId == c.deviceId }) else {
+        throw RunError.rewriteFailed
+      }
+      if batch.isEmpty && !needFeed { return c }
+
+      let response: SyncResponse
+      do {
+        response = try await api.sync(c, ops: batch.map(\.op), cursor: c.cursor)
+      } catch SyncAPIError.rejectedOp(let index, let code) {
+        // That op can never succeed; resend the rest without backoff.
+        guard batch.indices.contains(index) else { throw SyncAPIError.badResponse("bad_index") }
+        // A mismatch on an op that already carries our id means the server and our credentials
+        // disagree, not that the op is bad: don't throw local data away.
+        // It stays at the head of the queue: report it so a grown-up can reconnect the device.
+        if code == "device_mismatch" && batch[index].op.deviceId == c.deviceId {
+          throw RunError.stuck(StuckOp(seq: batch[index].seq, code: code))
+        }
+        try await outbox.quarantine(seq: batch[index].seq)
+        continue
+      } catch let e as SyncAPIError where e.isRetryable {
+        failures += 1
+        guard failures < Self.maxAttempts else {
+          throw RunError.exhausted(offline: e == .retryable("offline"))
+        }
+        try await sleeper(Self.backoff(attempt: failures - 1, jitter: jitter()))
+        continue
+      }
+      failures = 0
+
+      // The server has these ops now, whatever happens next.
+      if let last = batch.last { try await outbox.acknowledge(through: last.seq) }
+      guard response.cursor >= c.cursor, !response.hasMore || response.cursor > c.cursor else {
+        throw SyncAPIError.badResponse("cursor")
+      }
+      for raw in response.changes {
+        guard let op = try? SyncOp.decoder.decode(SyncOp.self, from: raw) else {
+          skippedChanges += 1
+          continue
+        }
+        try await store.apply(op)
+        if op.deviceId != c.deviceId { pendingRemoteChanges = true }
+      }
+
+      guard generation == gen else { throw CancellationError() }
+      var next = c
+      next.cursor = response.cursor
+      next.audioKey = response.audioKey
+      next.lastSyncedAt = clock.now()
+      try credentials.save(next)
+      let keyChanged = next.audioKey != c.audioKey
+      c = next
+      if keyChanged {
+        pendingEndpoint = ContentEndpoint(cdnBase: c.cdnBase, audioKey: c.audioKey)
+      }
+      needFeed = response.hasMore
+    }
+  }
+
+  /// `min(60, 2^attempt)` seconds scaled by `0.5 + jitter/2` (jitter in 0...1).
+  static func backoff(attempt: Int, jitter: Double) -> Duration {
+    let base = min(60, pow(2, Double(min(max(attempt, 0), 30))))
+    let j = min(max(jitter, 0), 1)
+    return .seconds(base * (0.5 + j / 2))
+  }
+}
+
+extension SyncAPIError {
+  var isRetryable: Bool {
+    switch self {
+    case .retryable, .rateLimited: true
+    default: false
+    }
+  }
+}

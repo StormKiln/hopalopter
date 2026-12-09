@@ -1,0 +1,95 @@
+import Foundation
+import SwiftData
+
+/// Persistent `FamilyStore`. Mirrors `InMemoryFamilyStore` semantics; every LWW decision goes
+/// through `Merge.wins`. Correctness does not rely on `#Unique`: each write fetches first.
+///
+/// Use one family-store actor per `ModelContainer`: `#Unique` upserts across separate contexts
+/// would bypass `Merge.wins`.
+@ModelActor public actor SwiftDataFamilyStore: FamilyStore {
+  public static func make(inMemory: Bool) throws -> SwiftDataFamilyStore {
+    SwiftDataFamilyStore(modelContainer: try SwiftDataStack.makeContainer(inMemory: inMemory))
+  }
+
+  public func profiles() async throws -> [Profile] {
+    let rows = try modelContext.fetch(
+      FetchDescriptor<ProfileRecord>(predicate: #Predicate { !$0.deleted }))
+    return rows.map(\.value).sorted { ($0.sortOrder, $0.id) < ($1.sortOrder, $1.id) }
+  }
+
+  public func upsert(_ p: Profile) async throws {
+    let id = p.id
+    let old = try modelContext.fetch(
+      FetchDescriptor<ProfileRecord>(predicate: #Predicate { $0.id == id })
+    ).first
+    if let old {
+      guard Merge.wins((p.updatedAt, p.deviceId), over: (old.updatedAt, old.deviceId)) else {
+        return
+      }
+      old.apply(p)
+    } else {
+      modelContext.insert(ProfileRecord(p))
+    }
+    try modelContext.save()
+  }
+
+  public func progress(profileId: String, episodeId: String) async throws -> EpisodeProgress? {
+    try fetchProgress(profileId, episodeId)?.value
+  }
+
+  private func fetchProgress(_ profileId: String, _ episodeId: String) throws -> ProgressRecord? {
+    try modelContext.fetch(
+      FetchDescriptor<ProgressRecord>(
+        predicate: #Predicate { $0.profileId == profileId && $0.episodeId == episodeId })
+    ).first
+  }
+
+  public func upsert(_ p: EpisodeProgress) async throws {
+    if let old = try fetchProgress(p.profileId, p.episodeId) {
+      guard Merge.wins((p.updatedAt, p.deviceId), over: (old.updatedAt, old.deviceId)) else {
+        return
+      }
+      old.apply(p)
+    } else {
+      modelContext.insert(ProgressRecord(p))
+    }
+    try modelContext.save()
+  }
+
+  public func state(profileId: String) async throws -> ProfileState? {
+    try fetchState(profileId)?.value
+  }
+
+  private func fetchState(_ profileId: String) throws -> StateRecord? {
+    try modelContext.fetch(
+      FetchDescriptor<StateRecord>(predicate: #Predicate { $0.profileId == profileId })
+    ).first
+  }
+
+  public func upsert(_ s: ProfileState) async throws {
+    if let old = try fetchState(s.profileId) {
+      guard Merge.wins((s.updatedAt, s.deviceId), over: (old.updatedAt, old.deviceId)) else {
+        return
+      }
+      old.apply(s)
+    } else {
+      modelContext.insert(StateRecord(s))
+    }
+    try modelContext.save()
+  }
+
+  public func insert(_ e: ListenEvent) async throws {
+    let id = e.id
+    let existing = try modelContext.fetchCount(
+      FetchDescriptor<ListenRecord>(predicate: #Predicate { $0.id == id }))
+    guard existing == 0 else { return }
+    modelContext.insert(ListenRecord(e))
+    try modelContext.save()
+  }
+
+  public func listenCount(profileId: String, episodeId: String) async throws -> Int {
+    try modelContext.fetchCount(
+      FetchDescriptor<ListenRecord>(
+        predicate: #Predicate { $0.profileId == profileId && $0.episodeId == episodeId }))
+  }
+}

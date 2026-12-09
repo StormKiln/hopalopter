@@ -1,0 +1,5 @@
+{
+  "data": [],
+  "links": {"self": "https://api.appstoreconnect.apple.com/v1/bundleIds?filter%5Bidentifier%5D=com.stormkiln.magicwoodsplayer&limit=200"},
+  "meta": {"paging": {"total": 0, "limit": 200}}
+}

@@ -1,0 +1,15 @@
+# Copy to content/metadata.yaml. Folders: content/<collection id>/season-<NN>/<N Title>.m4a|mp3
+collections:
+  - id: legends                    # must match the folder name under content/
+    title: Legends of Magic Woods
+    subtitle: Stories from the forest   # optional
+    description: …                      # optional
+    artwork: art/legends.jpg            # optional, relative to content/, .jpg or .png
+    accentColor: "#3A7D44"              # optional
+    seasons:
+      - number: 1                       # folder season-01
+        title: Season 1                 # optional, defaults to "Season N"
+        description: …                  # optional
+        artwork: art/legends-s1.jpg     # optional
+        episodes:                       # optional per-episode overrides, keyed by number
+          1: { title: The Pumpkin of Magic Woods (Part I), description: …, artwork: art/e1.jpg }

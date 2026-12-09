@@ -1,0 +1,6 @@
+// Signing style for every configuration. The Apple team is deployment-specific, so it is not in
+// git: DEVELOPMENT_TEAM comes from the gitignored App/Config/Local.xcconfig (included last by
+// Debug and Release), which `make config-pull` generates from the MWP_DEVELOPMENT_TEAM GitHub
+// Actions variable. The App Store Connect API key (TestFlight) stays in env, never here.
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic

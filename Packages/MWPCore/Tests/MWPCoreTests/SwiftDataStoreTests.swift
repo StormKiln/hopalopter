@@ -1,0 +1,175 @@
+import Foundation
+import SwiftData
+import Testing
+
+@testable import MWPCore
+
+@Suite(.serialized) struct SwiftDataOutboxTests {
+  private func op(_ n: Int) -> SyncOp {
+    .state(
+      ProfileState(profileId: "p\(n)", lastEpisodeId: "e", updatedAt: t(Double(n)), deviceId: "a"))
+  }
+
+  @Test func outboxPreservesOrderAndAcks() async throws {
+    let box = try SwiftDataOutbox.make(inMemory: true)
+    for n in 1...3 { try await box.append(op(n)) }
+    let all = try await box.pending(limit: 10)
+    #expect(all.map(\.seq) == [1, 2, 3])
+    #expect(all.map(\.op) == [op(1), op(2), op(3)])
+    #expect(try await box.pending(limit: 2).map(\.seq) == [1, 2])
+    try await box.acknowledge(through: 2)
+    #expect(try await box.pending(limit: 10).map(\.seq) == [3])
+  }
+
+  @Test func seqContinuesAfterDrain() async throws {
+    let box = try SwiftDataOutbox.make(inMemory: true)
+    try await box.append(op(1))
+    try await box.acknowledge(through: 1)
+    try await box.append(op(1))
+    #expect(try await box.pending(limit: 10).map(\.seq) == [2])
+  }
+
+  @Test func undecodablePayloadIsQuarantinedNotBlocking() async throws {
+    let c = try SwiftDataStack.makeContainer(inMemory: true)
+    let box = SwiftDataOutbox(modelContainer: c)
+    try await box.append(op(1))
+    let ctx = ModelContext(c)
+    ctx.insert(OutboxRecord(seq: 99, payload: Data("garbage".utf8)))
+    try ctx.save()
+    try await box.append(op(3))
+    #expect(try await box.pending(limit: 10).map(\.seq) == [1, 2])
+    #expect(try await box.quarantinedCount() == 1)
+    try await box.acknowledge(through: 100)
+    #expect(try await box.quarantinedCount() == 1)
+    #expect(try await box.pending(limit: 10).isEmpty)
+  }
+
+  @Test func quarantinedRowAtQueueHeadDoesNotBlock() async throws {
+    let c = try SwiftDataStack.makeContainer(inMemory: true)
+    let box = SwiftDataOutbox(modelContainer: c)
+    let ctx = ModelContext(c)
+    ctx.insert(OutboxRecord(seq: 0, payload: Data("garbage".utf8)))
+    try ctx.save()
+    try await box.append(op(1))
+    try await box.append(op(2))
+    let rows = try await box.pending(limit: 10)
+    #expect(rows.map(\.op) == [op(1), op(2)])
+    #expect(try await box.quarantinedCount() == 1)
+  }
+
+  @Test func pendingSkipsManyUndecodableRowsAndStillFillsTheLimit() async throws {
+    let c = try SwiftDataStack.makeContainer(inMemory: true)
+    let box = SwiftDataOutbox(modelContainer: c)
+    let ctx = ModelContext(c)
+    for n in -250..<0 { ctx.insert(OutboxRecord(seq: n, payload: Data("garbage".utf8))) }
+    try ctx.save()
+    for n in 1...5 { try await box.append(op(n)) }
+    #expect(try await box.pending(limit: 3).map(\.op) == [op(1), op(2), op(3)])
+    #expect(try await box.quarantinedCount() == 250)
+    #expect(try await box.pending(limit: 10).map(\.seq) == [1, 2, 3, 4, 5])
+  }
+
+  /// Performance sanity: a large backlog is read a page at a time, not all at once.
+  @Test func pendingOnTenThousandRowsIsQuick() async throws {
+    let c = try SwiftDataStack.makeContainer(inMemory: true)
+    let box = SwiftDataOutbox(modelContainer: c)
+    let ctx = ModelContext(c)
+    for n in 1...10_000 {
+      let event = ListenEvent(
+        id: UUID(), profileId: "p", episodeId: "e\(n)", completedAt: t(Double(n)), deviceId: "a")
+      ctx.insert(OutboxRecord(seq: n, payload: try SyncOp.encoder.encode(SyncOp.listen(event))))
+    }
+    try ctx.save()
+    let clock = ContinuousClock()
+    var rows: [(seq: Int, op: SyncOp)] = []
+    let elapsed = try await clock.measure {
+      for _ in 0..<20 { rows = try await box.pending(limit: 100) }
+    }
+    #expect(rows.map(\.seq) == Array(1...100))
+    #expect(elapsed < .seconds(5), "20 pages took \(elapsed)")
+  }
+
+  @Test func seqSurvivesRelaunchOnDisk() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("mwp.store")
+    do {
+      let box = SwiftDataOutbox(modelContainer: try SwiftDataStack.makeContainer(url: url))
+      try await box.append(op(1))
+      try await box.append(op(2))
+    }
+    let box2 = SwiftDataOutbox(modelContainer: try SwiftDataStack.makeContainer(url: url))
+    try await box2.append(op(3))
+    #expect(try await box2.pending(limit: 10).map(\.seq) == [1, 2, 3])
+    try await box2.acknowledge(through: 3)
+    let box3 = SwiftDataOutbox(modelContainer: try SwiftDataStack.makeContainer(url: url))
+    try await box3.append(op(4))
+    #expect(try await box3.pending(limit: 10).map(\.seq) == [4])
+  }
+
+  @Test func familyStoreAndOutboxShareOneContainer() async throws {
+    let c = try SwiftDataStack.makeContainer(inMemory: true)
+    let store = SwiftDataFamilyStore(modelContainer: c)
+    let box = SwiftDataOutbox(modelContainer: c)
+    try await store.upsert(
+      ProfileState(profileId: "p", lastEpisodeId: "e", updatedAt: t(1), deviceId: "a"))
+    try await box.append(op(1))
+    #expect(try await store.state(profileId: "p")?.lastEpisodeId == "e")
+    #expect(try await box.pending(limit: 5).count == 1)
+  }
+
+  @Test func familyDataSurvivesRelaunchOnDisk() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("mwp.store")
+    do {
+      let s = SwiftDataFamilyStore(modelContainer: try SwiftDataStack.makeContainer(url: url))
+      try await s.upsert(
+        Profile(
+          id: "p1", name: "Ada", avatar: Avatar(symbol: "star", colorHex: "#FFAA00"), sortOrder: 0,
+          updatedAt: t(1), deviceId: "a", deleted: false))
+    }
+    let s2 = SwiftDataFamilyStore(modelContainer: try SwiftDataStack.makeContainer(url: url))
+    let ps = try await s2.profiles()
+    #expect(ps.first?.avatar == Avatar(symbol: "star", colorHex: "#FFAA00"))
+  }
+
+  @Test func stackMakePairSharesOneContainerOnDisk() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("mwp.store")
+    do {
+      let pair = try SwiftDataStack.make(url: url)
+      try await pair.store.upsert(
+        ProfileState(profileId: "p", lastEpisodeId: "e", updatedAt: t(1), deviceId: "a"))
+      try await pair.outbox.append(op(1))
+    }
+    let reopened = try SwiftDataStack.make(url: url)
+    #expect(try await reopened.store.state(profileId: "p")?.lastEpisodeId == "e")
+    #expect(try await reopened.outbox.pending(limit: 5).map(\.seq) == [1])
+    let mem = try SwiftDataStack.make(url: nil)
+    #expect(try await mem.store.state(profileId: "p") == nil)
+  }
+}
+
+@Suite(.serialized) struct SwiftDataOutboxRewriteTests {
+  @Test func rewriteQuarantinesUndecodableRowsAndSkipsThem() async throws {
+    let c = try SwiftDataStack.makeContainer(inMemory: true)
+    let box = SwiftDataOutbox(modelContainer: c)
+    let ctx = ModelContext(c)
+    ctx.insert(OutboxRecord(seq: 0, payload: Data("garbage".utf8)))
+    try ctx.save()
+    try await box.append(
+      .state(ProfileState(profileId: "p", lastEpisodeId: "e", updatedAt: t(1), deviceId: "old")))
+    #expect(try await box.rewriteDeviceId(to: "new") == 1)
+    #expect(try await box.quarantinedCount() == 1)
+    let rows = try await box.pending(limit: 10)
+    #expect(
+      rows.map(\.op) == [
+        .state(ProfileState(profileId: "p", lastEpisodeId: "e", updatedAt: t(1), deviceId: "new"))
+      ])
+  }
+}

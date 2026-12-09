@@ -1,0 +1,177 @@
+#if DEBUG
+  import Foundation
+  import MWPCore
+  import MWPKit
+  import UIKit
+
+  /// DEBUG launch arguments for screenshots and manual testing:
+  /// - `-SeedProfiles`: adds Ivy 🐰 and Theo 🐻 when there are no profiles, and selects both.
+  /// - `-SeedHistory`: gives them the mockup's listening history in the first collection
+  ///   (stories 1–11 heard, story 12 part-way through).
+  /// - `-StartScreen who|home|collection|nowplaying|stories|family`.
+  /// - `-UITestFixture`: for UI tests. A fresh temporary store and the tiny `UITestContent`
+  ///   library, Ivy and Theo created but nobody selected, and animations off.
+  /// - `-SimulateStoreFailure`: the first attempt to open the family store fails (Retry works).
+  /// - `-PairLink <mwp://pair?…>`: opens Family → Connect with that link, as if it had been
+  ///   opened from outside. Under `-UITestFixture` the grown-up check is skipped and Join is
+  ///   tapped automatically (end-to-end tests), and Ivy and Theo start selected; "Connected"
+  ///   stays up until `connect.done` is tapped. Otherwise the confirmation waits for a person.
+  /// - `-SeedListen`: with `-UITestFixture`, Ivy has already heard story 3 ("The Sleepy Fox") on
+  ///   this device (end-to-end sync: an existing listen must reach the server on pairing).
+  /// - `-NoProfiles`: with `-UITestFixture`, skips Ivy and Theo (first-run onboarding).
+  /// - `-OpenConnect`: opens "Connect this device" (screenshots).
+  /// - `-GrownUp`: starts with the grown-up check passed (screenshots).
+  /// - `-ShowAddDevice`: opens "Add a device" once this device is paired (screenshots).
+  @MainActor enum DebugLaunch {
+    struct SimulatedStoreFailure: Error {}
+    private static var storeFailureSimulated = false
+
+    static func simulateStoreFailureOnce() throws {
+      guard ProcessInfo.processInfo.arguments.contains("-SimulateStoreFailure"),
+        !storeFailureSimulated
+      else { return }
+      storeFailureSimulated = true
+      throw SimulatedStoreFailure()
+    }
+
+    nonisolated static var isUITestFixture: Bool {
+      ProcessInfo.processInfo.arguments.contains("-UITestFixture")
+    }
+
+    static func apply(to app: AppContainer) async {
+      let args = ProcessInfo.processInfo.arguments
+      if isUITestFixture, app.profiles.profiles.isEmpty, !args.contains("-NoProfiles") {
+        UIView.setAnimationsEnabled(false)
+        do {
+          let ivy = try await app.profiles.create(
+            name: "Ivy", symbol: "🐰", colorHex: "#F6D6E1")
+          let theo = try await app.profiles.create(
+            name: "Theo", symbol: "🐻", colorHex: "#D5E6F7")
+          if args.contains("-SeedListen") {
+            // Like the recorder: the store row, mirrored in the outbox (so pairing uploads it).
+            let listen = ListenEvent(
+              id: UUID(), profileId: ivy.id, episodeId: "tests-s1-e03",
+              completedAt: Date().addingTimeInterval(-3_600), deviceId: app.deviceId)
+            try await app.store.insert(listen)
+            try await app.outbox.append(.listen(listen))
+          }
+          app.who.reconcile()
+          // Pairing tests go straight to Family: both listening, so nothing asks who is.
+          if pairLink != nil {
+            for id in [ivy.id, theo.id] where !app.selection.selectedIds.contains(id) {
+              app.selection.toggle(id)
+            }
+          }
+        } catch {
+          print("UITestFixture seeding failed: \(error)")
+        }
+      }
+      if args.contains("-SeedProfiles"), app.profiles.profiles.isEmpty {
+        do {
+          let ivy = try await app.profiles.create(name: "Ivy", symbol: "🐰", colorHex: "#F6D6E1")
+          let theo = try await app.profiles.create(
+            name: "Theo", symbol: "🐻", colorHex: "#D5E6F7")
+          app.who.reconcile()
+          for id in [ivy.id, theo.id] where !app.selection.selectedIds.contains(id) {
+            app.selection.toggle(id)
+          }
+          if args.contains("-SeedHistory") { await seedHistory(app, ivy: ivy.id, theo: theo.id) }
+        } catch {
+          print("SeedProfiles failed: \(error)")
+        }
+      }
+      if let i = args.firstIndex(of: "-StartScreen"), i + 1 < args.count {
+        app.startScreen = StartScreen(rawValue: args[i + 1])
+      }
+      if args.contains("-GrownUp") || (isUITestFixture && pairLink != nil) { app.debugUnlock() }
+      if let pairLink {
+        app.startScreen = .family
+        app.openPairingURL(pairLink)
+      } else if args.contains("-OpenConnect") {
+        app.connectRequest = AppContainer.ConnectRequest()
+      }
+    }
+
+    /// The `-PairLink` argument, if any.
+    static var pairLink: URL? {
+      let args = ProcessInfo.processInfo.arguments
+      guard let i = args.firstIndex(of: "-PairLink"), i + 1 < args.count else { return nil }
+      return URL(string: args[i + 1])
+    }
+
+    private static var pairLinkAutoConfirmed = false
+
+    /// Join is tapped automatically only for the `-PairLink` link under `-UITestFixture`, once.
+    static func autoConfirmsPairing(_ url: URL) -> Bool {
+      guard isUITestFixture, !pairLinkAutoConfirmed, url == pairLink else { return false }
+      pairLinkAutoConfirmed = true
+      return true
+    }
+
+    private static var addDeviceShown = false
+
+    /// `-ShowAddDevice`: true once, when this device is paired and synced.
+    static func takeShowAddDevice(status: SyncStatus) -> Bool {
+      guard ProcessInfo.processInfo.arguments.contains("-ShowAddDevice"), !addDeviceShown,
+        case .idle(let at?) = status, at.timeIntervalSinceNow > -600
+      else { return false }
+      addDeviceShown = true
+      return true
+    }
+
+    static func applyStartScreen(to app: AppContainer) async {
+      switch app.startScreen {
+      case .who: app.needsWhoListening = true
+      case .nowplaying:
+        await loadContinueStory(app)
+        app.showNowPlaying = true
+      case .home, .collection:
+        await loadContinueStory(app)  // the mockup shows the mini player on these
+      default: break
+      }
+    }
+
+    /// Loads the Continue story, paused, so the mini player and Now Playing have something.
+    private static func loadContinueStory(_ app: AppContainer) async {
+      guard let card = app.home.continueCard else { return }
+      await app.play(card.episodeId)
+      await app.engine.pause()
+    }
+
+    /// The mockup's history: listens per story (Ivy, Theo); story 12 is 38% in.
+    private static func seedHistory(_ app: AppContainer, ivy: String, theo: String) async {
+      guard let index = app.catalog.index, let collection = index.collections.first,
+        let season = index.seasons(inCollection: collection.id).first
+      else { return }
+      let episodes = index.episodes(inSeason: season.id)
+      let heard: [Int: (Int, Int)] = [
+        0: (3, 4), 1: (3, 3), 2: (2, 3), 3: (2, 2), 5: (1, 2), 10: (1, 1), 20: (2, 3), 21: (2, 2),
+      ]
+      let now = Date()
+      let store = app.store
+      for (i, episode) in episodes.enumerated() {
+        let (a, b) = heard[i] ?? (i < 11 ? (1, 1) : (0, 0))
+        for (profile, count) in [(ivy, a), (theo, b)] {
+          for _ in 0..<count {
+            try? await store.insert(
+              ListenEvent(
+                id: UUID(), profileId: profile, episodeId: episode.id,
+                completedAt: now.addingTimeInterval(-86_400), deviceId: app.deviceId))
+          }
+        }
+        if i == 11 {
+          for profile in [ivy, theo] {
+            try? await store.upsert(
+              EpisodeProgress(
+                profileId: profile, episodeId: episode.id,
+                positionSec: episode.durationSec * 0.38, updatedAt: now, deviceId: app.deviceId))
+            try? await store.upsert(
+              ProfileState(
+                profileId: profile, lastEpisodeId: episode.id, updatedAt: now,
+                deviceId: app.deviceId))
+          }
+        }
+      }
+    }
+  }
+#endif

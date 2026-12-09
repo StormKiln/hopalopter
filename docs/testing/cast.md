@@ -1,0 +1,112 @@
+# Google Cast: manual device test
+
+CI can't test Cast: the simulator finds no receivers. `CastSessionModel` (MWPKit) has unit tests
+for the session lifecycle and the receiver queue. The SDK adapters in `App/Sources/Cast/` need
+this manual run on real hardware before each release that touches Cast or playback.
+
+## You need
+
+- An iPhone with a build of this branch (Debug or TestFlight), paired with a family whose CDN is
+  deployed with the Cast CORS headers (plan 5, Task 4).
+- A Chromecast, Google TV or Nest speaker on the same Wi-Fi. The app uses the Default Media
+  Receiver (`CC1AD845`), so the device needs no registration.
+- At least two stories in one collection, and one listener selected.
+
+## Steps and expected results
+
+1. **Local network permission.** Open Now Playing and tap **Cast**. The SDK's explainer appears,
+   then iOS asks for local network access ("Find speakers and TVs on your Wi-Fi so stories can
+   play on them."). Allow it. The device chooser then lists the speaker.
+2. **Hand over mid-story.** Play a story on the phone for about a minute. Tap Cast and pick the
+   speaker. The story carries on from the same place on the speaker, and the phone goes quiet.
+   Under the title, Now Playing shows "Playing on <device>", and the Cast tile is filled in. The
+   lock screen and other apps' audio aren't held by this app (its audio session is inactive).
+   Then repeat with the story **paused** on the phone: cast to the speaker. The speaker stays
+   paused at the same place (it must not start playing by itself), and Play on the phone starts
+   it.
+3. **Controls.** On the phone, pause, play, skip ±15 s and scrub. The speaker follows each one
+   within about a second, and the phone's position tracks the speaker's.
+4. **Key rotation (optional; needs admin access).** Rotate the family's audio key and run a sync
+   on the phone (pull to refresh, or Family → Sync now). The story reloads on the speaker at the
+   same place, still playing.
+5. **End of a story.** Seek to the last 10 s and let it finish. The next story starts on the
+   speaker at 0:00. After the next sync, the finished story shows one listen for each listener,
+   with no duplicates.
+6. **Drop the session.** While it's playing on the speaker, turn off the phone's Wi-Fi for
+   about 10 s, then turn it back on. While it's off, Now Playing shows "Reconnecting to …" and
+   nothing else changes. When the session resumes, the phone picks up the speaker's position
+   and keeps going without a reload or a jump. Then unplug the speaker. Once the SDK gives the
+   session up, the phone shows the story paused at about the place where it dropped, and the
+   Cast line is gone. Tap Play: it resumes on the phone from that place.
+7. **Stop casting from the chooser.** Cast again, then tap Cast → Stop casting. The phone shows
+   the story paused at the speaker's place. Play resumes it on the phone.
+8. **Lock the phone while casting. Required before every TestFlight build.** The Default Media
+   Receiver has no queue of its own, so the app loads the story and the rest of its collection
+   (at most 50 stories, crossing seasons) as a Cast queue. This step proves the speaker goes on
+   by itself while the app is suspended. Use a collection with at least three stories.
+   1. Cast, play story 1 and seek to its last 30 s. Lock the phone and leave it locked for at
+      least five minutes, so story 1 ends and story 2 plays on, and ideally story 3 starts too.
+   2. While it is locked, listen to the speaker (don't touch the phone):
+      - Story 2 starts on its own within a few seconds of story 1 ending, and so on after it.
+        **If the speaker goes quiet at the end of story 1, the queue is missing: this blocks
+        the build.**
+   3. Unlock the phone and open Now Playing:
+      - It shows "Playing on …" with the story and position the speaker is at now, not story 1.
+        Nothing restarts on the speaker, and the position doesn't jump back.
+      - After the next sync, every story that finished on the speaker while the phone was locked
+        has exactly one listen for each selected listener, and the story playing now has none.
+        **A story with two listens, or none, blocks the build.**
+      - The saved place of the story playing now is the speaker's place (Home → Continue).
+      - If the session was suspended and then resumed, the phone adopted the speaker's story
+        and place rather than reloading or jumping back.
+      - **3b.** If the session was suspended and resumed while the phone was locked, let one more
+        story end on the speaker now, with the phone unlocked. The phone follows to the next
+        story on its own, and after the next sync the story that just ended has exactly one
+        listen per listener. (This proves the resumed session still tracks the speaker's
+        queue.)
+   4. While it plays, tap Next on the phone. The next story starts at 0:00 on the speaker and
+      the story after it follows on its own at its end.
+   5. At the end of a story, tap Cast → Stop casting within a few seconds. The speaker doesn't
+      start the next story after the session is gone, and the phone shows the next story
+      paused at 0:00, not playing. (Hard to time; try two or three times. A phone that starts
+      playing the next story here, or a speaker that goes on, fails.)
+   6. **Sleep timer.** The speaker keeps its queue with the phone locked, so the timer has to
+      stop it there. Cast, then set **End of story**, near the end of story 1, and lock the
+      phone: the speaker finishes story 1 and stops. Story 2 must not play (the phone shows
+      story 2 paused at 0:00 or story 1 ended, not playing). Repeat with **15 minutes**: the
+      speaker stops at the end of the story it is on, even if the 15 minutes aren't up (a
+      timer with minutes sends nothing after the current story, since the phone's own timer
+      can't be relied on while it is locked), and the next story doesn't start. Last, set **End of story** while casting with the phone unlocked,
+      then switch the timer off again: the speaker carries on through the stories after the
+      current one (it may re-buffer for a moment when the timer changes).
+      **A speaker that plays on past the timer blocks the build.**
+   7. **Mid-story lock.** Cast, play story 1 and lock the phone at about 50% of it (not near
+      the end, so the phone never ticks past 90%). Leave it locked until the speaker is two
+      stories on (story 3 playing), then unlock. Stories 1 and 2 each have exactly one listen
+      per listener after the next sync and story 3 has none; Now Playing shows story 3 at the
+      speaker's place. **Story 1 with no listen, or any story with two, blocks the build.**
+   Record the result. A failure here blocks the build.
+9. **Relaunch while casting.** Cast with a listener selected, then force-quit the app while a
+   story plays on the speaker, and reopen it. The SDK resumes the session. Within a few
+   seconds Now Playing shows "Playing on …" with the story the speaker is on (not an empty
+   player) at about the speaker's place, still playing; the speaker may re-buffer briefly, but
+   it must not switch story or jump to another place. The listeners are the ones selected.
+   Repeat with the story paused on the speaker: the app adopts it paused. Repeat with nobody
+   selected: the app adopts nothing and the speaker keeps playing. Then choose another story:
+   it plays on the speaker, with its queue.
+   **Foreign sender.** While the phone is suspended or the app is closed, cast a different
+   story from a second phone (or another app) to the same speaker, then bring the first app
+   back. It must not take over the second sender's story: it doesn't adopt it, credits no
+   listens for it, and puts its own story back on the speaker (or shows the session as
+   ended); it never follows the foreign queue.
+10. **Speaker can't fetch the story.** Block the CDN for the speaker only (for example, with a
+    router rule for the speaker's IP), then cast while a story plays. The phone shows
+    "Couldn't play on the speaker.", and the story stops with its place saved. The session stays
+    connected. Lift the block and tap Play: the story starts on the speaker from the saved place.
+    (A handover that can't even start, because the phone has no content endpoint, ends the
+    session and keeps playing on the phone. The unit tests cover that case.)
+11. **Pairing guard.** Start pairing (Family → Connect) and, while it runs, try Play from the
+    mini player. Nothing plays until pairing has finished.
+
+Write down the device model, iOS version, receiver model and firmware, and the result of each
+step in the release notes or PR.

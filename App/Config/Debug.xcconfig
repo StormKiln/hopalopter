@@ -1,0 +1,5 @@
+#include "Brand.xcconfig"
+#include "Signing.xcconfig"
+// Space-separated API hosts pairing links may point at. Debug adds the local harness.
+MWP_ALLOWED_API_HOSTS = 127.0.0.1 localhost $(MWP_EXTRA_ALLOWED_API_HOSTS)
+#include? "Local.xcconfig"

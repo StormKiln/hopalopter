@@ -1,0 +1,25 @@
+.DS_Store
+xcuserdata/
+DerivedData/
+.build/
+content/**
+!content/metadata.example.yaml
+!content/README.md
+*.xcconfig.local
+.terraform/
+*.tfstate*
+.venv/
+__pycache__/
+infra/envs/prod/backend.hcl
+backend/dist/
+*.xcodeproj
+App/Resources/DevContent/*
+!App/Resources/DevContent/README.md
+build/
+App/Resources/UITestContent/*
+!App/Resources/UITestContent/README.md
+# Local signing team / API host overrides (see infra/README.md)
+App/Config/Local.xcconfig
+
+# App Store Connect API keys never belong in the repo (docs/release.md)
+*.p8

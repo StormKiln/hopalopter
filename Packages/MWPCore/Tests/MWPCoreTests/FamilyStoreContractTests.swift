@@ -1,0 +1,207 @@
+import Foundation
+import MWPCore
+import Testing
+
+typealias StoreFactory = @Sendable () throws -> any FamilyStore
+
+let storeFactories: [StoreFactory] = [
+  { InMemoryFamilyStore() },
+  { try SwiftDataFamilyStore.make(inMemory: true) },
+]
+
+private let fixedUUID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+
+private func prog(
+  pos: Double, at: Date, dev: String, profile: String = "p1", episode: String = "e1"
+) -> EpisodeProgress {
+  EpisodeProgress(
+    profileId: profile, episodeId: episode, positionSec: pos, updatedAt: at, deviceId: dev)
+}
+
+private func event(
+  id: UUID = UUID(), profile: String = "p1", episode: String = "e1"
+) -> ListenEvent {
+  ListenEvent(id: id, profileId: profile, episodeId: episode, completedAt: t(1), deviceId: "a")
+}
+
+private func profile(
+  _ id: String = "p1", name: String = "Ada", sort: Int = 0, at: Date = t(1), dev: String = "a",
+  deleted: Bool = false
+) -> Profile {
+  Profile(
+    id: id, name: name, avatar: Avatar(symbol: "star", colorHex: "#FFAA00"), sortOrder: sort,
+    updatedAt: at, deviceId: dev, deleted: deleted)
+}
+
+@Suite struct MergeTests {
+  @Test func laterDateWins() {
+    #expect(Merge.wins((t(2), "a"), over: (t(1), "z")))
+    #expect(!Merge.wins((t(1), "z"), over: (t(2), "a")))
+  }
+  @Test func tieBreaksByDeviceId() {
+    #expect(Merge.wins((t(1), "b"), over: (t(1), "a")))
+    #expect(!Merge.wins((t(1), "a"), over: (t(1), "b")))
+  }
+  @Test func comparesAtMillisecondGranularity() {
+    // 0.3 ms apart, same millisecond: later sub-ms from "a" must lose to "b".
+    #expect(Merge.wins((t(1.0000), "b"), over: (t(1.0003), "a")))
+    #expect(!Merge.wins((t(1.0003), "a"), over: (t(1.0000), "b")))
+  }
+  @Test func fullyEqualDoesNotWin() {
+    #expect(!Merge.wins((t(1), "a"), over: (t(1), "a")))
+  }
+}
+
+@Suite struct FamilyStoreContractTests {
+  @Test(arguments: storeFactories)
+  func olderProgressDoesNotOverwrite(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(prog(pos: 50, at: t(10), dev: "a"))
+    try await s.upsert(prog(pos: 20, at: t(5), dev: "b"))
+    #expect(try await s.progress(profileId: "p1", episodeId: "e1")?.positionSec == 50)
+  }
+
+  @Test(arguments: storeFactories)
+  func equalTimestampTieBreaksByDeviceId(make: StoreFactory) async throws {
+    let s1 = try make()
+    try await s1.upsert(prog(pos: 10, at: t(5), dev: "a"))
+    try await s1.upsert(prog(pos: 20, at: t(5), dev: "b"))
+    #expect(try await s1.progress(profileId: "p1", episodeId: "e1")?.positionSec == 20)
+    let s2 = try make()
+    try await s2.upsert(prog(pos: 20, at: t(5), dev: "b"))
+    try await s2.upsert(prog(pos: 10, at: t(5), dev: "a"))
+    #expect(try await s2.progress(profileId: "p1", episodeId: "e1")?.positionSec == 20)
+  }
+
+  @Test(arguments: storeFactories)
+  func exactDuplicateIsNoOp(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(prog(pos: 10, at: t(5), dev: "a"))
+    try await s.upsert(prog(pos: 99, at: t(5), dev: "a"))
+    #expect(try await s.progress(profileId: "p1", episodeId: "e1")?.positionSec == 10)
+  }
+
+  @Test(arguments: storeFactories)
+  func stateIsLastWriterWins(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(
+      ProfileState(profileId: "p1", lastEpisodeId: "e2", updatedAt: t(10), deviceId: "a"))
+    try await s.upsert(
+      ProfileState(profileId: "p1", lastEpisodeId: "e1", updatedAt: t(5), deviceId: "b"))
+    #expect(try await s.state(profileId: "p1")?.lastEpisodeId == "e2")
+    #expect(try await s.state(profileId: "none") == nil)
+  }
+
+  @Test(arguments: storeFactories)
+  func stateTieBreaksByDeviceId(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(
+      ProfileState(profileId: "p1", lastEpisodeId: "ea", updatedAt: t(5), deviceId: "a"))
+    try await s.upsert(
+      ProfileState(profileId: "p1", lastEpisodeId: "eb", updatedAt: t(5), deviceId: "b"))
+    try await s.upsert(
+      ProfileState(profileId: "p1", lastEpisodeId: "ec", updatedAt: t(5), deviceId: "a"))
+    #expect(try await s.state(profileId: "p1")?.lastEpisodeId == "eb")
+  }
+
+  @Test(arguments: storeFactories)
+  func progressIsIsolatedPerProfile(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(prog(pos: 10, at: t(1), dev: "a", profile: "p1"))
+    try await s.upsert(prog(pos: 99, at: t(9), dev: "a", profile: "p2"))
+    #expect(try await s.progress(profileId: "p1", episodeId: "e1")?.positionSec == 10)
+    #expect(try await s.progress(profileId: "p2", episodeId: "e1")?.positionSec == 99)
+  }
+
+  @Test(arguments: storeFactories)
+  func stateIsIsolatedPerProfile(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(
+      ProfileState(profileId: "p1", lastEpisodeId: "e1", updatedAt: t(1), deviceId: "a"))
+    try await s.upsert(
+      ProfileState(profileId: "p2", lastEpisodeId: "e2", updatedAt: t(9), deviceId: "a"))
+    #expect(try await s.state(profileId: "p1")?.lastEpisodeId == "e1")
+    #expect(try await s.state(profileId: "p2")?.lastEpisodeId == "e2")
+  }
+
+  @Test(arguments: storeFactories)
+  func profileLWWAndSorting(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(profile("p1", name: "New", sort: 2, at: t(10)))
+    try await s.upsert(profile("p1", name: "Old", sort: 2, at: t(5)))
+    try await s.upsert(profile("p2", name: "Bee", sort: 1))
+    let ps = try await s.profiles()
+    #expect(ps.map(\.id) == ["p2", "p1"])
+    #expect(ps.last?.name == "New")
+  }
+
+  @Test(arguments: storeFactories)
+  func profileTieBreaksByDeviceId(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(profile(name: "A", at: t(5), dev: "a"))
+    try await s.upsert(profile(name: "B", at: t(5), dev: "b"))
+    try await s.upsert(profile(name: "C", at: t(5), dev: "a"))
+    #expect(try await s.profiles().first?.name == "B")
+  }
+
+  @Test(arguments: storeFactories)
+  func deletedProfilesHidden(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(profile(at: t(1)))
+    try await s.upsert(profile(at: t(2), deleted: true))
+    #expect(try await s.profiles().isEmpty)
+    try await s.upsert(profile(at: t(1)))  // older revive ignored
+    #expect(try await s.profiles().isEmpty)
+  }
+
+  @Test(arguments: storeFactories)
+  func listenEventsAreIdempotent(make: StoreFactory) async throws {
+    let s = try make()
+    let e = event(id: fixedUUID)
+    try await s.insert(e)
+    try await s.insert(e)
+    #expect(try await s.listenCount(profileId: "p1", episodeId: "e1") == 1)
+  }
+
+  @Test(arguments: storeFactories)
+  func countsArePerProfile(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.insert(event(profile: "p1"))
+    try await s.insert(event(profile: "p1"))
+    try await s.insert(event(profile: "p2"))
+    #expect(try await s.listenCount(profileId: "p1", episodeId: "e1") == 2)
+    #expect(try await s.listenCount(profileId: "p2", episodeId: "e1") == 1)
+    #expect(try await s.listenCount(profileId: "p3", episodeId: "e1") == 0)
+  }
+
+  @Test(arguments: storeFactories)
+  func applyingSameOpTwiceIsNoOp(make: StoreFactory) async throws {
+    let s = try make()
+    let ev = event(id: fixedUUID)
+    try await s.apply(.listen(ev))
+    try await s.apply(.listen(ev))
+    #expect(try await s.listenCount(profileId: "p1", episodeId: "e1") == 1)
+    let p = prog(pos: 10, at: t(5), dev: "a")
+    try await s.apply(.progress(p))
+    try await s.apply(.progress(p))
+    #expect(try await s.progress(profileId: "p1", episodeId: "e1") == p)
+  }
+
+  @Test(arguments: storeFactories)
+  func applyOlderRemoteProgressLosesToNewerLocal(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(prog(pos: 50, at: t(10), dev: "a"))
+    try await s.apply(.progress(prog(pos: 20, at: t(5), dev: "b")))
+    #expect(try await s.progress(profileId: "p1", episodeId: "e1")?.positionSec == 50)
+  }
+
+  @Test(arguments: storeFactories)
+  func applyRoutesEveryOpType(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.apply(.profile(profile()))
+    try await s.apply(
+      .state(ProfileState(profileId: "p1", lastEpisodeId: "e9", updatedAt: t(1), deviceId: "a")))
+    #expect(try await s.profiles().count == 1)
+    #expect(try await s.state(profileId: "p1")?.lastEpisodeId == "e9")
+  }
+}

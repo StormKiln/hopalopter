@@ -1,0 +1,797 @@
+import Foundation
+import MWPCore
+import Testing
+
+@testable import MWPKit
+
+// MARK: - Fixtures
+
+private let ivy = "11111111-0000-0000-0000-000000000001"
+private let theo = "22222222-0000-0000-0000-000000000002"
+private let mum = "33333333-0000-0000-0000-000000000003"
+private let t0 = Date(timeIntervalSince1970: 1_000_000_000)
+
+private final class FixedClock: WallClock, @unchecked Sendable {
+  private let date: Date
+  init(_ date: Date) { self.date = date }
+  func now() -> Date { date }
+}
+
+private let utc: Calendar = {
+  var c = Calendar(identifier: .gregorian)
+  c.timeZone = TimeZone(identifier: "UTC")!
+  return c
+}()
+
+/// 2026-12-08 at `hour`:`minute` UTC.
+private func at(_ hour: Int, _ minute: Int = 0) -> FixedClock {
+  FixedClock(
+    utc.date(from: DateComponents(year: 2026, month: 12, day: 8, hour: hour, minute: minute))!)
+}
+
+/// legends: subtitle "Legends"; s1 = stories 10...18 (900 s, ids l1-10...), s2 = stories 1, 2.
+/// tales: no subtitle, one season, one story (d1).
+private func testCatalog() -> Catalog {
+  var episodes: [Episode] = []
+  func ep(_ id: String, _ season: String, _ n: Int, _ dur: Double = 900) -> Episode {
+    Episode(
+      id: id, seasonId: season, number: n, title: "Story \(id)", durationSec: dur,
+      audioPath: "\(id).m4a", format: .m4a, sizeBytes: 1, sha256: "x", order: n)
+  }
+  for n in 10...18 { episodes.append(ep("l1-\(n)", "l1", n)) }
+  episodes.append(ep("l2-1", "l2", 1))
+  episodes.append(ep("l2-2", "l2", 2))
+  episodes.append(ep("d1", "t1", 1, 30))
+  return Catalog(
+    version: 1,
+    collections: [
+      StoryCollection(
+        id: "legends", title: "Legends of Magic Woods", subtitle: "Legends", artwork: "a.jpg",
+        order: 1),
+      StoryCollection(id: "tales", title: "Tales", order: 2),
+    ],
+    seasons: [
+      Season(
+        id: "l1", collectionId: "legends", number: 1, title: "Season 1", order: 1, sizeBytes: 1),
+      Season(
+        id: "l2", collectionId: "legends", number: 2, title: "Season 2", order: 2, sizeBytes: 1),
+      Season(id: "t1", collectionId: "tales", number: 1, title: "Season 1", order: 1, sizeBytes: 1),
+    ],
+    episodes: episodes)
+}
+
+@MainActor private struct VMHarness {
+  let catalog: CatalogStore
+  let store = InMemoryFamilyStore()
+  let service: ProfileService
+  let selection: ListenerSelection
+  let engine: PlaybackEngine
+  let player = FakeAudioPlayer()
+  let defaultsName = UUID().uuidString
+
+  init(clock: any WallClock = at(12)) async throws {
+    let dir = tempDir()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try JSONEncoder().encode(testCatalog()).write(to: dir.appendingPathComponent("catalog.json"))
+    catalog = CatalogStore(
+      provider: FixedProvider(endpoint: ContentEndpoint(cdnBase: dir, audioKey: "")),
+      cacheDirectory: dir)
+    await catalog.load()
+    try #require(catalog.index != nil)
+    service = ProfileService(store: store, outbox: InMemoryOutbox(), deviceId: "dev", clock: clock)
+    selection = ListenerSelection(defaults: UserDefaults(suiteName: defaultsName)!)
+    engine = PlaybackEngine(
+      player: player, catalog: catalog, endpoint: FixedProvider(endpoint: audioCDN),
+      files: FakeFiles(), prefetcher: nil, store: store, outbox: InMemoryOutbox(),
+      deviceId: "dev", clock: TickingClock())
+    for (i, (id, name, symbol, color)) in [
+      (ivy, "Ivy", "🐰", "#F6D6E1"), (theo, "Theo", "🐻", "#D5E6F7"),
+      (mum, "Mum", "🦊", "#FAD7A0"),
+    ].enumerated() {
+      try await store.upsert(
+        Profile(
+          id: id, name: name, avatar: Avatar(symbol: symbol, colorHex: color), sortOrder: i,
+          updatedAt: t0, deviceId: "dev", deleted: false))
+    }
+    try await service.refresh()
+  }
+
+  func select(_ ids: String...) async {
+    for id in ids { selection.toggle(id) }
+    selection.reconcile(with: service.profiles)
+    await engine.changeListeners(selection.selectedIds)
+  }
+
+  func home(clock: any WallClock = at(12)) -> HomeModel {
+    HomeModel(
+      catalog: catalog, engine: engine, store: store, profiles: service, selection: selection,
+      calendar: utc, clock: clock)
+  }
+
+  func collection(
+    _ id: String = "legends", downloads: [String: DownloadState] = [:]
+  ) -> CollectionModel {
+    CollectionModel(
+      collectionId: id, catalog: catalog, engine: engine, store: store, profiles: service,
+      selection: selection, downloadState: { downloads[$0] })
+  }
+
+  func nowPlaying() -> NowPlayingModel {
+    NowPlayingModel(engine: engine, catalog: catalog, profiles: service)
+  }
+
+  func seed(_ profile: String, _ episode: String, position: Double) async throws {
+    try await store.upsert(
+      EpisodeProgress(
+        profileId: profile, episodeId: episode, positionSec: position, updatedAt: t0,
+        deviceId: "dev"))
+  }
+
+  func setState(_ profile: String, _ episode: String, _ at: Date = t0) async throws {
+    try await store.upsert(
+      ProfileState(profileId: profile, lastEpisodeId: episode, updatedAt: at, deviceId: "dev"))
+  }
+
+  func listen(_ profile: String, _ episode: String, times: Int) async throws {
+    for _ in 0..<times {
+      try await store.insert(
+        ListenEvent(
+          id: UUID(), profileId: profile, episodeId: episode, completedAt: t0, deviceId: "dev"))
+    }
+  }
+}
+
+/// Store whose `listenCount` can be held, to overlap two model refreshes deterministically.
+private actor HeldListenStore: FamilyStore {
+  let inner: InMemoryFamilyStore
+  private var holding = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+  init(_ inner: InMemoryFamilyStore) { self.inner = inner }
+
+  /// Calls from now on wait until `release()`.
+  func hold() { holding = true }
+  /// Later calls pass; calls already waiting stay held.
+  func passLaterCalls() { holding = false }
+  func release() {
+    holding = false
+    for w in waiters { w.resume() }
+    waiters = []
+  }
+  var waiting: Int { waiters.count }
+
+  func profiles() async throws -> [Profile] { try await inner.profiles() }
+  func upsert(_ p: Profile) async throws { try await inner.upsert(p) }
+  func progress(profileId: String, episodeId: String) async throws -> EpisodeProgress? {
+    try await inner.progress(profileId: profileId, episodeId: episodeId)
+  }
+  func upsert(_ p: EpisodeProgress) async throws { try await inner.upsert(p) }
+  func state(profileId: String) async throws -> ProfileState? {
+    try await inner.state(profileId: profileId)
+  }
+  func upsert(_ s: ProfileState) async throws { try await inner.upsert(s) }
+  func insert(_ e: ListenEvent) async throws { try await inner.insert(e) }
+  func listenCount(profileId: String, episodeId: String) async throws -> Int {
+    if holding { await withCheckedContinuation { waiters.append($0) } }
+    return try await inner.listenCount(profileId: profileId, episodeId: episodeId)
+  }
+}
+
+/// Starts `refresh` while the store holds reads, switches the selection from Ivy to Theo,
+/// runs `refresh` again to completion, then lets the first (now stale) one finish.
+@MainActor private func overlapRefreshes(
+  _ h: VMHarness, _ store: HeldListenStore, _ refresh: @escaping @MainActor () async -> Void
+) async {
+  await h.select(ivy)
+  await store.hold()
+  let first = Task { @MainActor in await refresh() }
+  while await store.waiting == 0 { await Task.yield() }
+  await store.passLaterCalls()
+  await h.select(ivy, theo)  // Ivy off, Theo on
+  await refresh()
+  await store.release()
+  await first.value
+}
+
+// MARK: - Formatting
+
+@Suite struct StoryTextTests {
+  @Test func joinsNames() {
+    #expect(StoryText.joinedNames([]) == "")
+    #expect(StoryText.joinedNames(["Ivy"]) == "Ivy")
+    #expect(StoryText.joinedNames(["Ivy", "Theo"]) == "Ivy and Theo")
+    #expect(StoryText.joinedNames(["Ivy", "Theo", "Mum"]) == "Ivy, Theo and Mum")
+  }
+
+  @Test func clockFormats() {
+    #expect(StoryText.clock(0) == "0:00")
+    #expect(StoryText.clock(341.9) == "5:41")
+    #expect(StoryText.clock(3599) == "59:59")
+    #expect(StoryText.clock(3723) == "1:02:03")
+    #expect(StoryText.clock(-4) == "0:00")
+    #expect(StoryText.remainingClock(552) == "\u{2212}9:12")
+    #expect(StoryText.remainingClock(551.2) == "\u{2212}9:12")
+    #expect(StoryText.remainingClock(3723) == "\u{2212}1:02:03")
+    #expect(StoryText.remainingClock(0) == "\u{2212}0:00")
+  }
+
+  @Test func minutesLeft() {
+    #expect(StoryText.minutesLeft(9 * 60 - 1) == "9 minutes left")
+    #expect(StoryText.minutesLeft(8 * 60 + 1) == "9 minutes left")
+    #expect(StoryText.minutesLeft(9 * 60) == "9 minutes left")
+    #expect(StoryText.minutesLeft(60) == "1 minute left")
+    #expect(StoryText.minutesLeft(61) == "2 minutes left")
+    #expect(StoryText.minutesLeft(59) == "Less than a minute left")
+    #expect(StoryText.minutesLeft(0) == "Less than a minute left")
+    #expect(StoryText.minutesLeft(-5) == "Less than a minute left")
+  }
+
+  @Test func shortDurationsAndRates() {
+    #expect(StoryText.shortDuration(17 * 60 + 29) == "17 min")
+    #expect(StoryText.shortDuration(17 * 60 + 30) == "18 min")
+    #expect(StoryText.shortDuration(10) == "1 min")
+    #expect(StoryText.shortLeft(8 * 60 + 1) == "9 min left")
+    #expect(StoryText.shortLeft(1) == "1 min left")
+    #expect(StoryText.heard(1) == "Heard once")
+    #expect(StoryText.heard(7) == "Heard 7 times")
+    #expect(StoryText.rate(1) == "1\u{00D7}")
+    #expect(StoryText.rate(1.25) == "1.25\u{00D7}")
+    #expect(StoryText.rate(0.8) == "0.8\u{00D7}")
+    #expect(StoryText.rate(1.5) == "1.5\u{00D7}")
+  }
+}
+
+// MARK: - WhoListening
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct WhoListeningModelTests {
+  @Test func selectionTitleAndCanListen() async throws {
+    let h = try await VMHarness()
+    let m = WhoListeningModel(profiles: h.service, selection: h.selection)
+    try await m.refresh()
+    #expect(m.profiles.map(\.name) == ["Ivy", "Theo", "Mum"])
+    #expect(!m.canListen)
+    #expect(m.buttonTitle == "Tap who's listening")
+    m.toggle(theo)
+    #expect(m.isSelected(theo) && !m.isSelected(ivy))
+    #expect(m.canListen)
+    #expect(m.buttonTitle == "Listen as Theo")
+    m.toggle(ivy)
+    #expect(m.buttonTitle == "Listen with Ivy and Theo")  // profile order, not tap order
+    m.toggle(mum)
+    #expect(m.buttonTitle == "Listen with Ivy, Theo and Mum")
+    m.toggle(theo)
+    #expect(m.buttonTitle == "Listen with Ivy and Mum")
+  }
+
+  @Test func deletedProfilesAreLeftOutAndDropFromSelection() async throws {
+    let h = try await VMHarness()
+    let m = WhoListeningModel(profiles: h.service, selection: h.selection)
+    try await m.refresh()
+    m.toggle(theo)
+    try await h.service.delete(id: theo)
+    #expect(m.profiles.map(\.name) == ["Ivy", "Mum"])
+    m.reconcile()
+    #expect(!m.isSelected(theo))
+    #expect(!m.canListen)
+  }
+
+  @Test func savedSelectionSurvivesUntilProfilesLoaded() async throws {
+    let h = try await VMHarness()
+    h.selection.toggle(ivy)
+    // A fresh service that hasn't read the store yet: empty list must not wipe the selection.
+    let fresh = ProfileService(
+      store: h.store, outbox: InMemoryOutbox(), deviceId: "dev", clock: at(12))
+    let m = WhoListeningModel(profiles: fresh, selection: h.selection)
+    m.reconcile()
+    #expect(h.selection.selectedIds == [ivy])
+    #expect(!m.canListen)  // not trustworthy before the first refresh
+    try await m.refresh()
+    #expect(h.selection.selectedIds == [ivy])
+    #expect(m.canListen)
+  }
+}
+
+// MARK: - Home
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct HomeModelTests {
+  @Test(
+    arguments: [
+      (4, 59, "Good evening"), (5, 0, "Good morning"), (11, 59, "Good morning"),
+      (12, 0, "Good afternoon"), (16, 59, "Good afternoon"), (17, 0, "Good evening"),
+      (23, 59, "Good evening"), (0, 0, "Good evening"),
+    ])
+  func greetingBoundaries(hour: Int, minute: Int, expected: String) async throws {
+    let h = try await VMHarness()
+    #expect(h.home(clock: at(hour, minute)).greetingPrefix == expected)
+  }
+
+  @Test func greetingNames() async throws {
+    let h = try await VMHarness()
+    let m = h.home(clock: at(18))
+    #expect(m.greeting == "Good evening")
+    await h.select(ivy, theo)
+    #expect(m.greeting == "Good evening, Ivy and Theo")
+    await h.select(mum)
+    #expect(h.home(clock: at(8)).greeting == "Good morning, Ivy, Theo and Mum")
+  }
+
+  @Test func continueCardAndUpNext() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    try await h.setState(ivy, "l1-12")
+    try await h.seed(ivy, "l1-12", position: 360)
+    try await h.seed(theo, "l1-12", position: 360)
+    let m = h.home()
+    await m.refresh()
+    let card = try #require(m.continueCard)
+    #expect(card.episodeId == "l1-12")
+    #expect(card.title == "Story l1-12")
+    #expect(card.subtitle == "Legends, season 1, story 12")
+    #expect(card.remainingText == "9 minutes left")
+    #expect(card.position == 360)
+    // Up next: the following stories in sequence, at most 6, crossing into season 2.
+    #expect(m.upNext.map(\.id) == ["l1-13", "l1-14", "l1-15", "l1-16", "l1-17", "l1-18"])
+    #expect(m.upNext.first?.detail == "Story 13")
+    #expect(m.upNextCaption == "Season 1")
+  }
+
+  @Test func upNextCrossesSeasonsAndEnds() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l1-17")
+    let m = h.home()
+    await m.refresh()
+    #expect(m.upNext.map(\.id) == ["l1-18", "l2-1", "l2-2"])
+    #expect(m.upNext[1].detail == "Story 1")
+  }
+
+  @Test func continueCardFallsBackToCollectionTitleWithoutSubtitle() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "d1")
+    try await h.seed(ivy, "d1", position: 10)
+    let m = h.home()
+    await m.refresh()
+    #expect(m.continueCard?.subtitle == "Tales, season 1, story 1")
+    #expect(m.continueCard?.remainingText == "Less than a minute left")
+    #expect(m.upNext.isEmpty)
+  }
+
+  @Test func noContinueCardWithoutHistory() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.home()
+    await m.refresh()
+    #expect(m.continueCard == nil)
+    #expect(m.upNext.isEmpty)
+    #expect(m.upNextCaption == nil)
+  }
+
+  @Test func collectionsAreOrderedWithSeasonCounts() async throws {
+    let h = try await VMHarness()
+    let m = h.home()
+    await m.refresh()
+    #expect(m.collections.map(\.id) == ["legends", "tales"])
+    #expect(m.collections.map(\.detail) == ["2 seasons", "1 season"])
+    #expect(m.collections[1].artworkURL == nil)
+  }
+
+  @Test func heardMostSumsListenersOrdersAndBreaksTiesByStoryOrder() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    try await h.listen(ivy, "l1-12", times: 3)
+    try await h.listen(theo, "l1-12", times: 4)  // 7
+    try await h.listen(ivy, "l1-15", times: 5)  // 5
+    try await h.listen(theo, "l2-1", times: 5)  // 5, later in story order
+    try await h.listen(ivy, "l1-10", times: 1)  // 1
+    try await h.listen(mum, "l1-11", times: 9)  // not selected: ignored
+    let m = h.home()
+    await m.refresh()
+    #expect(m.heardMost.map(\.id) == ["l1-12", "l1-15", "l2-1", "l1-10"])
+    #expect(
+      m.heardMost.map(\.detail) == [
+        "Heard 7 times", "Heard 5 times", "Heard 5 times", "Heard once",
+      ])
+  }
+
+  @Test func upNextCaptionOnlyWhenAllTilesShareASeason() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l1-17")
+    let m = h.home()
+    await m.refresh()
+    #expect(m.upNext.map(\.id) == ["l1-18", "l2-1", "l2-2"])
+    #expect(m.upNextCaption == nil)
+    try await h.setState(ivy, "l2-1", t0.addingTimeInterval(1))
+    await m.refresh()
+    #expect(m.upNext.map(\.id) == ["l2-2"])
+    #expect(m.upNextCaption == "Season 2")
+  }
+
+  @Test func overlappingRefreshesKeepTheLatest() async throws {
+    let h = try await VMHarness()
+    try await h.listen(ivy, "l1-12", times: 3)
+    try await h.listen(theo, "l1-13", times: 2)
+    let store = HeldListenStore(h.store)
+    let m = HomeModel(
+      catalog: h.catalog, engine: h.engine, store: store, profiles: h.service,
+      selection: h.selection, calendar: utc, clock: at(12))
+    await overlapRefreshes(h, store) { await m.refresh() }
+    #expect(m.heardMost.map(\.id) == ["l1-13"])
+  }
+
+  @Test func heardMostCapsAtSixAndFollowsSelection() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    for n in 10...18 { try await h.listen(ivy, "l1-\(n)", times: 1) }
+    let m = h.home()
+    await m.refresh()
+    #expect(m.heardMost.count == 6)
+    #expect(m.heardMost.map(\.id) == ["l1-10", "l1-11", "l1-12", "l1-13", "l1-14", "l1-15"])
+    await h.select(ivy)  // deselect everyone
+    await m.refresh()
+    #expect(m.heardMost.isEmpty)
+  }
+}
+
+// MARK: - Collection
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct CollectionModelTests {
+  @Test func seasonsAndDefaultSelection() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.collection()
+    await m.refresh()
+    #expect(m.seasons.map(\.number) == [1, 2])
+    #expect(m.selectedSeasonId == "l1")
+    #expect(m.rows.map(\.number) == Array(10...18))
+    m.selectSeason("l2")
+    #expect(m.rows.map(\.id) == ["l2-1", "l2-2"])
+    m.selectSeason("nope")
+    #expect(m.selectedSeasonId == "l2")
+    await m.refresh()
+    #expect(m.selectedSeasonId == "l2")  // an explicit pick survives a refresh
+  }
+
+  @Test func defaultsToContinueTargetSeason() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l2-1")
+    try await h.seed(ivy, "l2-1", position: 100)
+    let m = h.collection()
+    await m.refresh()
+    #expect(m.selectedSeasonId == "l2")
+    // A continue target in another collection doesn't change the default.
+    let other = h.collection("tales")
+    await other.refresh()
+    #expect(other.selectedSeasonId == "t1")
+  }
+
+  @Test func rowProgressUsesFurthestListenerAndFormatsTimes() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    try await h.seed(ivy, "l1-10", position: 100)
+    try await h.seed(theo, "l1-10", position: 360)  // furthest: 40% of 900 s
+    let m = h.collection()
+    await m.refresh()
+    let row = try #require(m.rows.first)
+    #expect(row.durationText == "15 min")
+    #expect(row.progress == 0.4)
+    #expect(row.remainingText == "9 min left")  // 540 s
+    let untouched = m.rows[1]
+    #expect(untouched.progress == 0)
+    #expect(untouched.remainingText == nil)
+  }
+
+  @Test func finishedRowHasNoRemainingText() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.seed(ivy, "l1-10", position: 900)
+    let m = h.collection()
+    await m.refresh()
+    #expect(m.rows[0].progress == 1)
+    #expect(m.rows[0].remainingText == nil)
+  }
+
+  @Test func dotsPerListenerCappedAtFour() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    try await h.listen(ivy, "l1-10", times: 2)
+    try await h.listen(theo, "l1-10", times: 9)
+    try await h.listen(mum, "l1-10", times: 3)  // not listening now: no dots
+    let m = h.collection()
+    await m.refresh()
+    #expect(
+      m.rows[0].dots == [
+        ListenDots(profileId: ivy, colorHex: "#F6D6E1", count: 2),
+        ListenDots(profileId: theo, colorHex: "#D5E6F7", count: 4),
+      ])
+    #expect(m.rows[1].dots.map(\.count) == [0, 0])
+  }
+
+  @Test func overlappingRefreshesKeepTheLatest() async throws {
+    let h = try await VMHarness()
+    let store = HeldListenStore(h.store)
+    let m = CollectionModel(
+      collectionId: "legends", catalog: h.catalog, engine: h.engine, store: store,
+      profiles: h.service, selection: h.selection, downloadState: { _ in nil })
+    await overlapRefreshes(h, store) { await m.refresh() }
+    #expect(m.rows.first?.dots.map(\.profileId) == [theo])
+  }
+
+  @Test func downloadStateAndNowPlayingAreLive() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.collection(downloads: ["l1-11": .downloading(0.5), "l1-12": .done])
+    await m.refresh()
+    #expect(m.rows[0].download == nil)
+    #expect(m.rows[1].download == .downloading(0.5))
+    #expect(m.rows[2].download == .done)
+    #expect(m.rows.allSatisfy { !$0.isNowPlaying })
+    await h.engine.play(episodeId: "l1-11", listeners: [ivy], reason: .userSelected)
+    #expect(m.rows.map(\.isNowPlaying) == [false, true] + Array(repeating: false, count: 7))
+  }
+}
+
+// MARK: - Now playing
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct NowPlayingModelTests {
+  @Test func emptyState() async throws {
+    let h = try await VMHarness()
+    let m = h.nowPlaying()
+    #expect(!m.hasStory)
+    #expect(m.title == "" && m.subtitle == "")
+    #expect(m.elapsed == "0:00" && m.progress == 0)
+    #expect(m.rateLabel == "1\u{00D7}")
+    #expect(m.sleepLabel == "Sleep" && !m.sleepIsActive)
+  }
+
+  @Test func titlesListenersAndTimes() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    try await h.seed(ivy, "l1-12", position: 341)
+    try await h.seed(theo, "l1-12", position: 341)
+    let m = h.nowPlaying()
+    await h.engine.play(episodeId: "l1-12", listeners: [ivy, theo], reason: .userSelected)
+    #expect(m.hasStory && m.isPlaying)
+    #expect(m.title == "Story l1-12")
+    #expect(m.subtitle == "Legends of Magic Woods, season 1, story 12")
+    #expect(m.listeners.map(\.name) == ["Ivy", "Theo"])
+    #expect(m.listeners.map(\.symbol) == ["🐰", "🐻"])
+    #expect(m.listeners.map(\.colorHex) == ["#F6D6E1", "#D5E6F7"])
+    #expect(m.listenerNames == "Ivy and Theo")
+    #expect(m.elapsed == "5:41")
+    #expect(m.remaining == "\u{2212}9:19")
+    h.player.emit(.time(348))
+    await h.player.drain()
+    #expect(m.elapsed == "5:48")
+    #expect(m.remaining == "\u{2212}9:12")
+    #expect(abs(m.progress - 348.0 / 900) < 1e-9)
+  }
+
+  @Test func artworkFallsBackThroughSeasonToCollection() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    await h.engine.play(episodeId: "l1-10", listeners: [ivy], reason: .startOver)
+    // Only the collection has art (episode and season have none).
+    #expect(h.nowPlaying().artworkURL?.lastPathComponent == "a.jpg")
+    await h.engine.play(episodeId: "d1", listeners: [ivy], reason: .startOver)
+    #expect(h.nowPlaying().artworkURL == nil)
+  }
+
+  @Test func speedIsOneAndFixedWhileCasting() async throws {
+    let h = try await VMHarness()
+    let m = h.nowPlaying()
+    #expect(h.engine.setRate(1.5))
+    #expect(m.canChangeRate)
+    #expect(m.rateUnavailableHint == nil)
+    await h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    #expect(m.rateLabel == "1\u{00D7}")  // the speaker plays at 1x
+    #expect(!m.canChangeRate)
+    #expect(m.rateUnavailableHint == "Speed isn't available on speakers")
+    await h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .local)
+    #expect(m.rateLabel == "1.5\u{00D7}")
+    #expect(m.canChangeRate)
+  }
+
+  @Test func rateAndSleepLabels() async throws {
+    let h = try await VMHarness()
+    let m = h.nowPlaying()
+    #expect(h.engine.setRate(1.25))
+    #expect(m.rateLabel == "1.25\u{00D7}")
+    #expect(h.engine.setRate(0.8))
+    #expect(m.rateLabel == "0.8\u{00D7}")
+    h.engine.sleepTimer.set(.endOfStory)
+    #expect(m.sleepLabel == "End of story" && m.sleepIsActive)
+    h.engine.sleepTimer.set(.minutes(15))
+    #expect(m.sleepLabel == "15 min")
+    h.engine.sleepTimer.set(.off)
+    #expect(m.sleepLabel == "Sleep")
+  }
+
+  @Test func overAnHourUsesHoursAndEmptyRemainingIsZero() async throws {
+    let h = try await VMHarness()
+    #expect(StoryText.clock(3723) == "1:02:03")
+    #expect(StoryText.remainingClock(3723) == "\u{2212}1:02:03")
+    #expect(h.nowPlaying().remaining == "\u{2212}0:00")
+  }
+}
+
+// MARK: - CarPlay
+
+extension VMHarness {
+  /// A CarPlay model over a refreshed Home and a loaded "Who's listening?".
+  func carPlay(_ limits: CarPlayLimits = .unlimited) async throws -> (CarPlayModel, HomeModel) {
+    let home = home()
+    let who = WhoListeningModel(profiles: service, selection: selection)
+    try await who.refresh()
+    await home.refresh()
+    let model = CarPlayModel(
+      home: home, who: who, catalog: catalog, engine: engine, store: store, limits: limits)
+    return (model, home)
+  }
+}
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct CarPlayModelTests {
+  @Test func continueSectionHasTheStoryThenUpNext() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l1-17")
+    try await h.seed(ivy, "l1-17", position: 60)
+    let (m, _) = try await h.carPlay()
+    #expect(m.continueSections.map(\.header) == ["Continue", "Up next"])
+    let story = try #require(m.continueSections.first?.items.first)
+    #expect(story.id == "l1-17")
+    #expect(story.title == "Story l1-17")
+    #expect(story.detail == "Legends, season 1, story 17")
+    #expect(story.artworkURL != nil)
+    #expect(!story.isPlaying)
+    let upNext = m.continueSections[1].items
+    #expect(upNext.map(\.id) == ["l1-18", "l2-1", "l2-2"])
+    #expect(
+      upNext.map(\.detail) == [
+        "Legends, season 1, story 18", "Legends, season 2, story 1", "Legends, season 2, story 2",
+      ])
+  }
+
+  @Test func continueIsEmptyWithoutHistory() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let (m, _) = try await h.carPlay()
+    #expect(m.continueSections.isEmpty)
+    #expect(CarPlayModel.continueEmpty.title == "Nothing to continue yet")
+  }
+
+  @Test func continueShowsWhatIsPlayingLive() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l1-12")
+    let (m, _) = try await h.carPlay()
+    #expect(m.continueSections.flatMap(\.items).allSatisfy { !$0.isPlaying })
+    await h.engine.play(episodeId: "l1-12", listeners: [ivy], reason: .userSelected)
+    #expect(m.continueSections[0].items[0].isPlaying)
+    #expect(m.isPlaying("l1-12") && !m.isPlaying("l1-13"))
+    await h.engine.pause()
+    #expect(!m.continueSections[0].items[0].isPlaying)
+  }
+
+  @Test func continueRespectsItemAndSectionCaps() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l1-12")  // continue + 6 up next
+    let (m, _) = try await h.carPlay(CarPlayLimits(maxItems: 4, maxSections: 10))
+    #expect(m.continueSections.flatMap(\.items).map(\.id) == ["l1-12", "l1-13", "l1-14", "l1-15"])
+    m.limits = CarPlayLimits(maxItems: 10, maxSections: 1)
+    #expect(m.continueSections.map(\.header) == ["Continue"])
+    m.limits = CarPlayLimits(maxItems: 1, maxSections: 10)
+    #expect(m.continueSections.map(\.header) == ["Continue"])  // no empty "Up next"
+  }
+
+  @Test func collectionsListWithSeasonCountsCapped() async throws {
+    let h = try await VMHarness()
+    let (m, _) = try await h.carPlay()
+    let items = m.collectionSections.flatMap(\.items)
+    #expect(items.map(\.id) == ["legends", "tales"])
+    #expect(items.map(\.title) == ["Legends of Magic Woods", "Tales"])
+    #expect(items.map(\.detail) == ["2 seasons", "1 season"])
+    m.limits = CarPlayLimits(maxItems: 1, maxSections: 1)
+    #expect(m.collectionSections.flatMap(\.items).map(\.id) == ["legends"])
+    #expect(m.collectionTitle("legends") == "Legends of Magic Woods")
+  }
+
+  @Test func storiesHaveSeasonSectionsAndWhoHeardThem() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    try await h.listen(ivy, "l1-10", times: 2)
+    try await h.listen(theo, "l1-10", times: 1)
+    try await h.listen(theo, "l1-11", times: 1)
+    try await h.listen(mum, "l1-12", times: 1)  // not listening: not shown
+    let (m, _) = try await h.carPlay()
+    let sections = await m.storySections(collectionId: "legends")
+    #expect(sections.map(\.header) == ["Season 1", "Season 2"])
+    #expect(sections.map(\.items.count) == [9, 2])
+    let s1 = sections[0].items
+    #expect(s1[0].title == "Story l1-10")
+    #expect(s1[0].detail == "Story 10, 15 min. Heard by Ivy and Theo")
+    #expect(s1[1].detail == "Story 11, 15 min. Heard by Theo")
+    #expect(s1[2].detail == "Story 12, 15 min")
+    #expect(sections[1].items.map(\.id) == ["l2-1", "l2-2"])
+    #expect(await m.storySections(collectionId: "nope").isEmpty)
+  }
+
+  @Test func storiesThatDontFitStartAtTheContinueSeason() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l2-1")
+    let (m, _) = try await h.carPlay(CarPlayLimits(maxItems: 5, maxSections: 5))
+    let sections = await m.storySections(collectionId: "legends")
+    #expect(sections.map(\.header) == ["Season 2"])
+    #expect(sections.flatMap(\.items).map(\.id) == ["l2-1", "l2-2"])
+    // Everything fits: the whole collection from the first season.
+    m.limits = .unlimited
+    #expect(await m.storySections(collectionId: "legends").count == 2)
+    // No continue story in this collection: from the first season, capped.
+    let tales = await m.storySections(collectionId: "tales")
+    #expect(tales.flatMap(\.items).map(\.id) == ["d1"])
+    m.limits = CarPlayLimits(maxItems: 3, maxSections: 1)
+    try await h.setState(ivy, "d1", t0.addingTimeInterval(1))
+    let capped = await m.storySections(collectionId: "legends")
+    #expect(capped.map(\.header) == ["Season 1"])
+    #expect(capped.flatMap(\.items).map(\.id) == ["l1-10", "l1-11", "l1-12"])
+  }
+
+  @Test func listenersRowsFooterAndCaps() async throws {
+    let h = try await VMHarness()
+    let (m, _) = try await h.carPlay()
+    #expect(m.listenerRows.map(\.name) == ["Ivy", "Theo", "Mum"])
+    #expect(m.listenerRows.map(\.symbol) == ["🐰", "🐻", "🦊"])
+    #expect(m.listenerRows.allSatisfy { !$0.isSelected })
+    #expect(m.listenersFooter == "Tap who's listening")
+    await h.select(ivy, theo)
+    #expect(m.listenerRows.map(\.isSelected) == [true, true, false])
+    #expect(m.listenersFooter == "Listen with Ivy and Theo")
+    m.limits = CarPlayLimits(maxItems: 2, maxSections: 1)
+    #expect(m.listenerRows.map(\.name) == ["Ivy", "Theo"])
+  }
+
+  @Test func listenersEmptyWithoutProfiles() async throws {
+    let h = try await VMHarness()
+    for p in h.service.profiles {
+      var gone = p
+      gone.deleted = true
+      gone.updatedAt = t0.addingTimeInterval(1)
+      try await h.store.upsert(gone)
+    }
+    let (m, _) = try await h.carPlay()
+    #expect(m.listenerRows.isEmpty)
+    #expect(CarPlayModel.listenersEmpty.title == "No listeners yet")
+  }
+
+  @Test func storyTapDecision() {
+    #expect(CarPlayModel.actionForStoryTap(selectionEmpty: true) == .showListeners)
+    #expect(CarPlayModel.actionForStoryTap(selectionEmpty: false) == .play)
+    #expect(
+      CarPlayModel.actionForStoryTap(selectionEmpty: true, isCurrent: true, isPlaying: true)
+        == .showListeners)
+    #expect(
+      CarPlayModel.actionForStoryTap(selectionEmpty: false, isCurrent: true, isPlaying: false)
+        == .resume)
+    #expect(
+      CarPlayModel.actionForStoryTap(selectionEmpty: false, isCurrent: true, isPlaying: true)
+        == .showNowPlaying)
+  }
+
+  @Test func nobodySelectedRoutesToListeners() async throws {
+    let h = try await VMHarness()
+    let (m, _) = try await h.carPlay()
+    #expect(m.initialTab == .listeners)
+    #expect(m.action(forStory: "l1-10") == .showListeners)
+    await h.select(ivy)
+    #expect(m.initialTab == .continue)
+    #expect(m.action(forStory: "l1-10") == .play)
+    await h.engine.play(episodeId: "l1-10", listeners: [ivy], reason: .userSelected)
+    #expect(m.action(forStory: "l1-10") == .showNowPlaying)
+    await h.engine.pause()
+    #expect(m.action(forStory: "l1-10") == .resume)
+    #expect(m.action(forStory: "l1-11") == .play)
+  }
+}

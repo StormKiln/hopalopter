@@ -1,0 +1,7 @@
+# Copy to backend.hcl (gitignored) and fill in; used by `make infra-plan` / `make infra-apply`.
+# Prerequisites (state bucket, Lambda concurrency quota >= 11): see infra/README.md.
+bucket       = "<existing state bucket>"
+key          = "mwp/prod/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true

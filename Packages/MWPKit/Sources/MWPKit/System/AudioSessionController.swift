@@ -1,0 +1,205 @@
+import Foundation
+import os
+
+#if os(iOS)
+  import AVFoundation
+#endif
+
+/// Seam over `AVAudioSession` (unavailable on macOS).
+@MainActor public protocol AudioSessionConfiguring {
+  /// Category `.playback`, mode `.spokenAudio`, policy `.longFormAudio`.
+  func setCategory() throws
+  /// Returns whether the session ended up in the requested state. Deactivating tells other
+  /// apps they may resume their audio.
+  func setActive(_ active: Bool) async throws -> Bool
+}
+
+#if os(iOS)
+  @MainActor public struct SystemAudioSession: AudioSessionConfiguring {
+    public init() {}
+
+    public func setCategory() throws {
+      try AVAudioSession.sharedInstance().setCategory(
+        .playback, mode: .spokenAudio, policy: .longFormAudio)
+    }
+
+    public func setActive(_ active: Bool) async throws -> Bool {
+      let session = AVAudioSession.sharedInstance()
+      if active { return try await session.activate() }
+      try session.setActive(false, options: .notifyOthersOnDeactivation)
+      return true
+    }
+  }
+#endif
+
+/// Configures the audio session and keeps playback and saved places sane around system events:
+/// interruptions (calls, Siri), route changes (headphones unplugged), the app going to the
+/// background and the system's media services being reset. Events are handled one at a time, in order. While casting (the engine's player
+/// is `.remote`) these local events never pause the speaker; at most the place is saved.
+@MainActor public final class AudioSessionController {
+  private let engine: PlaybackEngine
+  private let session: any AudioSessionConfiguring
+  private let notifications: any NotificationSource
+  private let log = Logger(subsystem: "MWPKit", category: "audio-session")
+
+  private var subscriptions: [NotificationSubscription] = []
+  private var isActive = false
+  /// In-flight activation/deactivation; later ones wait for it.
+  private var sessionOp: Task<Bool, Never>?
+  /// Set when an interruption begins while playing (decided inside the event queue, after
+  /// earlier events ran); only then does `ended` + `shouldResume` start playback again.
+  private var resumeAfterInterruption = false
+  private var tail: Task<Void, Never>?
+
+  /// Builds a fresh local player after the system's media services were reset (every audio
+  /// object is dead then). Nil: resets only reconfigure the session.
+  public var makeLocalPlayer: (@MainActor () -> any AudioPlayer)?
+  /// Told about the fresh local player before the engine takes it (Now Playing publishes
+  /// again).
+  public var onLocalPlayerReplaced: @MainActor (any AudioPlayer) -> Void = { _ in }
+
+  public init(
+    engine: PlaybackEngine, session: any AudioSessionConfiguring,
+    notifications: any NotificationSource
+  ) {
+    self.engine = engine
+    self.session = session
+    self.notifications = notifications
+  }
+
+  /// Sets the category and activates the session; call before every play (cheap when already
+  /// active). Concurrent calls share one activation. While casting (the engine's player is
+  /// `.remote`) nothing plays on this device, so it does nothing and reports success.
+  @discardableResult public func activate() async -> Bool {
+    await runSessionOp { [self] in
+      if engine.activePlayerKind == .remote { return true }
+      if isActive { return true }
+      do {
+        try session.setCategory()
+        isActive = try await session.setActive(true)
+      } catch {
+        log.error("audio session activation failed: \(error)")
+      }
+      return isActive
+    }
+  }
+
+  /// Gives the audio focus back to other apps when nothing plays on this device: playback
+  /// stopped by itself (story list ended, sleep timer fired), or it moved to a speaker (Cast).
+  public func deactivateIfIdle() async {
+    _ = await runSessionOp { [self] in
+      guard isActive, !engine.isPlaying || engine.activePlayerKind == .remote else { return false }
+      do {
+        _ = try await session.setActive(false)
+        isActive = false
+      } catch {
+        log.error("audio session deactivation failed: \(error)")
+      }
+      return isActive
+    }
+  }
+
+  private func runSessionOp(_ op: @escaping @MainActor () async -> Bool) async -> Bool {
+    let previous = sessionOp
+    let task = Task { @MainActor in
+      _ = await previous?.value
+      return await op()
+    }
+    sessionOp = task
+    return await task.value
+  }
+
+  /// Starts listening for system notifications.
+  public func start() {
+    guard subscriptions.isEmpty else { return }
+    subscriptions = [
+      notifications.observe(SystemNotifications.interruption) { [weak self] in
+        self?.handleInterruption($0)
+      },
+      notifications.observe(SystemNotifications.routeChange) { [weak self] in
+        self?.handleRouteChange($0)
+      },
+      notifications.observe(SystemNotifications.didEnterBackground) { [weak self] _ in
+        self?.enqueue { await $0.engine.flush() }
+      },
+      notifications.observe(SystemNotifications.mediaServicesReset) { [weak self] _ in
+        self?.enqueue { await $0.mediaServicesWereReset() }
+      },
+    ]
+  }
+
+  public func stop() {
+    for subscription in subscriptions { subscription.cancel() }
+    subscriptions = []
+  }
+
+  /// Waits until every event received so far has been handled.
+  func settled() async { await tail?.value }
+
+  private func handleInterruption(_ info: NotificationInts) {
+    guard let raw = info[SystemNotifications.interruptionTypeKey] else { return }
+    if raw == SystemNotifications.interruptionBegan {
+      enqueue { c in
+        c.isActive = false  // the system took the session
+        // While casting nothing plays here: the speaker keeps going, only the place is saved.
+        guard c.engine.activePlayerKind == .local else {
+          c.resumeAfterInterruption = false
+          await c.engine.flush()
+          return
+        }
+        c.resumeAfterInterruption = c.engine.isPlaying
+        await c.engine.pause()  // saves the place too
+      }
+    } else {
+      let options = info[SystemNotifications.interruptionOptionKey] ?? 0
+      let shouldResume = options & SystemNotifications.shouldResume != 0
+      enqueue { c in
+        let resume = c.resumeAfterInterruption && shouldResume
+        c.resumeAfterInterruption = false
+        guard resume, await c.activate() else { return }
+        await c.engine.resume()
+      }
+    }
+  }
+
+  private func handleRouteChange(_ info: NotificationInts) {
+    guard info[SystemNotifications.routeChangeReasonKey] == SystemNotifications.oldDeviceUnavailable
+    else { return }
+    enqueue { c in
+      c.resumeAfterInterruption = false
+      c.isActive = false
+      // The lost route (headphones, car) wasn't playing a story that is on a Cast speaker.
+      if c.engine.activePlayerKind == .remote {
+        await c.engine.flush()
+      } else {
+        await c.engine.pause()
+      }
+    }
+  }
+
+  /// The system's media services restarted: the session's configuration and every player are
+  /// gone. Configures the session again and hands a fresh local player to the engine
+  /// (`PlaybackEngine.replaceLocalPlayer`). The session is activated again on the next play.
+  private func mediaServicesWereReset() async {
+    log.error("media services were reset; rebuilding the local player")
+    isActive = false
+    resumeAfterInterruption = false
+    do { try session.setCategory() } catch {
+      log.error("audio session configuration after reset failed: \(error)")
+    }
+    guard let makeLocalPlayer else { return }
+    let fresh = makeLocalPlayer()
+    onLocalPlayerReplaced(fresh)
+    // The engine decides in its own queue whether the story moves to it (local) or it is just
+    // kept for when casting ends.
+    await engine.replaceLocalPlayer(fresh)
+  }
+
+  private func enqueue(_ op: @escaping @MainActor (AudioSessionController) async -> Void) {
+    let previous = tail
+    tail = Task { @MainActor [self] in
+      await previous?.value
+      await op(self)
+    }
+  }
+}

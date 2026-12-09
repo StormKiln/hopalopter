@@ -1,0 +1,952 @@
+import Foundation
+import MWPCore
+import Observation
+import os
+
+/// Plays stories for the current listeners and records their progress.
+///
+/// Every public command and every player event runs through one serial queue on the main
+/// actor: a command starts only after the previous one (including all its awaits) finished.
+/// So a story the user picks, an auto-advance, a listener change and a sleep-timer pause never
+/// interleave half-way. Events also carry the generation of the item they belong to; events
+/// from an item that ended or was replaced are dropped.
+///
+/// One `PlaybackRecorder` per play-through, created before the item plays. Next and
+/// auto-advance always start at 0:00 and overwrite that story's saved place; choosing a story
+/// resumes the earliest saved place among the listeners (`PlaybackRules`).
+@MainActor @Observable public final class PlaybackEngine {
+  public static let offeredRates: [Float] = [0.8, 1.0, 1.25, 1.5]
+  /// At or below this many seconds in, Previous goes to the previous story.
+  static let previousRestartThreshold: Double = 5
+  /// Leaving a story (Next, another story, stop) at or past this fraction finishes it: the
+  /// listen counts and its saved place goes back to 0:00, as at a natural end.
+  static let finishedFraction: Double = 0.9
+
+  static let noListenersMessage = "Tap who's listening first."
+  static let notDownloadedMessage = "This story isn't downloaded yet."
+  static let notLoadedMessage = "Stories aren't loaded yet."
+  static let missingStoryMessage = "This story isn't available."
+  static let startFailedMessage = "Couldn't start this story."
+  static let playbackFailedMessage = "This story stopped playing."
+  static let castNeedsInternetMessage = "Casting needs the internet."
+  static let castPlayFailedMessage = "Couldn't play on the speaker."
+
+  public private(set) var current: Episode?
+  public private(set) var isPlaying = false
+  public private(set) var position: Double = 0
+  public private(set) var listeners: [String] = []
+  /// The chosen speed (kept while casting, applied again when playback comes back here).
+  public private(set) var rate: Float = 1
+  /// A story is loaded and hasn't ended: pause, seek and skip have an effect.
+  public var isLoaded: Bool { current != nil && !itemEnded }
+  /// There is a story after the current one (Next would do something).
+  public var hasNext: Bool {
+    guard let current, let index = catalog.index else { return false }
+    return index.nextEpisode(after: current.id) != nil
+  }
+  /// Short, user-facing message from the last failed action; cleared when a story starts.
+  public private(set) var lastError: String?
+  /// Bumped on every failure, so the same message twice in a row is still noticed.
+  public private(set) var errorCount = 0
+  public let sleepTimer: SleepTimer
+  /// Which kind of player is active. While `.remote`, nothing plays on this device, so the app
+  /// should not activate its audio session for playback.
+  public private(set) var activePlayerKind: PlayerKind = .local
+  /// The speed the story really plays at: remote receivers (Cast) always play at 1x.
+  public var effectiveRate: Float { activePlayerKind == .remote ? 1 : rate }
+
+  /// Replaced only by `switchPlayer(to:kind:)` and `replaceLocalPlayer(_:)`.
+  @ObservationIgnored private(set) var player: any AudioPlayer
+  /// This device's player: the active one while `.local`, the one playback comes back to after
+  /// casting. Set by every switch to `.local` and by `replaceLocalPlayer(_:)`.
+  @ObservationIgnored public private(set) var localPlayer: any AudioPlayer
+  /// The active player's position can't be trusted and it isn't paused again; the next switch
+  /// replaces it. Either it died with the system's media services (`.mediaServicesLost`), or it
+  /// is a speaker going away whose item is no longer the current story.
+  @ObservationIgnored private var playerLost = false
+  /// The Cast session is ending (`noteRemoteSessionEnding()`): nothing more is loaded on the
+  /// speaker. Cleared by the next player switch.
+  @ObservationIgnored private var remoteSessionEnding = false
+  @ObservationIgnored private let catalog: CatalogStore
+  @ObservationIgnored private let endpoint: any ContentEndpointProvider
+  @ObservationIgnored private let files: any LocalFileResolving
+  @ObservationIgnored private let prefetcher: (any CollectionPrefetcher)?
+  @ObservationIgnored private let store: any FamilyStore
+  @ObservationIgnored private let outbox: any Outbox
+  @ObservationIgnored private let deviceId: @MainActor () -> String
+  @ObservationIgnored private let clock: any WallClock
+  @ObservationIgnored private let log = Logger(subsystem: "MWPKit", category: "playback")
+
+  /// Last command in the serial queue.
+  @ObservationIgnored private var tail: Task<Void, Never>?
+  @ObservationIgnored private var recorder: PlaybackRecorder?
+  /// Everyone credited with a listen in the current play-through, across listener changes (so
+  /// someone who leaves and rejoins isn't credited twice). Reset when a new play-through starts.
+  @ObservationIgnored private var creditedThisPlayThrough: Set<String> = []
+  /// The story stopped because it failed (playback error, failed handover): who had been
+  /// credited by then. Resuming that story continues the same play-through, so they get no
+  /// second listen. Cleared when another play-through starts or the story is left.
+  @ObservationIgnored private var interruptedPlayThrough:
+    (episodeId: String, credited: Set<String>)?
+  /// Bumped whenever the loaded item changes or ends; events carry the value they began with.
+  @ObservationIgnored private var generation = 0
+  /// The current story played to its end (or failed): nothing is loaded to resume.
+  @ObservationIgnored private var itemEnded = false
+  @ObservationIgnored private var prefetchedCollections: Set<String> = []
+
+  public init(
+    player: any AudioPlayer, catalog: CatalogStore, endpoint: any ContentEndpointProvider,
+    files: any LocalFileResolving, prefetcher: (any CollectionPrefetcher)?,
+    store: any FamilyStore, outbox: any Outbox, deviceId: @escaping @MainActor () -> String,
+    clock: any WallClock, sleepTimer: SleepTimer = SleepTimer()
+  ) {
+    self.player = player
+    self.localPlayer = player
+    self.catalog = catalog
+    self.endpoint = endpoint
+    self.files = files
+    self.prefetcher = prefetcher
+    self.store = store
+    self.outbox = outbox
+    self.deviceId = deviceId
+    self.clock = clock
+    self.sleepTimer = sleepTimer
+    player.rate = rate
+    sleepTimer.onFire = { [weak self] in await self?.pause() }
+    sleepTimer.onChange = { [weak self] in self?.sleepTimerChanged() }
+  }
+
+  /// A fixed device id (tests, previews).
+  public convenience init(
+    player: any AudioPlayer, catalog: CatalogStore, endpoint: any ContentEndpointProvider,
+    files: any LocalFileResolving, prefetcher: (any CollectionPrefetcher)?,
+    store: any FamilyStore, outbox: any Outbox, deviceId: String, clock: any WallClock,
+    sleepTimer: SleepTimer = SleepTimer()
+  ) {
+    self.init(
+      player: player, catalog: catalog, endpoint: endpoint, files: files, prefetcher: prefetcher,
+      store: store, outbox: outbox, deviceId: { deviceId }, clock: clock, sleepTimer: sleepTimer)
+  }
+
+  // MARK: - Public commands (each queued behind the previous one)
+
+  /// `.userSelected` resumes the earliest saved place among `listeners`; `.startOver` and
+  /// `.sequentialAdvance` start at 0:00.
+  public func play(episodeId: String, listeners ids: [String], reason: StartReason) async {
+    await enqueue { await self.doPlay(episodeId, ids, reason) }.value
+  }
+
+  /// Next story from 0:00 (crossing seasons); does nothing at the collection's end.
+  public func next() async { await enqueue { await self.doNext() }.value }
+
+  /// Restarts the current story when more than 5 s in; otherwise the previous story from 0:00.
+  /// At the first story of a collection, restarts it.
+  public func previous() async { await enqueue { await self.doPrevious() }.value }
+
+  public func togglePlayPause() async {
+    await enqueue {
+      if self.isPlaying { await self.doPause() } else { await self.doResume() }
+    }.value
+  }
+
+  /// Pauses and saves the place.
+  public func pause() async { await enqueue { await self.doPause() }.value }
+
+  /// Resumes the loaded story; after a story ended, plays it again from its saved place.
+  public func resume() async { await enqueue { await self.doResume() }.value }
+
+  /// Seeks relative to the current position, clamped to the story.
+  public func skip(by seconds: Double) async {
+    await enqueue { await self.doSkip(seconds) }.value
+  }
+
+  /// Seeks to an absolute position, clamped to the story. Does nothing without a loaded story.
+  public func seek(to seconds: Double) async {
+    await enqueue { await self.doSeek(to: seconds) }.value
+  }
+
+  /// Accepts only `offeredRates`. Applies immediately (no queue: it only touches the player).
+  @discardableResult public func setRate(_ r: Float) -> Bool {
+    guard Self.offeredRates.contains(r) else { return false }
+    rate = r
+    player.rate = r
+    return true
+  }
+
+  /// Pauses, saves the place and unloads the story, forgetting the listeners: nothing is left
+  /// to resume, so nothing more is recorded for them (e.g. the only listener was removed).
+  /// Past 90% the story counts as finished (place back to 0:00).
+  public func stop() async { await enqueue { await self.doStop(keepListeners: false) }.value }
+
+  /// Like `stop()` but keeps the listeners, so Continue still offers the story (e.g. its
+  /// downloads are being removed).
+  public func unload() async { await enqueue { await self.doStop(keepListeners: true) }.value }
+
+  /// Saves the place now: pause, interruption, background, route change.
+  public func flush() async { await enqueue { await self.doFlush() }.value }
+
+  /// Switching listeners mid-story saves the old set's place (no `finished()`, so no listen
+  /// credit unless the place is already past 90%), then starts a fresh play-through for the
+  /// new set at the current position. A listener who joins at or past 90% is credited with a
+  /// listen right away (accepted: they heard the end); one who stays keeps the credit already
+  /// given and gets no second listen. The same set again does nothing. When nothing is
+  /// playing this only sets the listeners. An empty list is rejected with `lastError`.
+  ///
+  /// The device id is read when the fresh recorder is made, so if the device paired mid-play
+  /// the outgoing recorder's final save carries the old id and the new recorder the new one.
+  /// Mixed ids within a play-through are accepted: `SyncEngine` rewrites foreign-id ops to the
+  /// server id before upload.
+  public func changeListeners(_ ids: [String]) async {
+    await enqueue { await self.doChangeListeners(ids) }.value
+  }
+
+  /// Moves playback to `newPlayer` (e.g. a Cast receiver, or back to this device) without
+  /// starting a new play-through: the same recorder keeps recording, so the place carries over,
+  /// no extra listen is credited and a natural end calls `finished()` once.
+  ///
+  /// With a story loaded: saves the place, pauses the old player, loads the same story on the
+  /// new one at that place and resumes it only if it was playing. The old player's later events
+  /// are dropped. With nothing loaded the player is just swapped.
+  ///
+  /// `.remote` always streams the CDN URL (never a local file); without one it sets
+  /// `lastError` and stays on the current player. `.local` prefers the downloaded file; if
+  /// nothing can be played it still swaps (the old player may be gone) and leaves the story
+  /// unloaded at its saved place, so Play retries from there.
+  ///
+  /// Remote players may ignore `rate`; the engine keeps its rate and applies it to each player.
+  ///
+  /// Returns true when the new player loaded the story or nothing was loaded; false when the
+  /// handover failed (`lastError` says why). A successful handover clears `lastError`.
+  @discardableResult
+  public func switchPlayer(to newPlayer: any AudioPlayer, kind: PlayerKind) async -> Bool {
+    await enqueue { await self.doSwitchPlayer(newPlayer, kind, oldPlayerLost: false) }.value
+  }
+
+  /// Moves playback back to this device's player after a remote session ended, in one queued
+  /// command, so nothing can start the next story on the speaker in between. Anything the
+  /// speaker reported before this command is handled first (so the engine settles on the item
+  /// the receiver last reported); anything it sends after is dropped. The story is loaded here
+  /// paused at its saved place, whatever the speaker was doing. Does nothing while `.local`.
+  /// Returns false when the story couldn't be loaded here (`lastError` says why).
+  @discardableResult
+  public func returnToLocalPlayer() async -> Bool {
+    await enqueue { await self.doReturnToLocalPlayer() }.value
+  }
+
+  /// The sleep timer was set, cleared or fired: a receiver plays on through its queue without
+  /// us, so what it was told to play after this story has to follow (`RemoteQueue.items`).
+  private func sleepTimerChanged() {
+    guard activePlayerKind == .remote else { return }
+    enqueue(awaited: false) { await self.doRefreshRemoteQueue() }
+  }
+
+  private func doRefreshRemoteQueue() async {
+    guard activePlayerKind == .remote, isLoaded, !playerLost, let episode = current,
+      let updater = player as? any RemoteQueueUpdating, let index = catalog.index,
+      let endpoint = await endpoint.current(),
+      // Still the same story on the speaker after the await.
+      activePlayerKind == .remote, current?.id == episode.id, isLoaded
+    else { return }
+    let items = RemoteQueue.items(
+      startingAt: episode, index: index, endpoint: endpoint, sleepTimer: sleepTimer.mode)
+    updater.updateUpcoming(Array(items.dropFirst()), after: episode.id)
+  }
+
+  /// The Cast session is about to end, or has: a story that ends on the speaker from here on
+  /// moves on to the next story without loading it there (it is loaded here when the player
+  /// switches back). Takes effect at once, ahead of commands already queued. Ignored while
+  /// `.local`.
+  public func noteRemoteSessionEnding() {
+    if activePlayerKind == .remote { remoteSessionEnding = true }
+  }
+
+  /// A speaker already plays `episodeId` (a Cast session resumed after the app relaunched, with
+  /// nothing loaded here): loads it on the active remote player at the receiver's `position`,
+  /// paused unless `playing`, for `ids`, with its queue. Does nothing (returns false) unless the
+  /// player is `.remote` with no story loaded, `ids` isn't empty and the story is in the catalog.
+  @discardableResult
+  public func adoptRemote(
+    episodeId: String, listeners ids: [String], position: Double, playing: Bool
+  ) async -> Bool {
+    await enqueue {
+      await self.doAdoptRemote(episodeId, ids, position: position, playing: playing)
+    }.value
+  }
+
+  /// The system's media services were reset: `fresh` replaces this device's dead player.
+  /// Decided when the command runs: while `.local` the story moves to `fresh` paused at the
+  /// engine's last known place (the dead player's position can't be trusted, and it isn't
+  /// touched), keeping the play-through; while `.remote` `fresh` is only recorded as the
+  /// player to come back to.
+  public func replaceLocalPlayer(_ fresh: any AudioPlayer) async {
+    await enqueue {
+      if self.activePlayerKind == .local {
+        _ = await self.doSwitchPlayer(fresh, .local, oldPlayerLost: true)
+      } else {
+        self.localPlayer = fresh
+      }
+    }.value
+  }
+
+  /// The story the current listeners were most recently on, at the place a list tap would
+  /// resume. If everyone finished it (saved place 0 and someone has a listen), the next story
+  /// from 0:00 instead, or nil at the end of its collection.
+  public func continueTarget() async -> (episode: Episode, position: Double)? {
+    await enqueue { await self.computeContinueTarget() }.value.map { ($0.episode, $0.position) }
+  }
+
+  // MARK: - Queue
+
+  /// Identity (hash of `UnsafeCurrentTask`) of the task running the current command, if any.
+  /// Task identity rather than a task-local: tasks a command merely starts (e.g. an
+  /// observation callback's `Task {}`) inherit task-locals but may queue and await commands.
+  @ObservationIgnored private var runningCommandTask: Int?
+
+  /// True when called from the task that is running a queued command.
+  var isInsideRunningCommand: Bool {
+    guard let runningCommandTask else { return false }
+    return withUnsafeCurrentTask { $0?.hashValue } == runningCommandTask
+  }
+
+  /// Runs `op` after every previously queued command. Commands never throw, so one failure
+  /// can't break the chain.
+  ///
+  /// Never enqueue a command from inside a running command and await it: it waits for the
+  /// running command, which waits for it (deadlock). Commands call the `do…` functions
+  /// directly instead. DEBUG builds assert this; player events (`awaited: false`) are queued
+  /// without being awaited, so they may arrive from anywhere.
+  @discardableResult
+  private func enqueue<T: Sendable>(
+    awaited: Bool = true, _ op: @escaping @MainActor @Sendable () async -> T
+  ) -> Task<T, Never> {
+    assert(
+      !awaited || !isInsideRunningCommand,
+      "PlaybackEngine command queued from inside a running command (would deadlock)")
+    let previous = tail
+    let task = Task { @MainActor in
+      await previous?.value
+      self.runningCommandTask = withUnsafeCurrentTask { $0?.hashValue }
+      defer { self.runningCommandTask = nil }
+      return await op()
+    }
+    tail = Task { @MainActor in _ = await task.value }
+    return task
+  }
+
+  // MARK: - Commands
+
+  private func doPlay(
+    _ episodeId: String, _ ids: [String], _ reason: StartReason,
+    alreadyCredited: Set<String> = []
+  ) async {
+    let ids = Self.unique(ids)
+    guard !ids.isEmpty else {
+      fail(Self.noListenersMessage)
+      return
+    }
+    guard let index = catalog.index else {
+      fail(Self.notLoadedMessage)
+      return
+    }
+    guard let episode = index.episode(episodeId) else {
+      fail(Self.missingStoryMessage)
+      return
+    }
+    var saved: [Double?] = []
+    if reason == .userSelected {
+      for id in ids { saved.append(await savedPosition(id, episode.id)) }
+    }
+    let startAt = PlaybackRules.startPosition(
+      reason: reason, savedPositions: saved, duration: episode.durationSec)
+    await start(
+      episode, at: startAt, reason: reason, listeners: ids, index: index,
+      alreadyCredited: alreadyCredited)
+  }
+
+  private func doNext() async {
+    guard let current, let index = catalog.index,
+      let next = index.nextEpisode(after: current.id)
+    else { return }
+    await start(next, at: 0, reason: .sequentialAdvance, listeners: listeners, index: index)
+  }
+
+  private func doPrevious() async {
+    guard let current, let index = catalog.index else { return }
+    if itemEnded {
+      await start(current, at: 0, reason: .startOver, listeners: listeners, index: index)
+    } else if currentTime > Self.previousRestartThreshold {
+      await performSeek(to: 0)
+    } else if let previous = index.previousEpisode(before: current.id) {
+      await start(previous, at: 0, reason: .sequentialAdvance, listeners: listeners, index: index)
+    } else {
+      await performSeek(to: 0)
+    }
+  }
+
+  private func doPause() async {
+    guard current != nil, !itemEnded else { return }
+    player.pause()
+    isPlaying = false
+    await doFlush()
+  }
+
+  private func doResume() async {
+    guard let current else { return }
+    if itemEnded {
+      // After a failure this continues the same play-through: no second listen.
+      let carried =
+        interruptedPlayThrough.flatMap { $0.episodeId == current.id ? $0.credited : nil } ?? []
+      await doPlay(current.id, listeners, .userSelected, alreadyCredited: carried)
+      return
+    }
+    player.rate = rate
+    player.play()
+    isPlaying = true
+  }
+
+  private func doSkip(_ seconds: Double) async {
+    guard let current, !itemEnded, seconds.isFinite else { return }
+    var target = max(0, currentTime + seconds)
+    if current.durationSec > 0 { target = min(target, current.durationSec) }
+    await performSeek(to: target)
+  }
+
+  private func doSeek(to seconds: Double) async {
+    guard let current, !itemEnded, seconds.isFinite else { return }
+    var target = max(0, seconds)
+    if current.durationSec > 0 { target = min(target, current.durationSec) }
+    await performSeek(to: target)
+  }
+
+  private func doStop(keepListeners: Bool) async {
+    if current != nil, !itemEnded {
+      player.pause()
+      let p = currentTime
+      if p.isFinite { position = p }
+      if let recorder { await leave(recorder, at: p) }
+    }
+    generation += 1
+    recorder = nil
+    interruptedPlayThrough = nil
+    itemEnded = true
+    current = nil
+    if !keepListeners { listeners = [] }
+    isPlaying = false
+    position = 0
+  }
+
+  /// The active player's position; the last known one while that player is lost.
+  private var currentTime: Double { playerLost ? position : player.currentTime }
+
+  private func doFlush() async {
+    await doFlush(at: currentTime)
+  }
+
+  private func doFlush(at p: Double) async {
+    guard let recorder, !itemEnded else { return }
+    if p.isFinite { position = p }
+    do { try await recorder.flush(position: p) } catch { log.error("flush failed: \(error)") }
+  }
+
+  private func doChangeListeners(_ ids: [String]) async {
+    let ids = Self.unique(ids)
+    guard !ids.isEmpty else {
+      fail(Self.noListenersMessage)
+      return
+    }
+    if recorder != nil, Set(ids) == Set(listeners) {
+      listeners = ids
+      return
+    }
+    listeners = ids
+    guard let episode = current, !itemEnded else { return }
+    let p = currentTime
+    if let old = recorder {
+      recorder = nil
+      do { try await old.flush(position: p) } catch {
+        log.error("flush on listener change failed: \(error)")
+      }
+      creditedThisPlayThrough.formUnion(await old.creditedListeners)
+    }
+    let carried = creditedThisPlayThrough.intersection(ids)
+    do {
+      let fresh = try await makeRecorder(episode, ids, alreadyCredited: carried)
+      try await fresh.flush(position: p)
+      recorder = fresh
+    } catch {
+      log.error("recorder for new listeners failed: \(error)")
+      fail(Self.startFailedMessage)
+    }
+  }
+
+  private func doReturnToLocalPlayer() async -> Bool {
+    guard activePlayerKind == .remote else { return true }
+    isPlaying = false  // the handover below leaves the story paused
+    return await doSwitchPlayer(localPlayer, .local, oldPlayerLost: false)
+  }
+
+  private func doAdoptRemote(
+    _ episodeId: String, _ ids: [String], position: Double, playing: Bool
+  ) async -> Bool {
+    let ids = Self.unique(ids)
+    guard activePlayerKind == .remote, !isLoaded, !ids.isEmpty, let index = catalog.index,
+      let episode = index.episode(episodeId), position.isFinite
+    else { return false }
+    // Who already has this listen? The engine before the relaunch credits at the 90% tick and
+    // that tick saves the place, so a saved place at or past 90% means credited. (It may have
+    // been suspended with the phone locked and never got there: then nobody is credited yet,
+    // and flushing at the speaker's place below credits those who are past 90% exactly once.)
+    var credited = Set<String>()
+    if episode.durationSec > 0 {
+      for id in ids {
+        if let saved = await savedPosition(id, episode.id),
+          saved >= Self.finishedFraction * episode.durationSec
+        {
+          credited.insert(id)
+        }
+      }
+    }
+    // `.startOver` saves the receiver's place right away (a paused story ticks no more).
+    await start(
+      episode, at: max(0, position), reason: .startOver, listeners: ids, index: index,
+      alreadyCredited: credited, autoplay: playing)
+    return isLoaded
+  }
+
+  private func doSwitchPlayer(
+    _ newPlayer: any AudioPlayer, _ kind: PlayerKind, oldPlayerLost: Bool
+  ) async -> Bool {
+    guard let episode = current, !itemEnded else {
+      swapPlayer(to: newPlayer, kind: kind)
+      return true
+    }
+    let url = await resolveURL(for: episode, kind: kind)
+    if url == nil, kind == .remote {
+      fail(Self.castNeedsInternetMessage)
+      return false
+    }
+    let itemMetadata = await metadata(for: episode, kind: kind)
+
+    let lost = oldPlayerLost || playerLost
+    let wasPlaying = isPlaying && !lost
+    var p = lost ? position : player.currentTime
+    if !p.isFinite { p = position }
+    if !lost { player.pause() }
+    isPlaying = false
+    // From here on the old player's events are stale.
+    generation += 1
+    let gen = generation
+    position = p
+    if let recorder {
+      do { try await recorder.flush(position: p) } catch {
+        log.error("flush on player handover failed: \(error)")
+      }
+    }
+    swapPlayer(to: newPlayer, kind: kind)
+
+    guard let url else {
+      await unloadAfterFailedHandover(Self.notDownloadedMessage)
+      return false
+    }
+    do {
+      try await newPlayer.load(url, startAt: p, metadata: itemMetadata) { [weak self] event in
+        guard let self else { return Task {} }
+        return self.enqueue(awaited: false) { await self.handle(event, generation: gen) }
+      }
+    } catch {
+      log.error("loading on the new player failed: \(error)")
+      await unloadAfterFailedHandover(
+        kind == .remote ? Self.castPlayFailedMessage : Self.startFailedMessage)
+      return false
+    }
+    lastError = nil
+    if wasPlaying {
+      newPlayer.rate = rate
+      newPlayer.play()
+      isPlaying = true
+    }
+    return true
+  }
+
+  private func swapPlayer(to newPlayer: any AudioPlayer, kind: PlayerKind) {
+    player = newPlayer
+    playerLost = false
+    remoteSessionEnding = false
+    if kind == .local { localPlayer = newPlayer }
+    activePlayerKind = kind
+    newPlayer.rate = rate
+  }
+
+  /// The place is already saved: leave the story unloaded so Play starts it again from there.
+  private func unloadAfterFailedHandover(_ message: String) async {
+    generation += 1
+    await rememberInterruptedPlayThrough()
+    recorder = nil
+    itemEnded = true
+    isPlaying = false
+    fail(message)
+  }
+
+  private struct ContinueTarget: Sendable {
+    var episode: Episode
+    var position: Double
+  }
+
+  private func computeContinueTarget() async -> ContinueTarget? {
+    guard let index = catalog.index, !listeners.isEmpty else { return nil }
+    var latest: ProfileState?
+    for id in listeners {
+      guard let state = await profileState(id) else { continue }
+      if latest.map({ state.updatedAt > $0.updatedAt }) ?? true { latest = state }
+    }
+    guard let latest, let episode = index.episode(latest.lastEpisodeId) else { return nil }
+    var saved: [Double?] = []
+    var listened = false
+    for id in listeners {
+      saved.append(await savedPosition(id, episode.id))
+      if await listenCount(id, episode.id) > 0 { listened = true }
+    }
+    if listened, saved.allSatisfy({ ($0 ?? 0) == 0 }) {
+      return index.nextEpisode(after: episode.id).map { ContinueTarget(episode: $0, position: 0) }
+    }
+    let position = PlaybackRules.startPosition(
+      reason: .userSelected, savedPositions: saved, duration: episode.durationSec)
+    return ContinueTarget(episode: episode, position: position)
+  }
+
+  // MARK: - Item lifecycle (always called from inside a queued command)
+
+  private func start(
+    _ episode: Episode, at startAt: Double, reason: StartReason, listeners ids: [String],
+    index: CatalogIndex, alreadyCredited: Set<String> = [], autoplay: Bool = true
+  ) async {
+    // Resolve first: if there's nothing to play, the current story is left exactly as it is.
+    guard let url = await resolveURL(for: episode, kind: activePlayerKind) else {
+      fail(activePlayerKind == .remote ? Self.castNeedsInternetMessage : Self.notDownloadedMessage)
+      return
+    }
+    let itemMetadata = await metadata(for: episode, kind: activePlayerKind)
+
+    // Tear down the current item: its events are stale from here on; save its place.
+    generation += 1
+    let gen = generation
+    let previous = recorder
+    recorder = nil
+    if current != nil, !itemEnded {
+      player.pause()
+      if let previous { await leave(previous, at: currentTime) }
+    }
+    isPlaying = false
+
+    let fresh: PlaybackRecorder
+    do {
+      fresh = try await makeRecorder(episode, ids, alreadyCredited: alreadyCredited)
+      // Next/Start over overwrite the saved place right away, not on the first tick.
+      if reason != .userSelected { try await fresh.flush(position: startAt) }
+      try await player.load(url, startAt: startAt, metadata: itemMetadata) { [weak self] event in
+        guard let self else { return Task {} }
+        return self.enqueue(awaited: false) { await self.handle(event, generation: gen) }
+      }
+    } catch {
+      log.error("starting story failed: \(error)")
+      generation += 1
+      current = episode
+      listeners = ids
+      itemEnded = true
+      fail(Self.startFailedMessage)
+      return
+    }
+
+    recorder = fresh
+    creditedThisPlayThrough = alreadyCredited.intersection(ids)
+    interruptedPlayThrough = nil
+    current = episode
+    listeners = ids
+    position = startAt
+    itemEnded = false
+    lastError = nil
+    player.rate = rate
+    if autoplay {
+      player.play()
+      isPlaying = true
+    }
+
+    // Choosing a story always asks for its collection (it may have been removed since);
+    // Next / auto-advance only the first time.
+    if let collectionId = index.collection(forEpisode: episode.id)?.id,
+      prefetchedCollections.insert(collectionId).inserted || reason != .sequentialAdvance
+    {
+      prefetcher?.ensureCollection(collectionId, index: index)
+    }
+  }
+
+  private func handle(_ event: AudioPlayerEvent, generation gen: Int) async {
+    guard gen == generation else { return }
+    switch event {
+    case .time(let t):
+      guard t.isFinite else { return }
+      position = t
+      if let recorder {
+        do { try await recorder.tick(position: t) } catch { log.error("tick failed: \(error)") }
+      }
+    case .ended:
+      await itemDidEnd()
+    case .mediaServicesLost:
+      // Not the story's end: save the last known place, drop the dead item's later events and
+      // wait for `replaceLocalPlayer` to load it on a fresh player (same recorder).
+      log.error("media services lost under the current item")
+      generation += 1
+      playerLost = true
+      isPlaying = false
+      await doFlush(at: position)
+    case .failed(let reason):
+      log.error("playback failed: \(reason)")
+      // A dead or reset player may report 0: never move the saved place back to it.
+      let p = player.currentTime
+      await doFlush(at: p.isFinite && p > 0 ? p : position)
+      generation += 1
+      player.pause()
+      await rememberInterruptedPlayThrough()
+      recorder = nil
+      itemEnded = true
+      isPlaying = false
+      fail(activePlayerKind == .remote ? Self.castPlayFailedMessage : Self.playbackFailedMessage)
+    case .stalled:
+      await doFlush()
+    case .itemChanged(let id, let finished):
+      await receiverMoved(to: id, finished: finished)
+    case .playState(let playing):
+      // The player already did it; only the engine's state follows. A pause saves the place.
+      guard current != nil, !itemEnded, playing != isPlaying else { return }
+      isPlaying = playing
+      if !playing { await doFlush() }
+    }
+  }
+
+  private func itemDidEnd() async {
+    generation += 1
+    let finishing = recorder
+    recorder = nil
+    interruptedPlayThrough = nil
+    itemEnded = true
+    isPlaying = false
+    if let duration = current?.durationSec, duration > 0 { position = duration }
+    if let finishing { await finish(finishing) }
+    if sleepTimer.mode == .endOfStory {
+      sleepTimer.set(.off)
+      return
+    }
+    if activePlayerKind == .remote, remoteSessionEnding {
+      // The speaker is going away: the next story becomes current here, not loaded there. The
+      // handover back to this device loads it (paused).
+      if let current, let next = catalog.index?.nextEpisode(after: current.id) {
+        await moveToItem(next)
+        playerLost = true  // the speaker's position is the finished story's
+      }
+      return
+    }
+    await doNext()
+  }
+
+  /// A remote receiver went on to `id`, an item of the queue it was given, by itself: no load
+  /// and no new generation (the queue is one load). Going ahead finishes the story we were on
+  /// and every one the receiver played through in between, once each; the story it moved to
+  /// starts at 0:00, with a new recorder. Going back (someone used the speaker's own controls)
+  /// leaves the story as a Previous would. The story already current, and stories the catalog
+  /// doesn't know, change nothing, so a repeated report credits nothing twice.
+  ///
+  /// The story we were on counts as finished only if the receiver said it played to its end
+  /// (`finished`) or the last place heard was past 90%: so "next" on the speaker's own controls
+  /// behaves like Next in the app (`leave`). Stories wholly skipped over, though, always count
+  /// as finished: we can't tell otherwise, and a receiver only goes through a queue by itself
+  /// at a natural end (this happens when the app was suspended and catches up).
+  private func receiverMoved(to id: String, finished: Bool) async {
+    guard let episode = current, !itemEnded, id != episode.id, let index = catalog.index,
+      let target = index.episode(id)
+    else { return }
+    let ahead = RemoteQueue.episodes(startingAt: episode, index: index)
+    guard let at = ahead.firstIndex(where: { $0.id == id }) else {
+      // The player's own clock already belongs to the new item: use the last place heard.
+      if let old = recorder { await leave(old, at: position) }
+      recorder = nil
+      await moveToItem(target)
+      return
+    }
+    let stopHere = sleepTimer.mode == .endOfStory
+    if stopHere {
+      // Stops where the story ended: the speaker has started the next one, so pause it. The
+      // story that ended is the one left loaded (Play starts it again), as without a queue.
+      player.pause()
+      await itemDidEnd()
+    } else {
+      let leaving = recorder
+      recorder = nil
+      // The player's own clock already belongs to the new item: use the last place heard.
+      if let leaving {
+        if finished { await finish(leaving) } else { await leave(leaving, at: position) }
+      }
+    }
+    for skipped in ahead[1..<at] { await creditSkipped(skipped) }
+    if !stopHere { await moveToItem(target) }
+  }
+
+  /// `episode` is now the current story, from 0:00, with a fresh recorder (its saved place is
+  /// overwritten right away). The player isn't touched.
+  private func moveToItem(_ episode: Episode) async {
+    creditedThisPlayThrough = []
+    interruptedPlayThrough = nil
+    do {
+      let fresh = try await makeRecorder(episode, listeners)
+      try await fresh.flush(position: 0)
+      recorder = fresh
+    } catch {
+      log.error("recorder for the next story failed: \(error)")
+      generation += 1
+      current = episode
+      itemEnded = true
+      isPlaying = false
+      fail(Self.startFailedMessage)
+      return
+    }
+    current = episode
+    position = 0
+    itemEnded = false
+    lastError = nil
+  }
+
+  /// A story the receiver played through while we weren't listening: one `finished()` for the
+  /// current listeners.
+  private func creditSkipped(_ episode: Episode) async {
+    do {
+      await finish(try await makeRecorder(episode, listeners))
+    } catch {
+      log.error("recorder for a skipped story failed: \(error)")
+    }
+  }
+
+  /// Before dropping the recorder of a story that failed: remembers who it credited.
+  private func rememberInterruptedPlayThrough() async {
+    guard let episode = current else { return }
+    var credited = creditedThisPlayThrough
+    if let recorder { credited.formUnion(await recorder.creditedListeners) }
+    interruptedPlayThrough = (episode.id, credited)
+  }
+
+  /// `finished()` once per natural end; retried once, then logged.
+  private func finish(_ recorder: PlaybackRecorder) async {
+    do {
+      try await recorder.finished()
+    } catch {
+      log.error("finished() failed, retrying: \(error)")
+      do { try await recorder.finished() } catch {
+        log.error("finished() retry failed: \(error)")
+      }
+    }
+  }
+
+  /// Saves the place of a story being left; at or past 90% it counts as finished instead.
+  private func leave(_ recorder: PlaybackRecorder, at p: Double) async {
+    if let duration = current?.durationSec, duration > 0, p.isFinite,
+      p >= Self.finishedFraction * duration
+    {
+      await finish(recorder)
+      return
+    }
+    do { try await recorder.flush(position: p) } catch {
+      log.error("flush when leaving a story failed: \(error)")
+    }
+  }
+
+  private func performSeek(to seconds: Double) async {
+    await player.seek(to: seconds)
+    position = seconds
+    if let recorder {
+      do { try await recorder.tick(position: seconds) } catch {
+        log.error("tick after seek failed: \(error)")
+      }
+    }
+  }
+
+  // MARK: - Helpers
+
+  private func fail(_ message: String) {
+    lastError = message
+    errorCount += 1
+  }
+
+  private func makeRecorder(
+    _ episode: Episode, _ ids: [String], alreadyCredited: Set<String> = []
+  ) async throws -> PlaybackRecorder {
+    try await PlaybackRecorder(
+      episode: episode, listeners: ids, deviceId: deviceId(), store: store, outbox: outbox,
+      clock: clock, alreadyCredited: alreadyCredited)
+  }
+
+  /// `.local` prefers a downloaded file; `.remote` always streams from the CDN (a receiver
+  /// can't open this device's files).
+  private func resolveURL(for episode: Episode, kind: PlayerKind) async -> URL? {
+    if kind == .local, let local = await files.localURL(for: episode) { return local }
+    return await endpoint.current()?.url(for: episode.audioPath)
+  }
+
+  /// What a remote receiver shows: the story title, "Collection, season N" and artwork (the
+  /// episode's, else its season's, else its collection's) via the content endpoint, plus, for a
+  /// remote player, the story's id and the rest of its collection (`RemoteQueue`).
+  private func metadata(for episode: Episode, kind: PlayerKind) async -> AudioItemMetadata {
+    let current = await endpoint.current()
+    var meta = Self.itemMetadata(for: episode, index: catalog.index, endpoint: current)
+    guard kind == .remote else { return meta }
+    // A receiver plays on through the rest of the collection by itself (it has no queue of its
+    // own), and names each item in its statuses.
+    meta.episodeId = episode.id
+    if let index = catalog.index, let current {
+      meta.upcoming = Array(
+        RemoteQueue.items(
+          startingAt: episode, index: index, endpoint: current, sleepTimer: sleepTimer.mode
+        ).dropFirst())
+    }
+    return meta
+  }
+
+  nonisolated static func itemMetadata(
+    for episode: Episode, index: CatalogIndex?, endpoint current: ContentEndpoint?
+  ) -> AudioItemMetadata {
+    let season = index?.season(episode.seasonId)
+    let collection = index?.collection(forEpisode: episode.id)
+    var subtitle = collection?.title ?? ""
+    if let season {
+      subtitle += (subtitle.isEmpty ? "Season " : ", season ") + "\(season.number)"
+    }
+    let artwork = (episode.artwork ?? season?.artwork ?? collection?.artwork)
+      .flatMap { path in current?.url(for: path) }
+    return AudioItemMetadata(title: episode.title, subtitle: subtitle, artworkURL: artwork)
+  }
+
+  private func savedPosition(_ profileId: String, _ episodeId: String) async -> Double? {
+    do {
+      return try await store.progress(profileId: profileId, episodeId: episodeId)?.positionSec
+    } catch {
+      log.error("progress read failed: \(error)")
+      return nil
+    }
+  }
+
+  private func profileState(_ profileId: String) async -> ProfileState? {
+    do { return try await store.state(profileId: profileId) } catch {
+      log.error("state read failed: \(error)")
+      return nil
+    }
+  }
+
+  private func listenCount(_ profileId: String, _ episodeId: String) async -> Int {
+    do { return try await store.listenCount(profileId: profileId, episodeId: episodeId) } catch {
+      log.error("listen count read failed: \(error)")
+      return 0
+    }
+  }
+
+  private static func unique(_ ids: [String]) -> [String] {
+    var seen = Set<String>()
+    return ids.filter { seen.insert($0).inserted }
+  }
+}

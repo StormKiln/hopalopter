@@ -1,0 +1,13 @@
+{
+  "data": {
+    "type": "bundleIds",
+    "id": "BID-NEW",
+    "attributes": {
+      "identifier": "com.stormkiln.magicwoodsplayer",
+      "name": "Magic Woods Player",
+      "platform": "IOS",
+      "seedId": "ABCDE12345"
+    }
+  },
+  "links": {"self": "https://api.appstoreconnect.apple.com/v1/bundleIds/BID-NEW"}
+}

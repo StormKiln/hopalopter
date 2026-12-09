@@ -1,0 +1,834 @@
+import CryptoKit
+import Foundation
+import MWPCore
+import Testing
+
+@testable import MWPKit
+
+/// URLProtocol stub for downloads: per-path bodies, optional delay, tracks concurrency.
+final class DownloadStub: URLProtocol, @unchecked Sendable {
+  nonisolated(unsafe) static var bodies: [String: [Data]] = [:]  // per path: consecutive replies
+  nonisolated(unsafe) static var hits: [String: Int] = [:]
+  nonisolated(unsafe) static var order: [String] = []
+  nonisolated(unsafe) static var active = 0
+  nonisolated(unsafe) static var maxActive = 0
+  nonisolated(unsafe) static var delay: TimeInterval = 0
+  private static let lock = NSLock()
+
+  static func reset(_ bodies: [String: [Data]], delay: TimeInterval = 0) {
+    lock.withLock {
+      self.bodies = bodies
+      hits = [:]
+      order = []
+      active = 0
+      maxActive = 0
+      self.delay = delay
+    }
+  }
+  static func snapshot() -> (order: [String], maxActive: Int, hits: [String: Int]) {
+    lock.withLock { (order, maxActive, hits) }
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    let url = request.url!
+    let (body, delay) = Self.lock.withLock { () -> (Data?, TimeInterval) in
+      let path = url.path
+      let n = Self.hits[path, default: 0]
+      Self.hits[path] = n + 1
+      Self.order.append(path)
+      Self.active += 1
+      Self.maxActive = max(Self.maxActive, Self.active)
+      let list = Self.bodies[path]
+      return (list.map { $0[min(n, $0.count - 1)] }, Self.delay)
+    }
+    DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+      Self.lock.withLock { Self.active -= 1 }
+      guard let body else {
+        self.client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+        return
+      }
+      let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+      self.client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+      self.client?.urlProtocol(self, didLoad: body)
+      self.client?.urlProtocolDidFinishLoading(self)
+    }
+  }
+  override func stopLoading() {}
+}
+
+private func sha(_ d: Data) -> String {
+  SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined()
+}
+
+private func body(_ s: String) -> Data { Data(s.utf8) }
+
+private func episode(
+  _ id: String, season: String = "s1", order: Int, body data: Data, sha override: String? = nil
+) -> Episode {
+  Episode(
+    id: id, seasonId: season, number: order, title: id, durationSec: 10,
+    audioPath: "audio/\(id).m4a", format: .m4a, sizeBytes: Int64(data.count),
+    sha256: override ?? sha(data), order: order)
+}
+
+private func makeIndex(_ episodes: [Episode], seasons: [(String, Int)] = [("s1", 1)])
+  -> CatalogIndex
+{
+  CatalogIndex(
+    Catalog(
+      version: 1,
+      collections: [StoryCollection(id: "c1", title: "C", order: 1)],
+      seasons: seasons.map {
+        Season(id: $0.0, collectionId: "c1", number: $0.1, title: $0.0, order: $0.1, sizeBytes: 0)
+      },
+      episodes: episodes))
+}
+
+private func stubConfig() -> URLSessionConfiguration {
+  let cfg = URLSessionConfiguration.default
+  cfg.protocolClasses = [DownloadStub.self]
+  return cfg
+}
+
+private let dlEndpoint = ContentEndpoint(
+  cdnBase: URL(string: "https://cdn.example.com/")!, audioKey: "SECRETKEY")
+
+private final class LogBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var lines: [String] = []
+  func add(_ s: String) { lock.withLock { lines.append(s) } }
+  var all: [String] { lock.withLock { lines } }
+}
+
+struct WaitTimeout: Error, CustomStringConvertible {
+  var description: String
+}
+
+@MainActor private func waitFor(_ what: String = "", _ cond: () -> Bool) async throws {
+  for _ in 0..<500 {
+    if cond() { return }
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  throw WaitTimeout(description: "timed out waiting for \(what)")
+}
+
+/// A throwaway defaults suite per test.
+func freshDefaults() -> UserDefaults {
+  let name = "mwp.tests.\(UUID().uuidString)"
+  let d = UserDefaults(suiteName: name)!
+  d.removePersistentDomain(forName: name)
+  return d
+}
+
+@Suite(.serialized) @MainActor struct DownloadManagerTests {
+  fileprivate func make(
+    log: LogBox = LogBox(), files: FileStore? = nil, defaults: UserDefaults = freshDefaults()
+  ) -> (DownloadManager, FileStore, LogBox) {
+    let files = files ?? FileStore(root: tempDir().appendingPathComponent("Audio"))
+    let m = DownloadManager(
+      files: files, endpoint: FixedProvider(endpoint: dlEndpoint), configuration: stubConfig(),
+      removedCollections: RemovedCollections(defaults: defaults), log: { log.add($0) })
+    return (m, files, log)
+  }
+
+  // MARK: Resuming (app became active / launch)
+
+  @Test func resumeRetriesFailedDownloads() async throws {
+    let good = body("good")
+    let e = episode("e1", order: 1, body: good)
+    DownloadStub.reset([:])
+    let (m, _, _) = make()
+    let index = makeIndex([e])
+    m.ensureCollection("c1", index: index)
+    try await waitFor("failed") { if case .failed = m.state["e1"] { true } else { false } }
+    DownloadStub.reset(["/audio/e1.m4a": [good]])
+    #expect(await m.resumeIfIncomplete("c1", index: index))
+    try await waitFor("done") { m.state["e1"] == .done }
+  }
+
+  @Test func resumeFinishesPartiallyDownloadedCollectionAfterRelaunch() async throws {
+    let one = body("one")
+    let two = body("two")
+    let e1 = episode("e1", order: 1, body: one)
+    let e2 = episode("e2", order: 2, body: two)
+    let index = makeIndex([e1, e2])
+    let defaults = freshDefaults()
+    DownloadStub.reset(["/audio/e1.m4a": [one]])
+    let (first, files, _) = make(defaults: defaults)
+    first.ensureCollection("c1", index: makeIndex([e1]))
+    try await waitFor("e1") { first.state["e1"] == .done }
+    // Relaunch: no in-memory state, one of two stories on disk.
+    DownloadStub.reset(["/audio/e2.m4a": [two]])
+    let (m, _, _) = make(files: files, defaults: defaults)
+    #expect(await m.resumeIfIncomplete("c1", index: index))
+    try await waitFor("e2") { m.state["e2"] == .done }
+  }
+
+  @Test func resumeLeavesCompleteAndUntouchedCollectionsAlone() async throws {
+    let data = body("x")
+    let e = episode("e1", order: 1, body: data)
+    DownloadStub.reset(["/audio/e1.m4a": [data]])
+    let (m, _, _) = make()
+    let index = makeIndex([e])
+    #expect(await !m.resumeIfIncomplete("c1", index: index))  // nothing downloaded, nothing failed
+    #expect(DownloadStub.snapshot().hits.isEmpty)
+    m.ensureCollection("c1", index: index)
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(await !m.resumeIfIncomplete("c1", index: index))  // complete
+  }
+
+  @Test func removedCollectionIsNeverResumedEvenAfterRelaunch() async throws {
+    let one = body("one")
+    let two = body("two")
+    let e1 = episode("e1", order: 1, body: one)
+    let e2 = episode("e2", order: 2, body: two)
+    let index = makeIndex([e1, e2])
+    let defaults = freshDefaults()
+    DownloadStub.reset(["/audio/e1.m4a": [one]])  // e2 fails
+    let (m, files, _) = make(defaults: defaults)
+    m.ensureCollection("c1", index: index)
+    try await waitFor("e2 failed") { if case .failed = m.state["e2"] { true } else { false } }
+    await m.remove(collectionId: "c1", index: index)
+    DownloadStub.reset(["/audio/e1.m4a": [one], "/audio/e2.m4a": [two]])
+    #expect(await !m.resumeIfIncomplete("c1", index: index))
+    let (relaunched, _, _) = make(files: files, defaults: defaults)
+    #expect(await !relaunched.resumeIfIncomplete("c1", index: index))
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(DownloadStub.snapshot().hits.isEmpty)
+  }
+
+  @Test func playingAStoryUnRemovesTheCollection() async throws {
+    let data = body("x")
+    let e = episode("e1", order: 1, body: data)
+    let index = makeIndex([e])
+    let defaults = freshDefaults()
+    DownloadStub.reset(["/audio/e1.m4a": [data]])
+    let (m, _, _) = make(defaults: defaults)
+    await m.remove(collectionId: "c1", index: index)
+    #expect(RemovedCollections(defaults: defaults).ids == ["c1"])
+    m.ensureCollection("c1", index: index)  // the engine's prefetch when a story plays
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(RemovedCollections(defaults: defaults).ids.isEmpty)
+  }
+
+  @Test func downloadEverythingUnRemovesEveryCollection() async throws {
+    let data = body("x")
+    let e = episode("e1", order: 1, body: data)
+    let index = makeIndex([e])
+    let defaults = freshDefaults()
+    DownloadStub.reset(["/audio/e1.m4a": [data]])
+    let (m, _, _) = make(defaults: defaults)
+    await m.remove(collectionId: "c1", index: index)
+    m.downloadEverything(index: index)
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(RemovedCollections(defaults: defaults).ids.isEmpty)
+  }
+
+  @Test func downloadsInStoryOrderAndVerifies() async throws {
+    let a = body("aaaa")
+    let b = body("bbbb")
+    let c = body("cccc")
+    let eps = [
+      episode("e3", season: "s2", order: 1, body: c),
+      episode("e2", order: 2, body: b),
+      episode("e1", order: 1, body: a),
+    ]
+    DownloadStub.reset(["/audio/e1.m4a": [a], "/audio/e2.m4a": [b], "/audio/e3.m4a": [c]])
+    let (m, files, _) = make()
+    let index = makeIndex(eps, seasons: [("s1", 1), ("s2", 2)])
+    m.ensureCollection("c1", index: index)
+    try await waitFor("done") { eps.allSatisfy { m.state[$0.id] == .done } }
+    let snap = DownloadStub.snapshot()
+    // Two run at once, so the first two requests are e1/e2 in some order, then e3 (season 2).
+    #expect(snap.order.last == "/audio/e3.m4a")
+    #expect(Set(snap.order.prefix(2)) == ["/audio/e1.m4a", "/audio/e2.m4a"])
+    for e in eps {
+      let url = try #require(await files.localURL(for: e))
+      #expect(url.lastPathComponent == "\(e.id)-\(e.sha256.prefix(12)).m4a")
+    }
+  }
+
+  @Test func neverMoreThanTwoInFlight() async throws {
+    let bodies = (1...6).map { body("body-\($0)") }
+    let eps = bodies.enumerated().map {
+      episode("e\($0.offset + 1)", order: $0.offset + 1, body: $0.element)
+    }
+    DownloadStub.reset(
+      Dictionary(
+        uniqueKeysWithValues: eps.enumerated().map { ("/audio/\($1.id).m4a", [bodies[$0]]) }),
+      delay: 0.1)
+    let (m, _, _) = make()
+    m.ensureCollection("c1", index: makeIndex(eps))
+    try await waitFor("all done") { eps.allSatisfy { m.state[$0.id] == .done } }
+    #expect(DownloadStub.snapshot().maxActive == 2)
+  }
+
+  @Test func checksumMismatchRetriesOnceThenSucceeds() async throws {
+    let good = body("good")
+    let e = episode("e1", order: 1, body: good)
+    DownloadStub.reset(["/audio/e1.m4a": [body("bad!"), good]])
+    let (m, files, _) = make()
+    m.ensureCollection("c1", index: makeIndex([e]))
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == 2)
+    #expect(await files.localURL(for: e) != nil)
+  }
+
+  @Test func checksumMismatchTwiceFailsAndLeavesNothing() async throws {
+    let e = episode("e1", order: 1, body: body("good"))
+    DownloadStub.reset(["/audio/e1.m4a": [body("bad1"), body("bad2")]])
+    let (m, files, _) = make()
+    m.ensureCollection("c1", index: makeIndex([e]))
+    try await waitFor("failed") { m.state["e1"] == .failed("checksum") }
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == 2)
+    #expect(await files.localURL(for: e) == nil)
+    #expect(await files.usage() == 0)
+    let leftovers = try FileManager.default.contentsOfDirectory(
+      at: files.root.appendingPathComponent("Staging"), includingPropertiesForKeys: nil)
+    #expect(leftovers.isEmpty)
+  }
+
+  @Test func networkFailureIsFailedAndRetryableByEnsureAgain() async throws {
+    let good = body("good")
+    let e = episode("e1", order: 1, body: good)
+    DownloadStub.reset([:])
+    let (m, _, _) = make()
+    let index = makeIndex([e])
+    m.ensureCollection("c1", index: index)
+    try await waitFor("failed") { if case .failed = m.state["e1"] { true } else { false } }
+    DownloadStub.reset(["/audio/e1.m4a": [good]])
+    m.ensureCollection("c1", index: index)
+    try await waitFor("done") { m.state["e1"] == .done }
+  }
+
+  @Test func alreadyDownloadedIsSkipped() async throws {
+    let a = body("aaaa")
+    let e = episode("e1", order: 1, body: a)
+    DownloadStub.reset(["/audio/e1.m4a": [a]])
+    let (m, _, _) = make()
+    let index = makeIndex([e])
+    m.ensureCollection("c1", index: index)
+    try await waitFor("done") { m.state["e1"] == .done }
+    m.ensureCollection("c1", index: index)
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == 1)
+  }
+
+  @Test func changedShaTriggersRedownloadAndReplacesOldFile() async throws {
+    let v1 = body("version1")
+    let v2 = body("version2")
+    let e1 = episode("e1", order: 1, body: v1)
+    let e2 = episode("e1", order: 1, body: v2)
+    DownloadStub.reset(["/audio/e1.m4a": [v1, v2]])
+    let (m, files, _) = make()
+    m.ensureCollection("c1", index: makeIndex([e1]))
+    try await waitFor("v1") { m.state["e1"] == .done }
+    let old = try #require(await files.localURL(for: e1))
+    m.ensureCollection("c1", index: makeIndex([e2]))
+    try await waitFor("hit twice") { DownloadStub.snapshot().hits["/audio/e1.m4a"] == 2 }
+    try await waitFor("v2 installed") {
+      // state flips to .downloading then .done; poll the store below
+      m.state["e1"] == .done
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    let new = try #require(await files.localURL(for: e2))
+    #expect(new != old)
+    #expect(!FileManager.default.fileExists(atPath: old.path))
+    #expect(await files.localURL(for: e1) == nil)
+  }
+
+  @Test func removeDeletesFilesAndState() async throws {
+    let a = body("aaaa")
+    let e = episode("e1", order: 1, body: a)
+    DownloadStub.reset(["/audio/e1.m4a": [a]])
+    let (m, files, _) = make()
+    let index = makeIndex([e])
+    m.ensureCollection("c1", index: index)
+    try await waitFor("done") { m.state["e1"] == .done }
+    await m.remove(collectionId: "c1", index: index)
+    #expect(m.state["e1"] == nil)
+    #expect(await files.localURL(for: e) == nil)
+    #expect(await files.usage() == 0)
+  }
+
+  @Test func downloadEverythingCoversEveryCollection() async throws {
+    let a = body("aaaa")
+    let b = body("bbbb")
+    let e1 = episode("e1", order: 1, body: a)
+    let e2 = Episode(
+      id: "x1", seasonId: "t1", number: 1, title: "x", durationSec: 1, audioPath: "audio/x1.m4a",
+      format: .m4a, sizeBytes: 4, sha256: sha(b), order: 1)
+    let index = CatalogIndex(
+      Catalog(
+        version: 1,
+        collections: [
+          StoryCollection(id: "c1", title: "C", order: 1),
+          StoryCollection(id: "c2", title: "D", order: 2),
+        ],
+        seasons: [
+          Season(id: "s1", collectionId: "c1", number: 1, title: "s", order: 1, sizeBytes: 0),
+          Season(id: "t1", collectionId: "c2", number: 1, title: "t", order: 1, sizeBytes: 0),
+        ], episodes: [e1, e2]))
+    DownloadStub.reset(["/audio/e1.m4a": [a], "/audio/x1.m4a": [b]])
+    let (m, _, _) = make()
+    m.downloadEverything(index: index)
+    try await waitFor("both") { m.state["e1"] == .done && m.state["x1"] == .done }
+  }
+
+  @Test func logsNeverContainTheKey() async throws {
+    let a = body("aaaa")
+    let e = episode("e1", order: 1, body: a)
+    DownloadStub.reset(["/audio/e1.m4a": [a]])
+    let (m, _, log) = make()
+    m.ensureCollection("c1", index: makeIndex([e]))
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(!log.all.isEmpty)
+    #expect(log.all.allSatisfy { !$0.contains("SECRETKEY") && !$0.contains("k=") })
+  }
+
+  @Test func redactionStripsQuery() {
+    let url = dlEndpoint.url(for: "a/b.m4a")
+    #expect(url.absoluteString.contains("SECRETKEY"))
+    #expect(DownloadLog.redacted(url) == "https://cdn.example.com/a/b.m4a")
+  }
+
+  @Test func backgroundCompletionFiresFromRealDelegateCallback() async throws {
+    let (m, _, _) = make()
+    var fired = 0
+    m.handleEventsForBackgroundURLSession("mwp.downloads") { fired += 1 }
+    #expect(fired == 0)
+    let delegate = try #require(m.sessionDelegate)
+    delegate.urlSessionDidFinishEvents?(forBackgroundURLSession: m.session)
+    try await waitFor("completion") { fired == 1 }
+    // Wrong identifier: completed immediately rather than stored.
+    m.handleEventsForBackgroundURLSession("other") { fired += 10 }
+    #expect(fired == 11)
+  }
+
+  /// The system may suspend the app once the completion handler runs, so it waits until every
+  /// finished download has been verified and installed.
+  @Test func backgroundCompletionWaitsForPendingVerifies() async throws {
+    let data = body("bg")
+    let e = episode("e1", order: 1, body: data)
+    DownloadStub.reset([:])
+    let (m, _, _) = make()
+    let gate = Gate()
+    m.afterInstall = { await gate.pass() }
+    var stateWhenFired: DownloadState?
+    var fired = 0
+    m.handleEventsForBackgroundURLSession("mwp.downloads") {
+      fired += 1
+      stateWhenFired = m.state["e1"]
+    }
+    let delegate = try #require(m.sessionDelegate)
+    let task = m.session.downloadTask(with: URL(string: "https://cdn.example.com/audio/e1.m4a")!)
+    task.taskDescription = DownloadDescriptor(e).json
+    let tmp = tempDir()
+    try data.write(to: tmp)
+    delegate.urlSession(m.session, downloadTask: task, didFinishDownloadingTo: tmp)
+    delegate.urlSessionDidFinishEvents?(forBackgroundURLSession: m.session)
+    await gate.arrived()  // verify is mid-install
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(fired == 0)
+    await gate.release()
+    try await waitFor("completion") { fired == 1 }
+    #expect(stateWhenFired == .done)
+  }
+
+  /// A download that finished while the app was not running: the task carries its own
+  /// descriptor, so the manager installs it without any ensureCollection call.
+  @Test func finishedTaskWithoutInMemoryStateIsInstalled() async throws {
+    let data = body("relaunch")
+    let e = episode("e1", order: 1, body: data)
+    DownloadStub.reset([:])
+    let (m, files, _) = make()
+    let delegate = try #require(m.sessionDelegate)
+    let task = m.session.downloadTask(with: URL(string: "https://cdn.example.com/audio/e1.m4a")!)
+    task.taskDescription = DownloadDescriptor(e).json
+    let tmp = tempDir()
+    try data.write(to: tmp)
+    delegate.urlSession(m.session, downloadTask: task, didFinishDownloadingTo: tmp)
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(await files.localURL(for: e) != nil)
+  }
+
+  @Test func adoptedCancelledTaskIsIgnoredAndFreshDownloadStarts() async throws {
+    let data = body("fresh")
+    let e = episode("e1", order: 1, body: data)
+    DownloadStub.reset(["/audio/e1.m4a": [data]], delay: 0.2)
+    let (m, _, _) = make()
+    let task = m.session.downloadTask(with: URL(string: "https://cdn.example.com/other.m4a")!)
+    task.taskDescription = DownloadDescriptor(e).json
+    task.resume()
+    task.cancel()
+    try await waitFor("cancelled") { task.state == .completed }
+    await m.adoptExistingTasks()
+    #expect(m.state["e1"] == nil)
+    m.ensureCollection("c1", index: makeIndex([e]))
+    try await waitFor("done") { m.state["e1"] == .done }
+  }
+
+  @Test func adoptedRunningTasksCountTowardTheCap() async throws {
+    let bodies = (1...4).map { body("body-\($0)") }
+    let eps = bodies.enumerated().map {
+      episode("e\($0.offset + 1)", order: $0.offset + 1, body: $0.element)
+    }
+    DownloadStub.reset(
+      Dictionary(
+        uniqueKeysWithValues: eps.enumerated().map { ("/audio/\($1.id).m4a", [bodies[$0]]) }),
+      delay: 0.3)
+    let (m, _, _) = make()
+    // Two downloads already running in the session (as after a relaunch).
+    for e in eps.prefix(2) {
+      let t = m.session.downloadTask(
+        with: URL(string: "https://cdn.example.com/audio/\(e.id).m4a")!)
+      t.taskDescription = DownloadDescriptor(e).json
+      t.resume()
+    }
+    await m.adoptExistingTasks()
+    #expect(m.state["e1"] == .downloading(0) && m.state["e2"] == .downloading(0))
+    m.ensureCollection("c1", index: makeIndex(Array(eps.suffix(2))))
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(DownloadStub.snapshot().hits["/audio/e3.m4a"] == nil)  // waiting for a free slot
+    try await waitFor("all terminal") {
+      eps.allSatisfy { if case .done = m.state[$0.id] { true } else { false } }
+    }
+    #expect(DownloadStub.snapshot().maxActive <= 2)
+  }
+
+  @Test func unsafeIdsAndShasAreRejectedWithoutTouchingDisk() async throws {
+    let data = body("x")
+    let evil = episode("../x", order: 1, body: data)
+    let slashSha = episode("e2", order: 2, body: data, sha: String(repeating: "a/", count: 32))
+    let upperSha = episode("e3", order: 3, body: data, sha: String(repeating: "A", count: 64))
+    DownloadStub.reset(["/audio/e2.m4a": [data]])
+    let (m, files, _) = make()
+    m.ensureCollection("c1", index: makeIndex([evil, slashSha, upperSha]))
+    try await waitFor("invalid") {
+      m.state["../x"] == .failed("invalid") && m.state["e2"] == .failed("invalid")
+    }
+    // Uppercase hex is normalised to lowercase, so that one is valid and just fails to match.
+    #expect(DownloadStub.snapshot().hits["/audio/e2.m4a"] == nil)
+    #expect(await files.localURL(for: evil) == nil)
+    #expect(await files.localURL(for: slashSha) == nil)
+    let parent = files.root.deletingLastPathComponent()
+    #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("x").path))
+  }
+
+  @Test func removalDuringInstallDeletesTheNewFile() async throws {
+    let data = body("raced")
+    let e = episode("e1", order: 1, body: data)
+    DownloadStub.reset(["/audio/e1.m4a": [data]])
+    let (m, files, _) = make()
+    var fired = false
+    let index = makeIndex([e])
+    m.afterInstall = { [unowned m] in
+      guard !fired else { return }
+      fired = true
+      await m.remove(collectionId: "c1", index: index)
+    }
+    m.ensureCollection("c1", index: makeIndex([e]))
+    try await waitFor("hook") { fired }
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(m.state["e1"] != .done)
+    #expect(await files.localURL(for: e) == nil)
+    #expect(await files.usage() == 0)
+  }
+
+  @Test func removeBeforeVerifyStartsDoesNotResurrect() async throws {
+    let data = body("pending")
+    let e = episode("e1", order: 1, body: data)
+    DownloadStub.reset([:])
+    let (m, files, _) = make()
+    let index = makeIndex([e])
+    let delegate = try #require(m.sessionDelegate)
+    let task = m.session.downloadTask(with: URL(string: "https://cdn.example.com/audio/e1.m4a")!)
+    task.taskDescription = DownloadDescriptor(e).json
+    let tmp = tempDir()
+    try data.write(to: tmp)
+    // The finished event is queued, then the user removes the collection before it is handled.
+    delegate.urlSession(m.session, downloadTask: task, didFinishDownloadingTo: tmp)
+    await m.remove(collectionId: "c1", index: index)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(m.state["e1"] == nil)
+    #expect(await files.localURL(for: e) == nil)
+    #expect(await files.usage() == 0)
+    // Asking for it again clears the removal.
+    DownloadStub.reset(["/audio/e1.m4a": [data]])
+    m.ensureCollection("c1", index: index)
+    try await waitFor("done") { m.state["e1"] == .done }
+  }
+
+  @Test func staleEventFromSupersededTaskIsIgnored() async throws {
+    let bodies = (1...3).map { body("task-\($0)") }
+    let eps = bodies.enumerated().map {
+      episode("e\($0.offset + 1)", order: $0.offset + 1, body: $0.element)
+    }
+    DownloadStub.reset(
+      Dictionary(
+        uniqueKeysWithValues: eps.enumerated().map { ("/audio/\($1.id).m4a", [bodies[$0]]) }),
+      delay: 0.4)
+    let (m, files, _) = make()
+    m.ensureCollection("c1", index: makeIndex(eps))
+    try await waitFor("e1 started") { DownloadStub.snapshot().hits["/audio/e1.m4a"] == 1 }
+    // A different (older) task for e1 reports completion with a valid file.
+    let delegate = try #require(m.sessionDelegate)
+    let stale = m.session.downloadTask(with: URL(string: "https://cdn.example.com/old.m4a")!)
+    stale.taskDescription = DownloadDescriptor(eps[0]).json
+    let tmp = tempDir()
+    try bodies[0].write(to: tmp)
+    delegate.urlSession(m.session, downloadTask: stale, didFinishDownloadingTo: tmp)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(m.state["e1"] != .done)
+    #expect(await files.localURL(for: eps[0]) == nil)
+    try await waitFor("all done") { eps.allSatisfy { m.state[$0.id] == .done } }
+    #expect(DownloadStub.snapshot().maxActive <= 2)
+  }
+
+  @Test func ensureCollectionMovesAlreadyQueuedItemsUp() async throws {
+    let bodies = (1...5).map { body("q\($0)") }
+    let all = bodies.enumerated().map {
+      episode("e\($0.offset + 1)", order: $0.offset + 1, body: $0.element)
+    }
+    let x = Episode(
+      id: "x1", seasonId: "t1", number: 1, title: "x", durationSec: 1, audioPath: "audio/x1.m4a",
+      format: .m4a, sizeBytes: 1, sha256: sha(body("xx")), order: 1)
+    var replies = Dictionary(
+      uniqueKeysWithValues: all.enumerated().map { ("/audio/\($1.id).m4a", [bodies[$0]]) })
+    replies["/audio/x1.m4a"] = [body("xx")]
+    DownloadStub.reset(replies, delay: 0.15)
+    let index = CatalogIndex(
+      Catalog(
+        version: 1,
+        collections: [
+          StoryCollection(id: "c1", title: "C", order: 1),
+          StoryCollection(id: "c2", title: "D", order: 2),
+        ],
+        seasons: [
+          Season(id: "s1", collectionId: "c1", number: 1, title: "s", order: 1, sizeBytes: 0),
+          Season(id: "t1", collectionId: "c2", number: 1, title: "t", order: 1, sizeBytes: 0),
+        ], episodes: all + [x]))
+    let (m, _, _) = make()
+    m.downloadEverything(index: index)
+    try await Task.sleep(for: .milliseconds(50))  // e1, e2 running; e3...e5, x1 queued
+    m.ensureCollection("c2", index: index)
+    try await waitFor("done") { m.state["x1"] == .done && m.state["e5"] == .done }
+    let order = DownloadStub.snapshot().order
+    let ix = try #require(order.firstIndex(of: "/audio/x1.m4a"))
+    #expect(ix < order.firstIndex(of: "/audio/e3.m4a")!)
+  }
+
+  @Test func storageErrorFailsWithoutRetryLoop() async throws {
+    let data = body("nospace")
+    let e = episode("e1", order: 1, body: data)
+    DownloadStub.reset(["/audio/e1.m4a": [data]])
+    let (m, files, _) = make()
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: files.root.path)
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o700], ofItemAtPath: files.root.path)
+    }
+    m.ensureCollection("c1", index: makeIndex([e]))
+    try await waitFor("failed") { m.state["e1"] == .failed("storage") }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == 1)
+  }
+
+  @Test func ensureCollectionJumpsAheadOfQueuedEverything() async throws {
+    let bodies = (1...5).map { body("b\($0)") }
+    let all = bodies.enumerated().map {
+      episode("e\($0.offset + 1)", order: $0.offset + 1, body: $0.element)
+    }
+    DownloadStub.reset(
+      Dictionary(
+        uniqueKeysWithValues: all.enumerated().map { ("/audio/\($1.id).m4a", [bodies[$0]]) }),
+      delay: 0.1)
+    let (m, _, _) = make()
+    let first = makeIndex(Array(all.prefix(4)))
+    m.downloadEverything(index: first)
+    try await Task.sleep(for: .milliseconds(30))
+    let second = CatalogIndex(
+      Catalog(
+        version: 1, collections: [StoryCollection(id: "c9", title: "N", order: 9)],
+        seasons: [
+          Season(id: "n1", collectionId: "c9", number: 1, title: "n", order: 1, sizeBytes: 0)
+        ],
+        episodes: [episode("e5", season: "n1", order: 1, body: bodies[4])]))
+    m.ensureCollection("c9", index: second)
+    try await waitFor("done") { all.allSatisfy { m.state[$0.id] == .done } }
+    let order = DownloadStub.snapshot().order
+    let i5 = try #require(order.firstIndex(of: "/audio/e5.m4a"))
+    #expect(i5 < order.firstIndex(of: "/audio/e4.m4a")!)
+  }
+}
+
+@Suite(.serialized) struct FileStoreTests {
+  fileprivate func store() -> FileStore {
+    FileStore(root: tempDir().appendingPathComponent("Audio"))
+  }
+
+  @Test func installVerifiesAndLookupDoesNotRehash() async throws {
+    let fs = store()
+    let data = body("hello")
+    let e = episode("e1", order: 1, body: data)
+    let staged = fs.stagingURL(for: "e1")
+    try data.write(to: staged)
+    #expect(await fs.install(staged: staged, for: e) == .installed)
+    let url = try #require(await fs.localURL(for: e))
+    // Corrupt on disk: manifest says verified, so lookup still answers without re-hashing.
+    try body("HELLO").write(to: url)
+    #expect(await fs.localURL(for: e) != nil)
+  }
+
+  @Test func manifestSurvivesNewInstance() async throws {
+    let fs = store()
+    let data = body("hello")
+    let e = episode("e1", order: 1, body: data)
+    let staged = fs.stagingURL(for: "e1")
+    try data.write(to: staged)
+    #expect(await fs.install(staged: staged, for: e) == .installed)
+    let again = FileStore(root: fs.root)
+    #expect(await again.localURL(for: e) != nil)
+  }
+
+  @Test func manifestEntryWithMissingFileReturnsNilAndDropsEntry() async throws {
+    let fs = store()
+    let data = body("hello")
+    let e = episode("e1", order: 1, body: data)
+    let staged = fs.stagingURL(for: "e1")
+    try data.write(to: staged)
+    #expect(await fs.install(staged: staged, for: e) == .installed)
+    let url = try #require(await fs.localURL(for: e))
+    try FileManager.default.removeItem(at: url)
+    #expect(await fs.localURL(for: e) == nil)
+    #expect(await fs.usage() == 0)
+    let manifest = try Data(contentsOf: fs.root.appendingPathComponent("manifest.json"))
+    #expect(!String(decoding: manifest, as: UTF8.self).contains(url.lastPathComponent))
+  }
+
+  @Test func unverifiedFileOnDiskIsNotServed() async throws {
+    let fs = store()
+    let e = episode("e1", order: 1, body: body("hello"))
+    try body("hello").write(to: fs.root.appendingPathComponent(FileStore.fileName(for: e)))
+    #expect(await fs.localURL(for: e) == nil)
+  }
+
+  @Test func usageSumsSizesAndRemoveClears() async throws {
+    let fs = store()
+    let a = body("aaaa")
+    let b = body("bbbbbb")
+    let e1 = episode("e1", order: 1, body: a)
+    let e2 = episode("e2", order: 2, body: b)
+    for (e, d) in [(e1, a), (e2, b)] {
+      let staged = fs.stagingURL(for: e.id)
+      try d.write(to: staged)
+      #expect(await fs.install(staged: staged, for: e) == .installed)
+    }
+    #expect(await fs.usage() == 10)
+    await fs.remove(collectionId: "c1", index: makeIndex([e1, e2]))
+    #expect(await fs.usage() == 0)
+    #expect(await fs.localURL(for: e1) == nil)
+  }
+
+  @Test func directoryExcludedFromBackup() throws {
+    let fs = store()
+    let values = try fs.root.resourceValues(forKeys: [.isExcludedFromBackupKey])
+    #expect(values.isExcludedFromBackup == true)
+  }
+
+  @Test func shaMismatchDeletesStaged() async throws {
+    let fs = store()
+    let e = episode("e1", order: 1, body: body("good"))
+    let staged = fs.stagingURL(for: "e1")
+    try body("evil").write(to: staged)
+    #expect(await fs.install(staged: staged, for: e) == .checksumMismatch)
+    #expect(!FileManager.default.fileExists(atPath: staged.path))
+  }
+
+  @Test func sweepClearsStagingAndUnknownFilesAndStaleEntries() async throws {
+    let fs = store()
+    let data = body("keep")
+    let kept = episode("e1", order: 1, body: data)
+    let gone = episode("e2", order: 2, body: body("gone"))
+    for (e, d) in [(kept, data), (gone, body("gone"))] {
+      let staged = fs.stagingURL(for: e.id)
+      try d.write(to: staged)
+      #expect(await fs.install(staged: staged, for: e) == .installed)
+    }
+    try FileManager.default.removeItem(
+      at: fs.root.appendingPathComponent(FileStore.fileName(for: gone)))
+    try body("junk").write(to: fs.root.appendingPathComponent("e9-deadbeefdead.m4a"))
+    try body("partial").write(to: fs.stagingURL(for: "e3"))
+
+    let reopened = FileStore(root: fs.root)
+    #expect(
+      try FileManager.default.contentsOfDirectory(atPath: reopened.stagingDirectory.path).isEmpty)
+    #expect(await reopened.localURL(for: kept) != nil)
+    #expect(
+      !FileManager.default.fileExists(
+        atPath: fs.root.appendingPathComponent("e9-deadbeefdead.m4a").path))
+    #expect(await reopened.usage() == 4)
+    let manifest = try String(
+      contentsOf: fs.root.appendingPathComponent("manifest.json"), encoding: .utf8)
+    #expect(!manifest.contains(FileStore.fileName(for: gone)))
+  }
+
+  @Test func manifestWriteFailureRollsBack() async throws {
+    let fs = store()
+    let data = body("nomanifest")
+    let e = episode("e1", order: 1, body: data)
+    // A directory where the manifest should be makes every save fail.
+    try FileManager.default.createDirectory(
+      at: fs.root.appendingPathComponent("manifest.json"), withIntermediateDirectories: false)
+    let staged = fs.stagingURL(for: "e1")
+    try data.write(to: staged)
+    guard case .ioError = await fs.install(staged: staged, for: e) else {
+      Issue.record("expected ioError")
+      return
+    }
+    #expect(await fs.localURL(for: e) == nil)
+    #expect(
+      !FileManager.default.fileExists(
+        atPath: fs.root.appendingPathComponent(FileStore.fileName(for: e)).path))
+  }
+
+  @Test func unsafeDescriptorIsNeverInstalled() async throws {
+    let fs = store()
+    let data = body("x")
+    let d = DownloadDescriptor(
+      episodeId: "../evil", sha256: String(repeating: "a", count: 64), ext: "m4a", size: 1)
+    let staged = fs.stagingURL(for: "ok")
+    try data.write(to: staged)
+    #expect(await fs.install(staged: staged, descriptor: d) == .ioError("invalid"))
+    #expect(!DownloadDescriptor.isValidId("a/b"))
+    #expect(!DownloadDescriptor.isValidId("-a"))
+    #expect(!DownloadDescriptor.isValidId("A"))
+    #expect(DownloadDescriptor.isValidId("legends-s1-e01"))
+  }
+
+  @Test func reinstallRestoresPreviousFileWhenManifestSaveFails() async throws {
+    let fs = store()
+    let data = body("sameness")
+    let e = episode("e1", order: 1, body: data)
+    let staged = fs.stagingURL(for: "e1")
+    try data.write(to: staged)
+    #expect(await fs.install(staged: staged, for: e) == .installed)
+    let url = try #require(await fs.localURL(for: e))
+    try body("TAMPERED").write(to: url)  // same length, so it still looks installed
+
+    let manifest = fs.root.appendingPathComponent("manifest.json")
+    try FileManager.default.removeItem(at: manifest)
+    try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+    let again = fs.stagingURL(for: "e1")
+    try data.write(to: again)
+    guard case .ioError = await fs.install(staged: again, for: e) else {
+      Issue.record("expected ioError")
+      return
+    }
+    #expect(try String(contentsOf: url, encoding: .utf8) == "TAMPERED")
+    #expect(!FileManager.default.fileExists(atPath: url.appendingPathExtension("old").path))
+  }
+}

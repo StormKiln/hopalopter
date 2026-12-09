@@ -1,0 +1,43 @@
+import Foundation
+
+/// Pure last-writer-wins rule shared by every store and the sync client.
+public enum Merge {
+  /// Later `updatedAt` wins, compared at millisecond granularity (the sync wire
+  /// format is ISO-8601 with milliseconds). Equal milliseconds fall back to the
+  /// greater `deviceId` (lexicographic). Fully equal means the existing value stays.
+  ///
+  /// Invariant: a device never emits two different writes with an identical
+  /// (millisecond timestamp, deviceId); otherwise which one wins is order-dependent.
+  public static func wins(_ incoming: (Date, String), over existing: (Date, String)) -> Bool {
+    let (i, e) = (epochMillis(incoming.0), epochMillis(existing.0))
+    if i != e { return i > e }
+    return incoming.1 > existing.1
+  }
+}
+
+public protocol FamilyStore: Sendable {
+  /// Excludes deleted profiles, sorted by `sortOrder`.
+  func profiles() async throws -> [Profile]
+  func upsert(_ p: Profile) async throws
+  func progress(profileId: String, episodeId: String) async throws -> EpisodeProgress?
+  func upsert(_ p: EpisodeProgress) async throws
+  func state(profileId: String) async throws -> ProfileState?
+  func upsert(_ s: ProfileState) async throws
+  /// Idempotent by `id`.
+  func insert(_ e: ListenEvent) async throws
+  func listenCount(profileId: String, episodeId: String) async throws -> Int
+}
+
+extension FamilyStore {
+  /// Applies a remote or replayed `SyncOp` through the store's merge rules, so applying the
+  /// same op twice is a no-op and an older op never overwrites a newer local write.
+  /// The store never touches an outbox: applied ops are not re-queued.
+  public func apply(_ op: SyncOp) async throws {
+    switch op {
+    case .profile(let v): try await upsert(v)
+    case .progress(let v): try await upsert(v)
+    case .state(let v): try await upsert(v)
+    case .listen(let v): try await insert(v)
+    }
+  }
+}

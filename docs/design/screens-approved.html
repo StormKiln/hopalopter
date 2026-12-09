@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MagicWoodsPlayer · screen preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Young+Serif&family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* Morning meadow */
+  --bg: #E6EEE4;
+  --page: #D8E3D6;
+  --surface: #FBFDF8;
+  --surface-2: #EEF4EC;
+  --ink: #1D3427;
+  --ink-soft: #4E6656;
+  --firefly: #E9A92C;
+  --firefly-glow: rgba(233,169,44,.35);
+  --berry: #A63D63;
+  --line: rgba(29,52,39,.12);
+  --shadow: 0 18px 40px -22px rgba(29,52,39,.45);
+}
+[data-theme="night"] {
+  /* Night woods */
+  --bg: #0E1D22;
+  --page: #08141A;
+  --surface: #16292D;
+  --surface-2: #1D3438;
+  --ink: #EAF2E3;
+  --ink-soft: #A9BDB0;
+  --firefly: #FFD35C;
+  --firefly-glow: rgba(255,211,92,.38);
+  --berry: #E583A8;
+  --line: rgba(234,242,227,.12);
+  --shadow: 0 18px 44px -20px rgba(0,0,0,.8);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--page); color: var(--ink);
+  font-family: "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  transition: background .4s, color .4s;
+}
+.serif { font-family: "Young Serif", Georgia, serif; font-weight: 400; }
+header.top {
+  max-width: 1600px; margin: 0 auto; padding: 28px 32px 8px;
+  display: flex; align-items: end; justify-content: space-between; gap: 24px; flex-wrap: wrap;
+}
+header.top h1 { margin: 0; font-size: 30px; }
+header.top p { margin: 6px 0 0; color: var(--ink-soft); max-width: 62ch; line-height: 1.5; }
+.toggle { display: inline-flex; background: var(--surface); border-radius: 999px; padding: 4px; box-shadow: var(--shadow); }
+.toggle button {
+  border: 0; background: transparent; color: var(--ink-soft); font-family: inherit; font-weight: 600; font-size: 15px; line-height: 1;
+  padding: 10px 18px; border-radius: 999px; cursor: pointer;
+}
+.toggle button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+button:focus-visible, .tile:focus-visible, .chip:focus-visible { outline: 3px solid var(--firefly); outline-offset: 3px; }
+
+.row { max-width: 1600px; margin: 0 auto; padding: 24px 32px 48px; display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 32px; }
+figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+figcaption { color: var(--ink-soft); font-size: 15px; text-align: center; max-width: 34ch; line-height: 1.45; }
+figcaption b { color: var(--ink); display: block; font-size: 17px; margin-bottom: 2px; }
+
+.phone {
+  width: 360px; height: 760px; border-radius: 48px; background: var(--bg);
+  border: 10px solid #111a17; position: relative; overflow: hidden; box-shadow: var(--shadow);
+  display: flex; flex-direction: column;
+}
+.sb { height: 40px; flex: none; display: flex; justify-content: space-between; align-items: center; padding: 6px 26px 0; font-size: 13px; font-weight: 700; }
+.scroll { flex: 1; overflow-y: auto; scrollbar-width: none; }
+.scroll::-webkit-scrollbar { display: none; }
+
+/* --- avatars --- */
+.av { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 18px; border: 2px solid var(--bg); }
+.stack { display: flex; }
+.stack .av + .av { margin-left: -10px; }
+
+/* --- Who's listening --- */
+.who { padding: 30px 24px; display: flex; flex-direction: column; height: 100%; }
+.who h2 { font-size: 34px; margin: 18px 0 6px; line-height: 1.1; }
+.who p { margin: 0 0 20px; color: var(--ink-soft); font-size: 17px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.tile {
+  background: var(--surface); border-radius: 28px; padding: 14px 10px 12px; text-align: center; cursor: pointer;
+  border: 3px solid transparent; transition: transform .15s, border-color .2s, box-shadow .2s; user-select: none;
+}
+.tile:active { transform: scale(.97); }
+.tile .face { width: 72px; height: 72px; margin: 0 auto 10px; border-radius: 50%; display: grid; place-items: center; font-size: 40px; }
+.tile .name { font-weight: 700; font-size: 19px; }
+.tile[aria-pressed="true"] { border-color: var(--firefly); box-shadow: 0 0 0 6px var(--firefly-glow); }
+.tile.add { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 10px; }
+.tile.add .face { width: 40px; height: 40px; margin: 0; font-size: 22px; background: transparent; border: 2px dashed var(--line); color: var(--ink-soft); font-size: 34px; }
+.cta {
+  margin-top: auto; border: 0; border-radius: 999px; background: var(--ink); color: var(--surface);
+  font-family: inherit; font-weight: 700; font-size: 20px; line-height: 1; padding: 22px; cursor: pointer;
+}
+
+/* --- Home --- */
+.home { padding: 8px 20px 140px; }
+.home-top { display: flex; justify-content: space-between; align-items: center; margin: 6px 0 14px; }
+.home-top h2 { font-size: 26px; margin: 0; line-height: 1.15; }
+.arch {
+  position: relative; border-radius: 160px 160px 28px 28px; overflow: hidden; background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.arch .art { aspect-ratio: 1 / 0.86; }
+.arch .meta { padding: 16px 18px 18px; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; }
+.arch h3 { margin: 0; font-size: 22px; line-height: 1.15; }
+.arch .sub { color: var(--ink-soft); font-size: 14px; margin-top: 4px; }
+.play-big {
+  width: 64px; height: 64px; border-radius: 50%; border: 0; background: var(--firefly); color: #1d1a10; cursor: pointer;
+  display: grid; place-items: center; box-shadow: 0 0 0 8px var(--firefly-glow);
+}
+.ring { position: absolute; inset: -6px; }
+.section-h { display: flex; justify-content: space-between; align-items: baseline; margin: 26px 0 12px; }
+.section-h h4 { margin: 0; font-size: 20px; }
+.section-h span { color: var(--ink-soft); font-size: 14px; }
+.hrow { display: flex; gap: 14px; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; }
+.small { flex: none; width: 128px; }
+.small .art { width: 128px; height: 128px; border-radius: 22px; overflow: hidden; }
+.small .t { font-weight: 600; font-size: 15px; margin-top: 8px; line-height: 1.25; }
+.small .d { color: var(--ink-soft); font-size: 13px; margin-top: 2px; }
+.coll { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.coll .card { border-radius: 24px; overflow: hidden; background: var(--surface); }
+.coll .card .art { aspect-ratio: 1; }
+.coll .card div.t { padding: 10px 12px 12px; font-weight: 700; font-size: 15px; line-height: 1.25; }
+.coll .card div.t span { display: block; color: var(--ink-soft); font-weight: 400; font-size: 13px; margin-top: 2px; }
+
+/* mini player + tabs */
+.dock { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 12px 10px; background: linear-gradient(transparent, var(--bg) 30%); }
+.mini {
+  display: grid; grid-template-columns: 44px 1fr auto auto; gap: 12px; align-items: center;
+  background: var(--surface); border-radius: 20px; padding: 8px 10px; box-shadow: var(--shadow); position: relative; overflow: hidden;
+}
+.mini .art { width: 44px; height: 44px; border-radius: 12px; overflow: hidden; }
+.mini .t { font-weight: 700; font-size: 15px; }
+.mini .s { color: var(--ink-soft); font-size: 12px; }
+.mini button { border: 0; background: transparent; color: var(--ink); cursor: pointer; width: 40px; height: 40px; display: grid; place-items: center; }
+.mini .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--firefly); width: 42%; }
+.tabs { display: flex; justify-content: space-around; padding: 10px 6px 4px; color: var(--ink-soft); font-size: 12px; font-weight: 600; }
+.tabs div { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.tabs .on { color: var(--ink); }
+
+/* --- Collection --- */
+.hero { position: relative; height: 300px; overflow: hidden; }
+.hero .blur { position: absolute; inset: -30px; filter: blur(28px) saturate(1.2); opacity: .9; }
+.hero .shade { position: absolute; inset: 0; background: linear-gradient(transparent 30%, var(--bg)); }
+.hero .inner { position: absolute; left: 20px; right: 20px; bottom: 16px; display: flex; gap: 16px; align-items: end; }
+.hero .cover { width: 120px; height: 120px; border-radius: 60px 60px 18px 18px; overflow: hidden; flex: none; box-shadow: var(--shadow); }
+.hero h2 { font-size: 26px; margin: 0; line-height: 1.12; }
+.hero .by { color: var(--ink-soft); font-size: 14px; margin-top: 6px; }
+.back { position: absolute; top: 8px; left: 14px; width: 38px; height: 38px; border-radius: 50%; background: color-mix(in srgb, var(--surface) 75%, transparent); display: grid; place-items: center; }
+.chips { display: flex; gap: 8px; overflow-x: auto; padding: 6px 20px 14px; scrollbar-width: none; }
+.chip { flex: none; border: 0; border-radius: 999px; padding: 10px 16px; background: var(--surface); color: var(--ink); font-family: inherit; font-weight: 600; font-size: 15px; line-height: 1; cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+.list { padding: 0 14px 110px; }
+.ep { display: grid; grid-template-columns: 34px 1fr auto; gap: 12px; align-items: center; padding: 12px 8px; border-bottom: 1px solid var(--line); }
+.ep .n { font-family: "Young Serif", serif; font-size: 20px; color: var(--ink-soft); text-align: center; }
+.ep .t { font-weight: 700; font-size: 16px; line-height: 1.25; }
+.ep .m { display: flex; align-items: center; gap: 8px; margin-top: 5px; color: var(--ink-soft); font-size: 13px; }
+.ep .prog { height: 4px; width: 70px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.ep .prog i { display: block; height: 100%; background: var(--firefly); }
+.dots { display: flex; gap: 3px; }
+.dots i { width: 9px; height: 9px; border-radius: 50%; display: block; }
+.ep .dl { color: var(--ink-soft); }
+.ep.now .t { color: var(--berry); }
+
+/* --- Now playing --- */
+.np { position: relative; height: 100%; display: flex; flex-direction: column; padding: 8px 24px 26px; overflow: hidden; }
+.np .tint { position: absolute; inset: -40px; filter: blur(60px); opacity: .55; z-index: 0; }
+.np > *:not(.tint) { position: relative; z-index: 1; }
+.np .grab { width: 40px; height: 5px; border-radius: 4px; background: var(--line); margin: 2px auto 14px; }
+.np .window { width: 270px; height: 300px; margin: 6px auto 0; border-radius: 135px 135px 30px 30px; overflow: hidden; position: relative; box-shadow: 0 30px 60px -28px rgba(0,0,0,.7); }
+.firefly { position: absolute; width: 6px; height: 6px; border-radius: 50%; background: var(--firefly); box-shadow: 0 0 10px 3px var(--firefly-glow); opacity: 0; animation: drift 7s ease-in-out infinite; }
+@keyframes drift {
+  0% { opacity: 0; transform: translate(0,0); }
+  25% { opacity: 1; }
+  70% { opacity: .8; }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)); }
+}
+@media (prefers-reduced-motion: reduce) { .firefly { animation: none; opacity: .7; } * { transition: none !important; } }
+.np h2 { font-size: 26px; margin: 22px 0 4px; text-align: center; line-height: 1.15; }
+.np .sub { color: var(--ink-soft); text-align: center; font-size: 14px; }
+.np .who-row { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 12px; color: var(--ink-soft); font-size: 13px; }
+.scrub { margin-top: 22px; }
+.scrub .track { height: 8px; border-radius: 8px; background: var(--line); position: relative; }
+.scrub .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 38%; border-radius: 8px; background: var(--ink); }
+.scrub .knob { position: absolute; left: 38%; top: 50%; width: 22px; height: 22px; border-radius: 50%; background: var(--surface); border: 3px solid var(--ink); transform: translate(-50%, -50%); }
+.scrub .times { display: flex; justify-content: space-between; color: var(--ink-soft); font-size: 13px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.controls { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; }
+.controls button { border: 0; background: transparent; color: var(--ink); cursor: pointer; display: grid; place-items: center; width: 60px; height: 60px; border-radius: 50%; }
+.controls .main { width: 92px; height: 92px; background: var(--ink); color: var(--surface); }
+.extras { display: flex; justify-content: space-between; margin-top: auto; padding-top: 14px; }
+.extras button { border: 0; background: var(--surface); color: var(--ink); border-radius: 16px; padding: 10px 12px; font-family: inherit; font-weight: 600; font-size: 13px; line-height: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 66px; cursor: pointer; }
+
+.notes { max-width: 1100px; margin: 0 auto; padding: 0 32px 64px; color: var(--ink-soft); line-height: 1.6; }
+.notes h3 { color: var(--ink); font-size: 22px; margin: 0 0 8px; }
+.notes ul { padding-left: 20px; margin: 0; }
+.notes li { margin-bottom: 6px; }
+</style>
+</head>
+<body data-theme="morning">
+
+<header class="top">
+  <div>
+    <h1 class="serif">Magic Woods screens, first look</h1>
+    <p>Four core screens on iPhone. Cover art, names and descriptions are placeholders until yours arrive. Tap things: listeners light up, seasons switch, play toggles.</p>
+  </div>
+  <div class="toggle" role="group" aria-label="Appearance">
+    <button aria-pressed="true" data-t="morning">Morning</button>
+    <button aria-pressed="false" data-t="night">Night</button>
+  </div>
+</header>
+
+<section class="row">
+
+  <!-- 1. Who's listening -->
+  <figure>
+    <div class="phone">
+      <div class="sb"><span>7:42</span><span>●●● ▮</span></div>
+      <div class="who">
+        <h2 class="serif">Who's listening?</h2>
+        <p>Tap everyone who's here. Their places and story counts move together.</p>
+        <div class="tiles" id="tiles">
+          <div class="tile" role="button" tabindex="0" aria-pressed="true" data-n="Ivy"><div class="face" style="background:#F6D6E1">🐰</div><div class="name">Ivy</div></div>
+          <div class="tile" role="button" tabindex="0" aria-pressed="true" data-n="Theo"><div class="face" style="background:#D5E6F7">🐻</div><div class="name">Theo</div></div>
+          <div class="tile" role="button" tabindex="0" aria-pressed="false" data-n="Mum"><div class="face" style="background:#E5EBCF">🦉</div><div class="name">Mum</div></div>
+          <div class="tile" role="button" tabindex="0" aria-pressed="false" data-n="Dad"><div class="face" style="background:#F7E1C9">🦊</div><div class="name">Dad</div></div>
+          <div class="tile add" role="button" tabindex="0"><div class="face">+</div><div class="name" style="color:var(--ink-soft)">Add someone</div></div>
+        </div>
+        <button class="cta" id="listenBtn">Listen with Ivy and Theo</button>
+      </div>
+    </div>
+    <figcaption><b>Who's listening?</b>Big picture tiles a 3-year-old can find. Several can be lit at once for the car or bedtime.</figcaption>
+  </figure>
+
+  <!-- 2. Home -->
+  <figure>
+    <div class="phone">
+      <div class="sb"><span>7:42</span><span>●●● ▮</span></div>
+      <div class="scroll">
+        <div class="home">
+          <div class="home-top">
+            <h2 class="serif">Good evening,<br>Ivy and Theo</h2>
+            <div class="stack"><div class="av" style="background:#F6D6E1">🐰</div><div class="av" style="background:#D5E6F7">🐻</div></div>
+          </div>
+          <div class="arch">
+            <div class="art" data-cover="lava"></div>
+            <div class="meta">
+              <div>
+                <h3 class="serif">The Lava Cave</h3>
+                <div class="sub">Legends, season 1, story 12. 9 minutes left</div>
+              </div>
+              <button class="play-big play-toggle" aria-label="Continue The Lava Cave">
+                <svg width="26" height="26" viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="section-h"><h4 class="serif">Up next</h4><span>Season 1</span></div>
+          <div class="hrow">
+            <div class="small"><div class="art" data-cover="bliss"></div><div class="t">In the Belly of Mr. Bliss</div><div class="d">Story 13</div></div>
+            <div class="small"><div class="art" data-cover="gum"></div><div class="t">Golden Bubble Gum Backpack</div><div class="d">Story 14</div></div>
+            <div class="small"><div class="art" data-cover="roo"></div><div class="t">Roo-Roo</div><div class="d">Story 15</div></div>
+          </div>
+
+          <div class="section-h"><h4 class="serif">Collections</h4><span>2</span></div>
+          <div class="coll">
+            <div class="card"><div class="art" data-cover="legends"></div><div class="t">Legends of Magic Woods<span>11 seasons</span></div></div>
+            <div class="card"><div class="art" data-cover="tales"></div><div class="t">Tales from the Hollow<span>Placeholder</span></div></div>
+          </div>
+
+          <div class="section-h"><h4 class="serif">Heard the most</h4><span>by Ivy and Theo</span></div>
+          <div class="hrow">
+            <div class="small"><div class="art" data-cover="pumpkin"></div><div class="t">The Pumpkin of Magic Woods</div><div class="d">Heard 7 times</div></div>
+            <div class="small"><div class="art" data-cover="elephant"></div><div class="t">The Elephant Bus</div><div class="d">Heard 5 times</div></div>
+            <div class="small"><div class="art" data-cover="queen"></div><div class="t">The Queen of the Forest in the Sky</div><div class="d">Heard 4 times</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="dock">
+        <div class="mini">
+          <div class="art" data-cover="lava"></div>
+          <div><div class="t">The Lava Cave</div><div class="s">Legends, season 1</div></div>
+          <button class="play-toggle" aria-label="Pause"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="currentColor"/></svg></button>
+          <button aria-label="Next story"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M5 5v14l10-7zM16 5h3v14h-3z" fill="currentColor"/></svg></button>
+          <div class="bar"></div>
+        </div>
+        <div class="tabs">
+          <div class="on"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M3 11 12 3l9 8v10h-6v-6H9v6H3z" fill="currentColor"/></svg>Home</div>
+          <div><svg width="22" height="22" viewBox="0 0 24 24"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l3.8-1 3 15.6-3.8.8z" fill="currentColor"/></svg>Stories</div>
+          <div><svg width="22" height="22" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4" fill="currentColor"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z" fill="currentColor"/></svg>Family</div>
+        </div>
+      </div>
+    </div>
+    <figcaption><b>Home</b>One arched "window" to step back into the story, then what's next, the collections, and the favourites for whoever is listening.</figcaption>
+  </figure>
+
+  <!-- 3. Collection -->
+  <figure>
+    <div class="phone">
+      <div class="sb" style="position:absolute;z-index:3;left:0;right:0"><span>7:42</span><span>●●● ▮</span></div>
+      <div class="scroll">
+        <div class="hero">
+          <div class="blur" data-cover="legends"></div>
+          <div class="shade"></div>
+          <div class="back" style="top:44px"><svg width="18" height="18" viewBox="0 0 24 24"><path d="M15 4 7 12l8 8" stroke="currentColor" stroke-width="2.6" fill="none" stroke-linecap="round"/></svg></div>
+          <div class="inner">
+            <div class="cover" data-cover="legends"></div>
+            <div>
+              <h2 class="serif">Legends of Magic Woods</h2>
+              <div class="by">George Patrick Leal<br>11 seasons, downloaded</div>
+            </div>
+          </div>
+        </div>
+        <div class="chips" id="chips"></div>
+        <div class="list" id="eplist"></div>
+      </div>
+      <div class="dock" style="padding-bottom:14px">
+        <div class="mini">
+          <div class="art" data-cover="lava"></div>
+          <div><div class="t">The Lava Cave</div><div class="s">Legends, season 1</div></div>
+          <button class="play-toggle" aria-label="Pause"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="currentColor"/></svg></button>
+          <button aria-label="Next story"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M5 5v14l10-7zM16 5h3v14h-3z" fill="currentColor"/></svg></button>
+          <div class="bar"></div>
+        </div>
+      </div>
+    </div>
+    <figcaption><b>Collection</b>Seasons as chips. Each story shows where you are and a coloured dot for every time each listener has heard it.</figcaption>
+  </figure>
+
+  <!-- 4. Now playing -->
+  <figure>
+    <div class="phone">
+      <div class="sb"><span>7:42</span><span>●●● ▮</span></div>
+      <div class="np">
+        <div class="tint" data-cover="lava"></div>
+        <div class="grab"></div>
+        <div class="window" id="window"><div data-cover="lava" style="position:absolute;inset:0"></div></div>
+        <h2 class="serif">The Lava Cave</h2>
+        <div class="sub">Legends of Magic Woods, season 1, story 12</div>
+        <div class="who-row"><div class="stack"><div class="av" style="background:#F6D6E1;width:26px;height:26px;font-size:14px">🐰</div><div class="av" style="background:#D5E6F7;width:26px;height:26px;font-size:14px">🐻</div></div>Ivy and Theo</div>
+        <div class="scrub">
+          <div class="track"><div class="fill"></div><div class="knob"></div></div>
+          <div class="times"><span>5:41</span><span>−9:12</span></div>
+        </div>
+        <div class="controls">
+          <button aria-label="Back 15 seconds"><svg width="34" height="34" viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" fill="currentColor"/><text x="12" y="16.3" font-size="6" text-anchor="middle" fill="currentColor" font-family="sans-serif" font-weight="700">15</text></svg></button>
+          <button class="main play-toggle" aria-label="Pause"><svg width="38" height="38" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="currentColor"/></svg></button>
+          <button aria-label="Forward 15 seconds"><svg width="34" height="34" viewBox="0 0 24 24"><path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z" fill="currentColor"/><text x="12" y="16.3" font-size="6" text-anchor="middle" fill="currentColor" font-family="sans-serif" font-weight="700">15</text></svg></button>
+        </div>
+        <div class="extras">
+          <button><svg width="20" height="20" viewBox="0 0 24 24"><path d="M20 15A8 8 0 0 1 9 4a8 8 0 1 0 11 11z" fill="currentColor"/></svg>Sleep</button>
+          <button><span style="font-size:16px;font-weight:700">1×</span>Speed</button>
+          <button><svg width="20" height="20" viewBox="0 0 24 24"><path d="M3 18a3 3 0 0 1 3 3H3zm0-4a7 7 0 0 1 7 7H8a5 5 0 0 0-5-5zm0-4a11 11 0 0 1 11 11h-2a9 9 0 0 0-9-9zM5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4v-2h4V6H5v2H3V6a2 2 0 0 1 2-2z" fill="currentColor"/></svg>Cast</button>
+          <button><svg width="20" height="20" viewBox="0 0 24 24"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1l-2-2h3V5H4v10h3zm7-2 6 7H6z" fill="currentColor"/></svg>AirPlay</button>
+        </div>
+      </div>
+    </div>
+    <figcaption><b>Now playing</b>The cover sits in a lantern window with a few drifting fireflies; the whole screen takes its colour from the art.</figcaption>
+  </figure>
+</section>
+
+<section class="notes">
+  <h3 class="serif">What to react to</h3>
+  <ul>
+    <li>Colours: "Morning" is meadow greens with firefly gold; "Night" is deep forest teal. Both follow the phone's light or dark setting.</li>
+    <li>Type: Young Serif for titles (storybook feel) and Atkinson Hyperlegible for everything else, a face designed to be easy to read.</li>
+    <li>The arched window shape is the one signature element; everything else stays quiet so the cover art leads.</li>
+    <li>Tabs: Home, Stories (every collection), Family (profiles, downloads, settings, behind a grown-up check).</li>
+  </ul>
+</section>
+
+<script>
+// Placeholder covers: simple painted scenes per story.
+const covers = {
+  lava:     ["#3B1F2B", "#E2572B", "#FFB347", "M0 120 Q60 60 120 95 T240 80 V240 H0z", "🌋"],
+  bliss:    ["#2E3A5C", "#7A6FD0", "#F4C2E3", "M0 150 Q80 110 160 140 T240 120 V240 H0z", "🐋"],
+  gum:      ["#5C3A12", "#F2B53A", "#FFE6A6", "M0 160 Q90 120 240 150 V240 H0z", "🎒"],
+  roo:      ["#22402F", "#6BAA6E", "#DDF2C8", "M0 140 Q70 100 140 130 T240 110 V240 H0z", "🦘"],
+  legends:  ["#14302B", "#2F6B4F", "#F2C75C", "M0 150 L30 90 L60 150 L90 70 L120 150 L150 85 L180 150 L210 95 L240 150 V240 H0z", "🌲"],
+  tales:    ["#3A2540", "#9C5C8F", "#F6C7A0", "M0 150 Q120 70 240 150 V240 H0z", "🍄"],
+  pumpkin:  ["#3D2410", "#D9731F", "#FFD08A", "M0 165 Q120 120 240 165 V240 H0z", "🎃"],
+  elephant: ["#203448", "#5B8DB8", "#CFE4F2", "M0 160 Q60 130 120 150 T240 140 V240 H0z", "🐘"],
+  queen:    ["#1E2650", "#5A5FB0", "#F3E6A8", "M0 170 Q120 140 240 170 V240 H0z", "👑"],
+};
+function coverSVG(k) {
+  const [a, b, c, hill, glyph] = covers[k];
+  const id = "g" + k + Math.random().toString(36).slice(2, 7);
+  return `<svg viewBox="0 0 240 240" preserveAspectRatio="xMidYMid slice" style="width:100%;height:100%;display:block">
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs>
+    <rect width="240" height="240" fill="url(#${id})"/>
+    <circle cx="178" cy="58" r="26" fill="${c}" opacity=".9"/>
+    <path d="${hill}" fill="${a}" opacity=".75"/>
+    <text x="120" y="168" font-size="74" text-anchor="middle">${glyph}</text></svg>`;
+}
+document.querySelectorAll("[data-cover]").forEach(el => el.innerHTML = coverSVG(el.dataset.cover));
+
+// Fireflies in the Now Playing window.
+const win = document.getElementById("window");
+for (let i = 0; i < 9; i++) {
+  const f = document.createElement("i");
+  f.className = "firefly";
+  f.style.left = (10 + Math.random() * 80) + "%";
+  f.style.top = (20 + Math.random() * 70) + "%";
+  f.style.setProperty("--dx", (Math.random() * 60 - 30) + "px");
+  f.style.setProperty("--dy", (-20 - Math.random() * 50) + "px");
+  f.style.animationDelay = (Math.random() * 7) + "s";
+  win.appendChild(f);
+}
+
+// Theme toggle.
+document.querySelectorAll(".toggle button").forEach(b => b.addEventListener("click", () => {
+  document.body.dataset.theme = b.dataset.t;
+  document.querySelectorAll(".toggle button").forEach(x => x.setAttribute("aria-pressed", x === b));
+}));
+
+// Who's listening.
+function updateListen() {
+  const on = [...document.querySelectorAll("#tiles .tile[aria-pressed='true']")].map(t => t.dataset.n);
+  const btn = document.getElementById("listenBtn");
+  btn.disabled = on.length === 0;
+  btn.style.opacity = on.length ? 1 : .4;
+  btn.textContent = on.length === 0 ? "Tap who's listening" :
+    on.length === 1 ? `Listen as ${on[0]}` :
+    `Listen with ${on.slice(0, -1).join(", ")} and ${on.at(-1)}`;
+}
+document.querySelectorAll("#tiles .tile:not(.add)").forEach(t => {
+  const flip = () => { t.setAttribute("aria-pressed", t.getAttribute("aria-pressed") !== "true"); updateListen(); };
+  t.addEventListener("click", flip);
+  t.addEventListener("keydown", e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(); } });
+});
+updateListen();
+
+// Play toggles.
+const PLAY = '<path d="M7 4.5v15l13-7.5z" fill="currentColor"/>', PAUSE = '<path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="currentColor"/>';
+document.querySelectorAll(".play-toggle").forEach(b => b.addEventListener("click", () => {
+  const svg = b.querySelector("svg"); const playing = svg.innerHTML.includes("M6 4h4");
+  svg.innerHTML = playing ? PLAY : PAUSE; b.setAttribute("aria-label", playing ? "Play" : "Pause");
+}));
+
+// Collection seasons and episodes (Season 1 titles are the real ones).
+const s1 = ["The Pumpkin of Magic Woods (Part I)","The Pumpkin of Magic Woods (Part II)","The Pumpkin of Magic Woods (Part III)","Dr. Didmore","The Vitamin E Door","Cookie KItten","Whisker & Myrrh","Attack of the Fuzzy Bloodsuckers!","Mr. Ribbits","Pranking the Prankster","A Rabid, Meat-Eating Brontosaurus Rex!","The Lava Cave","In the Belly of Mr. Bliss","Golden Bubble Gum Backpack","Roo-Roo","The Marvelous Meadow","Silent K","Ghost Town","City of Penelopolee","Whisker on the Lam","The Elephant Bus","The Queen of the Forest in the Sky"];
+const mins = [17,12,9,14,7,10,9,9,10,9,8,9,15,12,9,11,8,15,9,12,8,8];
+const heard = { 0:[3,4], 1:[3,3], 2:[2,3], 3:[2,2], 5:[1,2], 10:[1,1], 20:[2,3], 21:[2,2] };
+const chips = document.getElementById("chips");
+for (let s = 1; s <= 11; s++) {
+  const c = document.createElement("button");
+  c.className = "chip"; c.textContent = "Season " + s; c.setAttribute("aria-pressed", s === 1);
+  c.addEventListener("click", () => { chips.querySelectorAll(".chip").forEach(x => x.setAttribute("aria-pressed", x === c)); renderEps(s); });
+  chips.appendChild(c);
+}
+function renderEps(season) {
+  const list = document.getElementById("eplist");
+  if (season !== 1) {
+    list.innerHTML = `<p style="color:var(--ink-soft);padding:20px 8px;line-height:1.5">Season ${season} stories appear here once the audio and titles are added.</p>`;
+    return;
+  }
+  list.innerHTML = s1.map((t, i) => {
+    const done = i < 11, now = i === 11;
+    const [ivy, theo] = heard[i] || (done ? [1, 1] : [0, 0]);
+    const dots = '<i style="background:#E58FB0"></i>'.repeat(Math.min(ivy, 4)) + '<i style="background:#7FB0DE"></i>'.repeat(Math.min(theo, 4));
+    const p = now ? 38 : done ? 100 : 0;
+    return `<div class="ep${now ? " now" : ""}">
+      <div class="n">${i + 1}</div>
+      <div><div class="t">${t}</div>
+        <div class="m">${p > 0 && p < 100 ? `<span class="prog"><i style="width:${p}%"></i></span>9 min left` : `${mins[i]} min`}<span class="dots">${dots}</span></div></div>
+      <div class="dl" aria-label="Downloaded"><svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 12l3 3 5-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg></div>
+    </div>`;
+  }).join("");
+}
+renderEps(1);
+</script>
+</body>
+</html>

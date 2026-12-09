@@ -1,0 +1,351 @@
+.PHONY: config-pull content-import app-icon app-generate app-build app-check-plist app-build-release app-test app-test-one app-devcontent app-devfixture app-uitestfixture app-run kit-test kit-lint
+
+# Any installed iOS 27 simulator works (`xcrun simctl list devices available`).
+SIM ?= iPhone 17
+# Several runtimes can be installed (an iPhone 17 also exists on iOS 26.5), so pin the OS:
+# the newest installed iOS 27 runtime unless overridden (`make app-test SIM_OS=27.1`).
+SIM_OS ?= $(shell xcrun simctl list runtimes | grep -o 'iOS 27\.[0-9.]*' | cut -d' ' -f2 | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+APP_DEST := platform=iOS Simulator,name=$(SIM),OS=$(SIM_OS)
+APP_DERIVED := build/DerivedData
+# Deployment-specific identifiers (Apple team, API host, AWS bucket names, ...) are GitHub Actions
+# variables on this repo, never committed. `make config-pull` writes the gitignored
+# App/Config/Local.xcconfig and infra/envs/prod/backend.hcl from them (see docs/release.md). Each
+# variable can be overridden by an env var of the same name (CI, offline).
+CONFIG_PULL := scripts/config-pull.sh
+# $(call mwp_var,NAME): env, else GitHub variable NAME; empty if neither is available. Expanded
+# lazily, only by the targets that use it.
+mwp_var = $(shell $(CONFIG_PULL) get $(1))
+
+config-pull:
+	@$(CONFIG_PULL) pull
+
+# Simulator builds are signed ad hoc (no team needed): unsigned apps get no Keychain access
+# (errSecMissingEntitlement), so the device id and sync credentials could not be stored.
+SIM_SIGNING := CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual
+
+# XcodeGen regenerates the (ignored) project, so the pinned package versions live in
+# App/Package.resolved and are copied in. After changing a package, run
+# `xcodebuild -resolvePackageDependencies` and copy the project's Package.resolved back.
+APP_RESOLVED := MagicWoodsPlayer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+app-generate:
+	xcodegen generate
+	@mkdir -p $(dir $(APP_RESOLVED)) && cp App/Package.resolved $(APP_RESOLVED)
+
+app-build: app-generate
+	xcodebuild build -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING)
+	@$(MAKE) --no-print-directory app-check-plist
+
+# The built Debug Info.plist must carry the pinned API hosts (pairing refuses everything without)
+# and ATS NSAllowsLocalNetworking (the local harness is plain http on 127.0.0.1).
+app-check-plist:
+	@v=$$(/usr/libexec/PlistBuddy -c 'Print :MWPAllowedAPIHosts' "$(APP_DERIVED)/Build/Products/Debug-iphonesimulator/MagicWoodsPlayer.app/Info.plist" 2>&1) || { echo "MWPAllowedAPIHosts missing from built Debug Info.plist: $$v" >&2; exit 1; }; \
+	case "$$v" in *127.0.0.1*) ;; *) echo "Debug MWPAllowedAPIHosts lacks 127.0.0.1: '$$v'" >&2; exit 1;; esac
+	@v=$$(/usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity:NSAllowsLocalNetworking' "$(APP_DERIVED)/Build/Products/Debug-iphonesimulator/MagicWoodsPlayer.app/Info.plist" 2>&1); \
+	[ "$$v" = true ] || { echo "Debug Info.plist lacks NSAllowsLocalNetworking: $$v" >&2; exit 1; }
+
+# Release build for the simulator (unsigned). Fails if the app bundles DevContent or
+# UITestContent, or links the DEBUG-only DevContentEndpointProvider.
+# RELEASE_REQUIRE_HOSTS=1 (use it before TestFlight; see infra/README.md) also fails when the
+# built app's MWPAllowedAPIHosts is empty, i.e. it would refuse every pairing link. Off by
+# default so CI, which has no API host, still builds. With it on, `make config-pull` runs first
+# (the host comes from App/Config/Local.xcconfig).
+RELEASE_REQUIRE_HOSTS ?= 0
+APP_RELEASE_PRODUCT := $(APP_DERIVED)/Build/Products/Release-iphonesimulator/MagicWoodsPlayer.app
+app-build-release: app-generate $(if $(filter 1,$(RELEASE_REQUIRE_HOSTS)),config-pull)
+	xcodebuild build -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile CODE_SIGNING_ALLOWED=NO $(RELEASE_FLAGS)
+	@test -d "$(APP_RELEASE_PRODUCT)" || { echo "$(APP_RELEASE_PRODUCT) missing: the Release build produced no app" >&2; exit 1; }
+	@found=$$(find "$(APP_RELEASE_PRODUCT)" -name DevContent -o -name UITestContent); \
+	if [ -n "$$found" ]; then echo "Release app bundles dev content: $$found" >&2; exit 1; fi
+	@if grep -q DevContentEndpointProvider "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
+		echo "Release app links DevContentEndpointProvider" >&2; exit 1; fi
+	@if /usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity' "$(APP_RELEASE_PRODUCT)/Info.plist" >/dev/null 2>&1; then \
+		echo "Release Info.plist carries NSAppTransportSecurity (Debug only)" >&2; exit 1; fi
+	@if [ "$(RELEASE_REQUIRE_HOSTS)" = 1 ]; then scripts/check-release-hosts.sh "$(APP_RELEASE_PRODUCT)/Info.plist"; fi
+	@echo "Release app is free of DevContent, UITestContent, DevContentEndpointProvider and ATS exceptions"
+
+app-test: app-generate app-uitestfixture
+	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING)
+
+# One UI test class or method: make app-test-one ONLY=SmokeTests/testSelectListenPlayNext
+app-test-one: app-generate app-uitestfixture
+	@test -n "$(ONLY)" || { echo "usage: make app-test-one ONLY=<Class>[/<method>]" >&2; exit 2; }
+	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) -only-testing:MagicWoodsPlayerUITests/$(ONLY)
+
+# Copy built content (`make content-build` output in content/) into the Debug app's DevContent.
+app-devcontent:
+	@test -f "$(CONTENT_DIR)/catalog.json" || { echo "$(CONTENT_DIR)/catalog.json missing: run 'make content-build' first" >&2; exit 2; }
+	rsync -a --delete --exclude README.md --exclude metadata.example.yaml --exclude 'metadata.yaml' "$(CONTENT_DIR)/" App/Resources/DevContent/
+
+# Install and launch the Debug build on a simulator (by UDID, from `xcrun simctl list`).
+#   make app-run SIM_ID=<udid> [FRESH=1] [ARGS="-SeedProfiles -SeedHistory -StartScreen home"]
+# FRESH=1 uninstalls first (empty family store). DEBUG launch arguments: App/Sources/DebugLaunch.swift.
+APP_BUNDLE_ID := com.stormkiln.magicwoodsplayer
+APP_PRODUCT := $(APP_DERIVED)/Build/Products/Debug-iphonesimulator/MagicWoodsPlayer.app
+app-run:
+	@test -n "$(SIM_ID)" || { echo "usage: make app-run SIM_ID=<simulator udid> [FRESH=1] [ARGS=...]" >&2; exit 2; }
+	@test -d "$(APP_PRODUCT)" || { echo "$(APP_PRODUCT) missing: run 'make app-build' first" >&2; exit 2; }
+	xcrun simctl boot "$(SIM_ID)" 2>/dev/null || true
+	$(if $(FRESH),xcrun simctl uninstall "$(SIM_ID)" $(APP_BUNDLE_ID) || true)
+	xcrun simctl install "$(SIM_ID)" "$(APP_PRODUCT)"
+	xcrun simctl launch --terminate-running-process "$(SIM_ID)" $(APP_BUNDLE_ID) $(ARGS)
+
+# Generate a silent dev library (2 collections, placeholder covers) into DevContent.
+# Needs ffmpeg, ImageMagick and uv. See scripts/make-devcontent.sh.
+app-devfixture:
+	scripts/make-devcontent.sh
+
+app-uitestfixture:
+	scripts/make-uitestcontent.sh
+
+# Redraw the app icon (1024x1024, no alpha) with CoreGraphics. Deterministic: rerunning gives the
+# same PNG. See scripts/make-app-icon.swift.
+APP_ICON := App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+app-icon:
+	swift scripts/make-app-icon.swift $(APP_ICON)
+
+kit-test:
+	cd Packages/MWPKit && swift test
+
+kit-lint:
+	swift format lint -r --strict Packages/MWPKit
+
+.PHONY: core-test core-lint
+
+core-test:
+	cd Packages/MWPCore && swift test
+
+core-lint:
+	swift format lint -r --strict Packages/MWPCore
+
+.PHONY: backend-sync backend-test backend-lint
+
+backend-sync:
+	cd backend && uv sync --locked
+
+backend-test:
+	cd backend && uv run --locked pytest -q
+
+backend-lint:
+	cd backend && uv run --locked ruff check . && uv run --locked ruff format --check .
+
+.PHONY: family-create family-pair-code family-families family-devices family-revoke
+
+# The pairing QR embeds the sync API URL. Use MWP_API_URL if set, else read it from Terraform
+# state (needs AWS_PROFILE and backend.hcl), else the MWP_API_URL GitHub Actions variable. Lazy:
+# only family-create and family-pair-code expand it (it is deliberately not exported globally).
+MWP_API_URL ?= $(shell terraform -chdir=infra/envs/prod output -raw api_url 2>/dev/null || $(CONFIG_PULL) get MWP_API_URL)
+
+family-create:
+	cd backend && MWP_API_URL="$(MWP_API_URL)" uv run --locked mwp-admin family-create
+
+family-pair-code:
+	@test -n "$(FAMILY)" || { echo "usage: make family-pair-code FAMILY=<family-id>" >&2; exit 2; }
+	cd backend && MWP_API_URL="$(MWP_API_URL)" uv run --locked mwp-admin pair-code --family "$(FAMILY)"
+
+family-families:
+	cd backend && uv run --locked mwp-admin families
+
+family-devices:
+	@test -n "$(FAMILY)" || { echo "usage: make family-devices FAMILY=<family-id>" >&2; exit 2; }
+	cd backend && uv run --locked mwp-admin devices --family "$(FAMILY)"
+
+family-revoke:
+	@test -n "$(FAMILY)" && test -n "$(DEVICE)" || { echo "usage: make family-revoke FAMILY=<family-id> DEVICE=<device-id>" >&2; exit 2; }
+	cd backend && uv run --locked mwp-admin revoke --family "$(FAMILY)" --device "$(DEVICE)"
+
+.PHONY: backend-local local-guard family-create-local family-pair-code-local local-dump e2e-local app-test-e2e
+
+# Local backend (moto + API adapter on :8787 + key-checking CDN on :8788). Foreground; Ctrl-C stops.
+# CDN_ROOT=<dir> overrides the served directory (default App/Resources/DevContent).
+backend-local:
+	scripts/backend-local.sh
+
+# Only the fake credentials and the loopback endpoint (see scripts/backend-local.sh); MWP_LOCAL=1
+# makes mwp-admin refuse to run unless every AWS endpoint is loopback.
+LOCAL_ENV = env -u AWS_PROFILE -u AWS_DEFAULT_PROFILE -u AWS_SESSION_TOKEN \
+	-u AWS_ENDPOINT_URL_DYNAMODB -u AWS_ENDPOINT_URL_SSM -u AWS_IGNORE_CONFIGURED_ENDPOINT_URLS \
+	AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+	AWS_ENDPOINT_URL=http://127.0.0.1:5005 AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local \
+	AWS_DEFAULT_REGION=us-east-1 MWP_TABLE=mwp-sync MWP_LOCAL=1
+
+local-guard:
+	@curl -fs -o /dev/null http://127.0.0.1:5005/moto-api/ || { echo "local backend is not running: start 'make backend-local' in another terminal" >&2; exit 2; }
+
+family-create-local: local-guard
+	cd backend && $(LOCAL_ENV) MWP_API_URL=http://127.0.0.1:8787 uv run --locked mwp-admin family-create $(ARGS)
+
+family-pair-code-local: local-guard
+	@test -n "$(FAMILY)" || { echo "usage: make family-pair-code-local FAMILY=<family-id>" >&2; exit 2; }
+	cd backend && $(LOCAL_ENV) MWP_API_URL=http://127.0.0.1:8787 uv run --locked mwp-admin pair-code --family "$(FAMILY)" $(ARGS)
+
+local-dump: local-guard
+	@test -n "$(FAMILY)" || { echo "usage: make local-dump FAMILY=<family-id>" >&2; exit 2; }
+	cd backend && $(LOCAL_ENV) uv run --locked mwp-admin dump --family "$(FAMILY)"
+
+# End to end: backend-local + a family + the SyncEndToEndTests UI tests (two devices) + a check of
+# the server's state. Needs a booted-or-bootable iOS 27 simulator. See scripts/e2e-local.sh.
+e2e-local:
+	scripts/e2e-local.sh
+
+# One SyncEndToEndTests method (ONLY=testDevice1PairsPlaysAndSyncs). Env for the tests goes in
+# TEST_RUNNER_<NAME> (MWP_E2E=1, MWP_PAIR_LINK=...); e2e-local sets them.
+app-test-e2e: app-generate app-uitestfixture
+	@test -n "$(ONLY)" || { echo "usage: make app-test-e2e ONLY=<test method>" >&2; exit 2; }
+	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) -only-testing:MagicWoodsPlayerUITests/SyncEndToEndTests/$(ONLY)
+
+.PHONY: content-build content-sync
+
+content-build:
+	dir="$$(cd "$(CONTENT_DIR)" && pwd)" && cd backend && uv run --locked python -m mwp.content build "$$dir"
+
+# MWP_BUCKET and MWP_DISTRIBUTION default to env, else the GitHub Actions variables of the same name
+# (lazy: only content-sync expands them).
+MWP_BUCKET ?= $(call mwp_var,MWP_BUCKET)
+MWP_DISTRIBUTION ?= $(call mwp_var,MWP_DISTRIBUTION)
+
+content-sync:
+	@test -n "$(MWP_BUCKET)" || { echo "MWP_BUCKET is empty: set it, or authenticate gh so it can read the Actions variable (usage: make content-sync [MWP_BUCKET=<bucket>] [MWP_DISTRIBUTION=<cloudfront-id>])" >&2; exit 2; }
+	dir="$$(cd "$(CONTENT_DIR)" && pwd)" && cd backend && MWP_BUCKET="$(MWP_BUCKET)" MWP_DISTRIBUTION="$(MWP_DISTRIBUTION)" uv run --locked python -m mwp.content sync "$$dir"
+
+.PHONY: backend-package infra-fmt infra-validate infra-test infra-plan infra-apply infra-guard infra-output
+
+# Pin the region so every aws/terraform call agrees (override: make AWS_REGION=...).
+export AWS_REGION ?= us-east-1
+export AWS_DEFAULT_REGION ?= $(AWS_REGION)
+
+LAMBDA_DIR := backend/dist/lambda
+# mwp-sync reserves 1 execution and AWS keeps 10 unreserved, so the floor is 11. A quota of
+# exactly 11 is ambiguous (unreserved-floor rounding), so require 101 (the first sensible quota
+# above the default 10).
+MIN_LAMBDA_CONCURRENCY := 101
+
+# Lambda bundle: runtime deps for linux/arm64 (no dev deps) plus the mwp package.
+backend-package:
+	rm -rf $(LAMBDA_DIR) $(LAMBDA_DIR).zip
+	mkdir -p $(LAMBDA_DIR)
+	cd backend && uv export --locked --no-dev --no-hashes --no-emit-project --quiet -o dist/requirements.txt
+	cd backend && uv pip install --quiet --target dist/lambda --python-platform aarch64-manylinux2014 --python-version 3.13 --only-binary=:all: -r dist/requirements.txt
+	cp -R backend/src/mwp $(LAMBDA_DIR)/mwp
+	find $(LAMBDA_DIR) -name __pycache__ -type d -prune -exec rm -rf {} +
+
+infra-fmt:
+	terraform fmt -recursive infra
+
+# Offline: no AWS credentials or state backend needed.
+infra-validate:
+	terraform fmt -check -recursive infra
+	terraform -chdir=infra/envs/prod init -backend=false -input=false
+	terraform -chdir=infra/envs/prod validate
+
+infra-test:
+	node --test infra/modules/audio-cdn/*.test.mjs
+
+infra-guard:
+	@test -n "$(AWS_PROFILE)" || { echo "AWS_PROFILE is not set (export AWS_PROFILE=<profile>)" >&2; exit 2; }
+	@test -f infra/envs/prod/backend.hcl || { echo "infra/envs/prod/backend.hcl missing: copy backend.hcl.example and fill it in" >&2; exit 2; }
+	@limit=$$(aws lambda get-account-settings --region "$(AWS_REGION)" --query AccountLimit.ConcurrentExecutions --output text) || { echo "could not read the Lambda concurrency quota in $(AWS_REGION) (check AWS_PROFILE credentials)" >&2; exit 2; }; \
+	case "$$limit" in \
+		""|*[!0-9]*) echo "Lambda concurrency quota is not a number ('$$limit'); refusing to continue." >&2; exit 2;; \
+	esac; \
+	if [ "$$limit" -lt $(MIN_LAMBDA_CONCURRENCY) ]; then \
+		echo "Lambda concurrent executions quota in $(AWS_REGION) is $$limit; need >= $(MIN_LAMBDA_CONCURRENCY)." >&2; \
+		echo "mwp-sync reserves 1 and AWS keeps 10 unreserved (floor 11), but a quota of exactly 11 is ambiguous, so 101 is required." >&2; \
+		echo "Request an increase: Service Quotas > AWS Lambda > Concurrent executions (see infra/README.md)." >&2; \
+		exit 2; \
+	fi
+
+infra-plan: infra-guard backend-package
+	terraform -chdir=infra/envs/prod init -backend-config=backend.hcl -input=false
+	terraform -chdir=infra/envs/prod plan
+
+infra-apply: infra-guard backend-package
+	terraform -chdir=infra/envs/prod init -backend-config=backend.hcl -input=false
+	terraform -chdir=infra/envs/prod apply
+
+# Terraform outputs (api_url, cdn_domain, distribution_id, bucket_name, table_name).
+infra-output:
+	terraform -chdir=infra/envs/prod output
+
+# Import downloaded season zips (<SRC>/<n> - <Collection>/Season <N> - <Title>.zip) into
+# $(CONTENT_DIR) and write metadata.yaml if missing. Example: make content-import SRC="~/Downloads/Magic Woods"
+CONTENT_DIR ?= content
+content-import:
+	@test -n "$(SRC)" || { echo "usage: make content-import SRC=<download folder> [CONTENT_DIR=content]"; exit 2; }
+	python3 -I scripts/import-content.py "$(SRC)" "$(CONTENT_DIR)"
+
+.PHONY: app-testflight-check app-testflight-preflight app-archive app-testflight-upload app-testflight app-testflight-status testflight-test testflight-lint
+
+# TestFlight (docs/release.md). Team, bundle id and API host come from App/Config/*.xcconfig; the
+# archive and upload authenticate with an App Store Connect API key from env ASC_KEY_ID,
+# ASC_ISSUER_ID and ASC_KEY_PATH (the .p8 stays outside the repo). The build number must grow
+# with every upload: by default it is the commit count, so upload from main (or pass
+# BUILD_NUMBER=...). app-testflight-preflight refuses a build number App Store Connect already has.
+TESTFLIGHT := scripts/testflight.sh
+ARCHIVE_PATH := build/MagicWoodsPlayer.xcarchive
+EXPORT_OPTIONS := build/ExportOptions.plist
+EXPORT_PATH := build/export
+BUILD_NUMBER ?= $(shell git rev-list --count HEAD)
+MARKETING_VERSION = $(shell $(TESTFLIGHT) marketing-version)
+# Name of the bundle id in the developer portal (letters, digits, spaces).
+BUNDLE_NAME ?= Magic Woods Player
+ASC_AUTH = $(if $(and $(ASC_KEY_PATH),$(ASC_KEY_ID),$(ASC_ISSUER_ID)),-authenticationKeyPath "$$($(TESTFLIGHT) key-path)" -authenticationKeyID "$(ASC_KEY_ID)" -authenticationKeyIssuerID "$(ASC_ISSUER_ID)",)
+# scripts/asc.py runs in the backend's locked environment (it has `cryptography` for ES256).
+ASC := uv run --quiet --project backend --locked python scripts/asc.py
+# app-testflight-status: BUILD defaults to BUILD_NUMBER, WAIT_MINUTES to 20.
+BUILD ?= $(BUILD_NUMBER)
+WAIT_MINUTES ?= 20
+PENDING_EXIT ?= 2
+
+# Config sanity (after `make config-pull`): team, bundle id, API host, icon, privacy manifest, ASC env, key outside the repo.
+app-testflight-check: config-pull
+	@BUILD_NUMBER=$(BUILD_NUMBER) $(TESTFLIGHT) check upload
+
+# Refuses unless the tree is clean and HEAD is on origin/main (ALLOW_BRANCH=1 lifts only the main
+# requirement, e.g. to rehearse from a branch). Registers the bundle id if missing; stops with
+# instructions if the App Store Connect app record is missing; refuses a build number App Store
+# Connect already has.
+app-testflight-preflight:
+	$(ASC) preflight --bundle-id "$$($(TESTFLIGHT) bundle-id)" --name "$(BUNDLE_NAME)" --version "$(MARKETING_VERSION)" --build "$(BUILD_NUMBER)" $(if $(ALLOW_BRANCH),--allow-branch)
+
+# Signed Release archive for devices. Afterwards the archived app must carry the API host, the
+# build number and no dev content.
+app-archive: config-pull app-generate
+	@BUILD_NUMBER=$(BUILD_NUMBER) $(TESTFLIGHT) check archive
+	rm -rf $(ARCHIVE_PATH)
+	xcodebuild archive -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -configuration Release -destination 'generic/platform=iOS' -derivedDataPath $(APP_DERIVED) -archivePath $(ARCHIVE_PATH) -quiet -allowProvisioningUpdates $(ASC_AUTH) -onlyUsePackageVersionsFromResolvedFile DEVELOPMENT_TEAM=$$($(TESTFLIGHT) team) CURRENT_PROJECT_VERSION=$(BUILD_NUMBER)
+	@set -e; app="$(ARCHIVE_PATH)/Products/Applications/MagicWoodsPlayer.app"; \
+	test -d "$$app" || { echo "No MagicWoodsPlayer.app in the archive" >&2; exit 1; }; \
+	found=$$(find "$$app" -name DevContent -o -name UITestContent); \
+	if [ -n "$$found" ]; then echo "Archive bundles dev content: $$found" >&2; exit 1; fi; \
+	scripts/check-release-hosts.sh "$$app/Info.plist" || exit 1; \
+	v=$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$$app/Info.plist"); \
+	[ "$$v" = "$(BUILD_NUMBER)" ] || { echo "Archive CFBundleVersion is '$$v', expected $(BUILD_NUMBER)" >&2; exit 1; }
+	@echo "Archived $(MARKETING_VERSION) ($(BUILD_NUMBER)) to $(ARCHIVE_PATH)"
+
+# Export + upload the archive (destination upload: xcodebuild sends it to App Store Connect). The
+# build number reported is the archive's own CFBundleVersion, not whatever BUILD_NUMBER is now.
+app-testflight-upload:
+	@test -d $(ARCHIVE_PATH) || { echo "$(ARCHIVE_PATH) missing: run 'make app-archive' first" >&2; exit 2; }
+	$(TESTFLIGHT) export-options $(EXPORT_OPTIONS)
+	xcodebuild -exportArchive -archivePath $(ARCHIVE_PATH) -exportOptionsPlist $(EXPORT_OPTIONS) -exportPath $(EXPORT_PATH) -allowProvisioningUpdates $(ASC_AUTH)
+	@set -e; plist="$(ARCHIVE_PATH)/Products/Applications/MagicWoodsPlayer.app/Info.plist"; \
+	v=$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$$plist"); \
+	m=$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$$plist"); \
+	echo "Uploaded $$m ($$v). Apple processes it (10-30 min); follow it with:"; \
+	echo "  make app-testflight-status BUILD=$$v"
+
+# The steps run in order inside one recipe, so `make -j` cannot run the archive before the checks.
+app-testflight:
+	$(MAKE) app-testflight-check BUILD_NUMBER=$(BUILD_NUMBER) && $(MAKE) app-testflight-preflight BUILD_NUMBER=$(BUILD_NUMBER) && $(MAKE) app-archive BUILD_NUMBER=$(BUILD_NUMBER) && $(MAKE) app-testflight-upload BUILD_NUMBER=$(BUILD_NUMBER)
+
+# Wait (read-only) for Apple to process a build: exit 0 VALID, 1 FAILED/INVALID, 2 still processing.
+app-testflight-status:
+	$(ASC) status --bundle-id "$$($(TESTFLIGHT) bundle-id)" --version "$(MARKETING_VERSION)" --build "$(BUILD)" --wait-minutes "$(WAIT_MINUTES)" --pending-exit-code "$(PENDING_EXIT)"
+
+# Offline tests of scripts/asc.py (recorded responses, no network) in the backend's environment.
+testflight-test:
+	uv run --quiet --project backend --locked pytest -q scripts/tests
+
+testflight-lint:
+	uv run --quiet --project backend --locked ruff check --config backend/pyproject.toml scripts/asc.py scripts/import-content.py scripts/tests
+	uv run --quiet --project backend --locked ruff format --check --config backend/pyproject.toml scripts/asc.py scripts/import-content.py scripts/tests

@@ -1,0 +1,281 @@
+import MWPCore
+import MWPKit
+import SwiftUI
+
+/// Where a collection card or story opens.
+struct CollectionRoute: Hashable {
+  let id: String
+}
+
+/// Home: greeting and listeners, the arched Continue card, Up next, Collections, Heard the most.
+struct HomeView: View {
+  @Environment(AppContainer.self) private var app
+  @Environment(\.palette) private var palette
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var greetingTick = 0
+  @State private var choosingListeners = false
+
+  var body: some View {
+    let home = app.home
+    ScrollView {
+      VStack(alignment: .leading, spacing: 0) {
+        header(home)
+          .padding(.top, 6)
+          .padding(.bottom, 14)
+
+        if let card = home.continueCard {
+          ContinueCardView(card: card, accentHex: accent(forEpisode: card.episodeId))
+        } else if let first = firstStory {
+          ContinueCardView(card: first, accentHex: accent(forEpisode: first.episodeId))
+        }
+
+        if !home.upNext.isEmpty {
+          SectionHeader(title: "Up next", caption: home.upNextCaption)
+          StoryRowScroller(tiles: home.upNext)
+        }
+
+        if !home.collections.isEmpty {
+          SectionHeader(title: "Collections", caption: "\(home.collections.count)")
+          CollectionGrid(tiles: home.collections)
+        }
+
+        if !home.heardMost.isEmpty {
+          SectionHeader(title: "Heard the most", caption: "by \(home.listenerNames)")
+          StoryRowScroller(tiles: home.heardMost)
+        }
+
+        if let error = app.catalog.lastError, home.collections.isEmpty {
+          NoticeBanner(text: error)
+            .padding(.top, 40)
+            .frame(maxWidth: .infinity)
+        }
+      }
+      .padding(.horizontal, 20)
+      .padding(.bottom, 24)
+      .frame(maxWidth: 720)
+      .frame(maxWidth: .infinity)
+    }
+    .background(palette.bg.ignoresSafeArea())
+    .toolbar(.hidden, for: .navigationBar)
+    .refreshable {
+      await app.catalog.load()
+      await app.refreshModels()
+    }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active { greetingTick += 1 }
+    }
+    .sheet(isPresented: $choosingListeners) {
+      WhoListeningView { choosingListeners = false }
+        .presentationDragIndicator(.visible)
+    }
+  }
+
+  private func header(_ home: HomeModel) -> some View {
+    HStack(alignment: .center, spacing: 12) {
+      // Re-evaluated every minute while Home is on screen, and when the app becomes active.
+      TimelineView(.everyMinute) { _ in
+        let names = home.listenerNames
+        Text(names.isEmpty ? home.greetingPrefix : "\(home.greetingPrefix),\n\(names)")
+          .font(.serif(26, .title))
+          .foregroundStyle(palette.ink)
+          .lineSpacing(2)
+          .fixedSize(horizontal: false, vertical: true)
+          .id(greetingTick)
+          .accessibilityAddTraits(.isHeader)
+      }
+      Spacer(minLength: 8)
+      Button {
+        choosingListeners = true
+      } label: {
+        AvatarStack(
+          avatars: home.currentProfiles.map { ($0.id, $0.avatar.symbol, $0.avatar.colorHex) },
+          size: 34
+        )
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(SquishButtonStyle(scale: 0.92))
+      .accessibilityLabel("Who's listening: \(home.listenerNames)")
+      .accessibilityHint("Change who's listening")
+    }
+  }
+
+  /// With no history yet, invite them to the very first story.
+  private var firstStory: ContinueCard? {
+    guard let index = app.catalog.index, let collection = index.collections.first,
+      let season = index.seasons(inCollection: collection.id).first,
+      let episode = index.episodes(inSeason: season.id).first
+    else { return nil }
+    let name = collection.subtitle.flatMap { $0.isEmpty ? nil : $0 } ?? collection.title
+    let art = [episode.artwork, season.artwork, collection.artwork].compactMap { $0 }.first
+    return ContinueCard(
+      episodeId: episode.id, title: episode.title,
+      subtitle: "\(name), season \(season.number), story \(episode.number)",
+      remainingText: StoryText.shortDuration(episode.durationSec), position: 0,
+      artworkURL: app.catalog.artworkURL(art))
+  }
+
+  private func accent(forEpisode id: String) -> String? {
+    app.catalog.index?.collection(forEpisode: id)?.accentColor
+  }
+}
+
+// MARK: - Continue card
+
+private struct ContinueCardView: View {
+  let card: ContinueCard
+  let accentHex: String?
+  @Environment(AppContainer.self) private var app
+  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.palette) private var palette
+
+  private var isThisPlaying: Bool {
+    app.engine.current?.id == card.episodeId && app.engine.isPlaying
+  }
+
+  /// Live progress while this story is loaded, else the saved place.
+  private var progress: Double {
+    guard let ep = app.catalog.index?.episode(card.episodeId), ep.durationSec > 0 else { return 0 }
+    let position = app.engine.current?.id == card.episodeId ? app.engine.position : card.position
+    return min(1, max(0, position / ep.durationSec))
+  }
+
+  var body: some View {
+    LanternWindow(shadowRadius: 20, shadowY: 16) {
+      VStack(spacing: 0) {
+        CoverArtView(url: card.artworkURL, accentHex: accentHex)
+          .aspectRatio(1 / 0.86, contentMode: .fit)
+          .frame(maxWidth: .infinity)
+        HStack(alignment: .center, spacing: 12) {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(card.title)
+              .font(.serif(22, .title2))
+              .foregroundStyle(palette.ink)
+              .fixedSize(horizontal: false, vertical: true)
+            Text(subtitle)
+              .font(.sans(14, .regular, .subheadline))
+              .foregroundStyle(palette.inkSoft)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .accessibilityElement(children: .combine)
+          FireflyPlayButton(
+            isPlaying: isThisPlaying, progress: progress, size: 64,
+            label: isThisPlaying ? "Pause \(card.title)" : "Continue \(card.title)",
+            identifier: "home.continue.play"
+          ) {
+            Task { await app.playOrToggle(card.episodeId) }
+          }
+          .padding(-8)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 16)
+        .padding(.bottom, 18)
+        .background(palette.surface)
+      }
+    }
+    .onTapGesture { Task { await app.playOrToggle(card.episodeId) } }
+    // Wide layouts: a narrower window keeps the arch whole and its art at most ~380 pt tall.
+    .frame(maxWidth: sizeClass == .regular ? 440 : 520)
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private var subtitle: String {
+    guard let left = card.remainingText else { return card.subtitle }
+    return "\(card.subtitle). \(left)"
+  }
+}
+
+// MARK: - Rows and grids
+
+/// A horizontal row of small story tiles (Up next, Heard the most). Tapping plays.
+struct StoryRowScroller: View {
+  let tiles: [StoryTile]
+  @Environment(AppContainer.self) private var app
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      LazyHStack(alignment: .top, spacing: 14) {
+        ForEach(tiles) { tile in
+          Button {
+            Task { await app.play(tile.id) }
+          } label: {
+            VStack(alignment: .leading, spacing: 0) {
+              CoverArtView(
+                url: tile.artworkURL,
+                accentHex: app.catalog.index?.collection(forEpisode: tile.id)?.accentColor
+              )
+              .frame(width: 128, height: 128)
+              .clipShape(RoundedRectangle(cornerRadius: 22))
+              Text(tile.title)
+                .font(.sans(15, .semibold, .subheadline))
+                .foregroundStyle(palette.ink)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+                .padding(.top, 8)
+              Text(tile.detail)
+                .font(.sans(13, .regular, .footnote))
+                .foregroundStyle(palette.inkSoft)
+                .padding(.top, 2)
+            }
+            .frame(width: 128, alignment: .leading)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(SquishButtonStyle())
+          .accessibilityElement(children: .combine)
+          .accessibilityLabel("\(tile.title), \(tile.detail)")
+          .accessibilityHint("Plays this story")
+        }
+      }
+      .padding(.horizontal, 20)
+      .padding(.bottom, 4)
+    }
+    .padding(.horizontal, -20)
+    .scrollClipDisabled()
+  }
+}
+
+/// Collections as large art cards, two across on iPhone (more on wider screens).
+struct CollectionGrid: View {
+  let tiles: [CollectionTile]
+  @Environment(AppContainer.self) private var app
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 260), spacing: 14)], spacing: 14)
+    {
+      ForEach(tiles) { tile in
+        NavigationLink(value: CollectionRoute(id: tile.id)) {
+          VStack(alignment: .leading, spacing: 0) {
+            CoverArtView(
+              url: tile.artworkURL, accentHex: app.catalog.index?.collection(tile.id)?.accentColor
+            )
+            .aspectRatio(1, contentMode: .fit)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(tile.title)
+                .font(.sans(15, .bold, .subheadline))
+                .foregroundStyle(palette.ink)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+              Text(tile.detail)
+                .font(.sans(13, .regular, .footnote))
+                .foregroundStyle(palette.inkSoft)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+          }
+          .frame(maxHeight: .infinity, alignment: .top)
+          .background(palette.surface)
+          .clipShape(RoundedRectangle(cornerRadius: 24))
+          .contentShape(RoundedRectangle(cornerRadius: 24))
+        }
+        .buttonStyle(SquishButtonStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(tile.title), \(tile.detail)")
+      }
+    }
+  }
+}

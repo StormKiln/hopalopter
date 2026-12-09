@@ -1,0 +1,350 @@
+import Foundation
+import MWPCore
+import Observation
+import os
+
+/// A player on a remote receiver that can reload its current item under a new URL (the audio
+/// key rotated) at the same place.
+@MainActor public protocol RemoteAudioPlayer: AudioPlayer {
+  /// `upcoming` are the queue items after it.
+  func reload(url: URL, artworkURL: URL?, upcoming: [AudioQueueItem])
+  /// Takes over the receiver's current item at the reported place and state; `item` says which
+  /// queue item that is (the receiver may have gone on to a later one).
+  func adopt(_ status: RemoteStatus, item: RemoteItem?)
+  /// Whether the receiver's item belongs to the queue this player loaded (not another
+  /// sender's of the same stories).
+  func owns(_ item: RemoteItem?) -> Bool
+  /// The session is suspended: stop reporting positions and statuses (the SDK's view of the
+  /// receiver is stale) until the next `load`, `reload` or `adopt`.
+  func freeze()
+}
+
+/// What the receiver has loaded when a session resumes. `url` carries the audio key: never
+/// log it.
+public struct ReceiverMedia: Sendable, Equatable {
+  /// The current item's URL (or the locked session's, for a status without media information).
+  public var url: URL?
+  /// Nil when the receiver reports nothing usable (idle without a reason, unknown).
+  public var status: RemoteStatus?
+  /// Which queue item is current, when the receiver says.
+  public var item: RemoteItem?
+
+  public init(url: URL?, status: RemoteStatus?, item: RemoteItem? = nil) {
+    self.url = url
+    self.status = status
+    self.item = item
+  }
+}
+
+extension CastAudioPlayer: RemoteAudioPlayer {}
+extension CastAudioPlayer: RemoteQueueUpdating {}
+
+/// The Cast session's lifecycle, without the Cast SDK: the app's SDK adapter turns session
+/// manager callbacks into `Event`s and this model moves playback between this device and the
+/// speaker.
+///
+/// - Connected (started): the story moves to the speaker at the same place
+///   (`PlaybackEngine.switchPlayer`), still playing if it was, and the local audio session is
+///   given back. If the handover fails, the Cast session is ended and playback stays here.
+/// - Suspended (network trouble, app in the background): the speaker may still be playing and
+///   the SDK tries to resume the session. The Cast player is frozen (no polling, statuses
+///   ignored) so a stale or empty SDK position can't move the saved place; the engine keeps
+///   the last place heard.
+/// - Resumed while the story is on the speaker: the speaker has a queue, so by now it may be on a
+///   later story. If its current item is this story or a later one of the same collection
+///   (named by the episode id it carries, else by its URL path; the key may differ), it is
+///   adopted at the receiver's place and state: every story it finished meanwhile is credited
+///   once (and a story that ended just now ends here too). Otherwise the story is reloaded on
+///   the speaker, with its queue, at the engine's place.
+/// - Started with nothing loaded here (the app relaunched and the SDK resumed the session): a
+///   story the speaker is playing is adopted for the current listeners (`Hooks.listeners`), at
+///   the speaker's place and state, rather than leaving the engine empty.
+/// - Ended (the SDK's final word): the place is saved, the story comes back to this device
+///   paused there, and sync gets a save point. If the speaker was moving on to the next story
+///   at that moment, that story is the one that comes back (never loaded on the dying speaker,
+///   never playing here): the engine is told the session is ending as soon as `.ending` or
+///   `.ended` is sent, ahead of the queued events, and the hand-back is one engine command.
+/// - Audio key rotated while casting: the speaker reloads the story under the new key at the
+///   same place.
+///
+/// Events are handled one at a time, in the order they were sent.
+@MainActor @Observable public final class CastSessionModel {
+  public enum State: Sendable, Equatable {
+    case idle
+    case connecting
+    case connected(deviceName: String)
+    /// The connection dropped for now; the SDK tries to resume it.
+    case suspended(deviceName: String)
+    case ending
+  }
+
+  public enum Event: Sendable, Equatable {
+    case starting
+    /// A session started, or resumed (after a suspension or an app relaunch). `receiver` is
+    /// what the receiver has loaded, when known.
+    /// `resumed` is true for a session the SDK resumed (after a suspension or an app relaunch),
+    /// false for one the user just started: only a resumed session can have a story of ours on
+    /// the speaker to adopt.
+    case started(deviceName: String, receiver: ReceiverMedia? = nil, resumed: Bool = false)
+    case startFailed
+    case ending
+    case ended
+    case suspended
+    /// The audio key (or CDN) changed.
+    case audioKeyChanged
+    /// What the speaker is playing, learned after the session started (a resumed session's
+    /// status can arrive after the session does). Adopted if nothing is loaded here.
+    case receiverReported(ReceiverMedia)
+    /// A resumed session's receiver status didn't come in time.
+    case receiverWaitElapsed
+  }
+
+  /// What the model asks of the app.
+  public struct Hooks {
+    /// Ends the Cast session (after a failed handover).
+    public var endSession: @MainActor () -> Void = {}
+    /// Gives the local audio session back (nothing plays on this device while casting).
+    public var deactivateLocalAudio: @MainActor () async -> Void = {}
+    /// Requests a sync save point (the place was saved when casting stopped).
+    public var savePoint: @MainActor () -> Void = {}
+    /// Who is listening now (the app's selection), for adopting a story the speaker already
+    /// plays when nothing is loaded here.
+    public var listeners: @MainActor () -> [String] = { [] }
+
+    public init() {}
+  }
+
+  public private(set) var state: State = .idle
+  /// The receiver's name while connected.
+  public var deviceName: String? {
+    if case .connected(let name) = state { return name }
+    return nil
+  }
+  /// The line Now Playing shows under the title while a Cast session exists.
+  public var statusLine: String? {
+    switch state {
+    case .connected(let name):
+      let failed =
+        engine.lastError == PlaybackEngine.castPlayFailedMessage
+        || engine.lastError == PlaybackEngine.castNeedsInternetMessage
+      return failed ? "Connected to \(name)" : "Playing on \(name)"
+    case .suspended(let name): return "Reconnecting to \(name)…"
+    case .idle, .connecting, .ending: return nil
+    }
+  }
+
+  @ObservationIgnored public var hooks = Hooks()
+  @ObservationIgnored private let engine: PlaybackEngine
+  @ObservationIgnored private let castPlayer: any RemoteAudioPlayer
+  @ObservationIgnored private let endpoint: any ContentEndpointProvider
+  @ObservationIgnored private let catalog: CatalogStore
+  @ObservationIgnored private var tail: Task<Void, Never>?
+  /// How long a resumed session waits for the receiver's first status before reloading.
+  @ObservationIgnored private let receiverWait: Duration
+  /// The session was resumed, so a story of ours may already be on the speaker.
+  @ObservationIgnored private var resumedSession = false
+  /// A resumed session whose receiver status hasn't arrived: nothing is reloaded or adopted
+  /// until it does (the engine's place may be stale) or `receiverWait` passes.
+  @ObservationIgnored private var awaitingReceiver = false
+  @ObservationIgnored private var receiverWaitTask: Task<Void, Never>?
+  @ObservationIgnored private let log = Logger(subsystem: "MWPKit", category: "cast")
+
+  public init(
+    engine: PlaybackEngine, castPlayer: any RemoteAudioPlayer,
+    endpoint: any ContentEndpointProvider,
+    catalog: CatalogStore, receiverWait: Duration = .seconds(3)
+  ) {
+    self.receiverWait = receiverWait
+    self.engine = engine
+    self.castPlayer = castPlayer
+    self.endpoint = endpoint
+    self.catalog = catalog
+  }
+
+  /// Queues `event` behind the ones already sent. The returned task finishes once it's handled.
+  @discardableResult public func send(_ event: Event) -> Task<Void, Never> {
+    switch event {
+    case .ending, .ended:
+      // At once, not when this event's turn comes: a story ending on the speaker right now is
+      // already queued in the engine and must not load the next one there.
+      engine.noteRemoteSessionEnding()
+    default: break
+    }
+    let previous = tail
+    let task = Task { @MainActor in
+      await previous?.value
+      await self.handle(event)
+    }
+    tail = task
+    return task
+  }
+
+  private func handle(_ event: Event) async {
+    switch event {
+    case .starting:
+      state = .connecting
+    case .started(let name, let receiver, let resumed):
+      await connected(name, receiver: receiver, resumed: resumed)
+    case .startFailed:
+      stopWaitingForReceiver()
+      state = .idle
+    case .ending:
+      if state != .idle { state = .ending }
+    case .ended:
+      stopWaitingForReceiver()
+      resumedSession = false
+      await moveBackHere()
+      state = .idle
+    case .suspended:
+      stopWaitingForReceiver()
+      if case .connected(let name) = state {
+        state = .suspended(deviceName: name)
+        if engine.activePlayerKind == .remote { castPlayer.freeze() }
+      }
+    case .audioKeyChanged:
+      await reloadOnSpeaker()
+    case .receiverReported(let media):
+      guard case .connected = state, engine.activePlayerKind == .remote else { return }
+      if awaitingReceiver {
+        stopWaitingForReceiver()
+        await resumeOnSpeaker(media)
+      } else if resumedSession {
+        await adoptSpeakersStory(media)
+      }
+    case .receiverWaitElapsed:
+      guard awaitingReceiver else { return }
+      stopWaitingForReceiver()
+      await reloadOnSpeaker()
+    }
+  }
+
+  private func connected(_ name: String, receiver: ReceiverMedia?, resumed: Bool) async {
+    resumedSession = resumed
+    // Resumed after a suspension: the story is still meant to be on the speaker.
+    if engine.activePlayerKind == .remote {
+      state = .connected(deviceName: name)
+      await resumeOnSpeaker(receiver)
+      return
+    }
+    state = .connecting
+    if await engine.switchPlayer(to: castPlayer, kind: .remote) {
+      state = .connected(deviceName: name)
+      await hooks.deactivateLocalAudio()
+      // A session the user just started has nothing of ours on the speaker; a resumed one may.
+      if resumed { await adoptSpeakersStory(receiver) }
+      return
+    }
+    log.error("handover to the speaker failed; ending the Cast session")
+    // A failed load leaves the (unloaded) speaker active: come back to this device.
+    if engine.activePlayerKind == .remote {
+      await engine.switchPlayer(to: engine.localPlayer, kind: .local)
+    }
+    state = .idle
+    hooks.endSession()
+  }
+
+  /// Saves the place, then loads the story here paused at it.
+  private func moveBackHere() async {
+    guard engine.activePlayerKind == .remote else { return }
+    // The session is already over, so nothing reaches the speaker. One engine command pauses,
+    // saves the last place the speaker reported (frozen since a suspension, if any; the Cast
+    // player never falls back to 0 on its own) and loads the story here, so a story that ended
+    // meanwhile can't start the next one in between. The engine's local player is used: rebuilt
+    // there if the media services were reset meanwhile.
+    await engine.returnToLocalPlayer()
+    hooks.savePoint()
+  }
+
+  /// Relaunch: the engine has nothing loaded but the speaker may be playing one of our stories.
+  /// Adopts it for the current listeners at the speaker's place and state. Nothing else: with
+  /// nobody selected nothing may play or be recorded, and a speaker that is buffering, ended or
+  /// failed gives no place to adopt.
+  private func adoptSpeakersStory(_ receiver: ReceiverMedia?) async {
+    guard engine.current == nil, let receiver, let status = receiver.status,
+      let episode = episode(for: receiver)
+    else { return }
+    let place: (position: Double, playing: Bool)
+    switch status {
+    case .playing(let position): place = (position, true)
+    case .paused(let position): place = (position, false)
+    case .buffering, .itemFinished, .ended, .failed: return
+    }
+    let listeners = hooks.listeners()
+    guard !listeners.isEmpty else { return }
+    await engine.adoptRemote(
+      episodeId: episode.id, listeners: listeners, position: place.position, playing: place.playing)
+  }
+
+  private func stopWaitingForReceiver() {
+    awaitingReceiver = false
+    receiverWaitTask?.cancel()
+    receiverWaitTask = nil
+  }
+
+  /// Adopts the receiver's item when it is the current story or a later one of its queue, else
+  /// reloads the current story there. With no receiver status yet it waits for one (the app
+  /// adopts or reloads when it comes, or after `receiverWait`): the engine's place is stale.
+  private func resumeOnSpeaker(_ receiver: ReceiverMedia?) async {
+    guard engine.isLoaded, let current = engine.current else { return }
+    guard receiver?.status != nil else {
+      awaitingReceiver = true
+      receiverWaitTask?.cancel()
+      receiverWaitTask = Task { [weak self, receiverWait] in
+        try? await Task.sleep(for: receiverWait)
+        guard !Task.isCancelled else { return }
+        self?.send(.receiverWaitElapsed)
+      }
+      return
+    }
+    // Only our own queue is followed: another sender's of the same stories (same nonce check)
+    // isn't ours, and gets this story reloaded over it.
+    if let receiver, let status = receiver.status, castPlayer.owns(receiver.item),
+      let target = episode(for: receiver), let index = catalog.index,
+      RemoteQueue.episodes(startingAt: current, index: index).contains(where: { $0.id == target.id }
+      )
+    {
+      castPlayer.adopt(
+        status, item: RemoteItem(episodeId: target.id, itemId: receiver.item?.itemId))
+      return
+    }
+    await reloadOnSpeaker()
+  }
+
+  /// The catalog story a receiver item is: by the episode id it carries, else by its URL path
+  /// (the key may differ).
+  private func episode(for receiver: ReceiverMedia) -> Episode? {
+    guard let index = catalog.index else { return nil }
+    if let id = receiver.item?.episodeId, let episode = index.episode(id) { return episode }
+    guard let url = receiver.url else { return nil }
+    return index.collections
+      .flatMap { index.seasons(inCollection: $0.id) }
+      .flatMap { index.episodes(inSeason: $0.id) }
+      .first { Self.isSameStory(url, audioPath: $0.audioPath) }
+  }
+
+  /// Same file on the CDN, whatever the key (the query is ignored).
+  static func isSameStory(_ url: URL, audioPath: String) -> Bool {
+    let path = url.path
+    let wanted = audioPath.hasPrefix("/") ? audioPath : "/" + audioPath
+    return path == wanted || path.hasSuffix(wanted)
+  }
+
+  /// Reloads the current story on the speaker under the current key at the same place.
+  private func reloadOnSpeaker() async {
+    guard engine.activePlayerKind == .remote else { return }
+    // The speaker may have moved on and told the engine, which hasn't acted on it yet: let it
+    // catch up, so the story reloaded is the one the speaker is really on.
+    await engine.flush()
+    guard engine.activePlayerKind == .remote, engine.isLoaded, let episode = engine.current,
+      let current = await endpoint.current(),
+      // Still the same story on the speaker after the await.
+      engine.activePlayerKind == .remote, engine.current?.id == episode.id, engine.isLoaded,
+      let index = catalog.index
+    else { return }
+    // The story and the rest of its collection, all under the new key.
+    let items = RemoteQueue.items(
+      startingAt: episode, index: index, endpoint: current, sleepTimer: engine.sleepTimer.mode)
+    castPlayer.reload(
+      url: items[0].url, artworkURL: items[0].artworkURL, upcoming: Array(items.dropFirst()))
+  }
+}

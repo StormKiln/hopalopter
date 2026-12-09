@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "generatedBy": "x",
+  "collections": [
+    { "id": "legends", "title": "Legends of Magic Woods", "subtitle": "Old stories", "description": null, "artwork": "art/legends.jpg", "accentColor": "#3A7D44", "order": 1 },
+    { "id": "tales", "title": "Tales", "order": 2 }
+  ],
+  "seasons": [
+    { "id": "legends-s1", "collectionId": "legends", "number": 1, "title": "Season 1", "order": 1, "sizeBytes": 2000000 },
+    { "id": "legends-s2", "collectionId": "legends", "number": 2, "title": "Season 2", "order": 2, "sizeBytes": 1000000 },
+    { "id": "tales-s1", "collectionId": "tales", "number": 1, "title": "Season 1", "order": 1, "sizeBytes": 500000 }
+  ],
+  "episodes": [
+    { "id": "legends-s1-e01", "seasonId": "legends-s1", "number": 1, "title": "The Pumpkin of Magic Woods (Part I)", "durationSec": 900, "audioPath": "legends/s1/e01.m4a", "format": "m4a", "sizeBytes": 1000000, "sha256": "aa", "order": 1 },
+    { "id": "legends-s1-e02", "seasonId": "legends-s1", "number": 2, "title": "The Pumpkin of Magic Woods (Part II)", "durationSec": 840.5, "audioPath": "legends/s1/e02.m4a", "format": "m4a", "sizeBytes": 1000000, "sha256": "bb", "artwork": "art/e02.jpg", "order": 2 },
+    { "id": "legends-s2-e01", "seasonId": "legends-s2", "number": 1, "title": "Return", "durationSec": 600, "audioPath": "legends/s2/e01.mp3", "format": "mp3", "sizeBytes": 1000000, "sha256": "cc", "artwork": "art/s2e01.jpg", "order": 1 },
+    { "id": "tales-s1-e01", "seasonId": "tales-s1", "number": 1, "title": "A Tale", "durationSec": 300, "audioPath": "tales/s1/e01.m4a", "format": "m4a", "sizeBytes": 500000, "sha256": "dd", "order": 1 }
+  ]
+}

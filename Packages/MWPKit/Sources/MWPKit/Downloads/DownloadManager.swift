@@ -1,0 +1,448 @@
+import Foundation
+import MWPCore
+import Observation
+import os
+
+public enum DownloadState: Sendable, Equatable {
+  case queued
+  case downloading(Double)
+  case done
+  case failed(String)
+}
+
+/// Events forwarded from the URLSession delegate (any thread) to the manager (main actor).
+/// Each carries the task's self-describing descriptor, so no in-memory state is needed to act.
+enum DownloadEvent: Sendable {
+  case progress(DownloadDescriptor, task: Int, percent: Int)
+  case finished(DownloadDescriptor, task: Int, staged: URL)
+  case failed(DownloadDescriptor, task: Int, message: String)
+  case backgroundEventsDone
+}
+
+/// Never log URLs with their query: it carries the shared audio key.
+public enum DownloadLog {
+  private static let logger = Logger(
+    subsystem: "com.stormkiln.magicwoodsplayer", category: "downloads")
+
+  @Sendable public static func system(_ message: String) {
+    logger.info("\(message, privacy: .public)")
+  }
+
+  public static func redacted(_ url: URL?) -> String {
+    guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+      return "<url>"
+    }
+    parts.query = nil
+    parts.fragment = nil
+    return parts.string ?? "<url>"
+  }
+}
+
+/// Owns the URLSession delegate callbacks. Background sessions need a delegate (no completion
+/// handlers), so this lives apart from the main-actor manager and only forwards events, in order,
+/// through a serial stream.
+final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+  let events: AsyncStream<DownloadEvent>
+  private let continuation: AsyncStream<DownloadEvent>.Continuation
+  private let lock = NSLock()
+  private var lastPercent: [String: Int] = [:]
+  private let stagingURL: @Sendable (String) -> URL
+
+  init(stagingURL: @escaping @Sendable (String) -> URL) {
+    self.stagingURL = stagingURL
+    (events, continuation) = AsyncStream.makeStream(of: DownloadEvent.self)
+  }
+
+  deinit { continuation.finish() }
+
+  private func descriptor(_ task: URLSessionTask) -> DownloadDescriptor? {
+    DownloadDescriptor.decode(task.taskDescription)
+  }
+
+  func urlSession(
+    _ session: URLSession, downloadTask: URLSessionDownloadTask,
+    didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
+  ) {
+    guard let d = descriptor(downloadTask), totalBytesExpectedToWrite > 0 else { return }
+    let percent = Int(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite) * 100)
+    let changed = lock.withLock { () -> Bool in
+      if lastPercent[d.episodeId] == percent { return false }
+      lastPercent[d.episodeId] = percent
+      return true
+    }
+    if changed {
+      continuation.yield(.progress(d, task: downloadTask.taskIdentifier, percent: percent))
+    }
+  }
+
+  func urlSession(
+    _ session: URLSession, downloadTask: URLSessionDownloadTask,
+    didFinishDownloadingTo location: URL
+  ) {
+    guard let d = descriptor(downloadTask) else { return }
+    lock.withLock { lastPercent[d.episodeId] = nil }
+    if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode)
+    {
+      continuation.yield(
+        .failed(d, task: downloadTask.taskIdentifier, message: "HTTP \(http.statusCode)"))
+      return
+    }
+    // The temp file disappears when this returns: move it now.
+    let staged = stagingURL(d.episodeId)
+    do {
+      try FileManager.default.moveItem(at: location, to: staged)
+      continuation.yield(.finished(d, task: downloadTask.taskIdentifier, staged: staged))
+    } catch {
+      continuation.yield(.failed(d, task: downloadTask.taskIdentifier, message: "storage"))
+    }
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    guard let error, let d = descriptor(task) else { return }
+    lock.withLock { lastPercent[d.episodeId] = nil }
+    if (error as? URLError)?.code == .cancelled { return }
+    let message = (error as? URLError).map { "network (\($0.code.rawValue))" } ?? "network"
+    continuation.yield(.failed(d, task: task.taskIdentifier, message: message))
+  }
+
+  func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+    continuation.yield(.backgroundEventsDone)
+  }
+}
+
+/// Downloads audio in story order, two at a time, and verifies every file before it is playable.
+///
+/// Use exactly one instance per process: the background session identifier is process-wide, and
+/// two managers would fight over the same tasks.
+///
+/// Downloads are self-describing (see `DownloadDescriptor`): a finish/fail event is handled from
+/// the task alone, so downloads that completed while the app was not running are installed after
+/// relaunch, and surviving tasks are re-adopted into the in-flight set.
+@MainActor @Observable public final class DownloadManager: CollectionPrefetcher, DownloadResuming {
+  public private(set) var state: [String: DownloadState] = [:]
+  public var allowCellular = false
+
+  public static let maxConcurrent = 2
+  public static let backgroundIdentifier = "mwp.downloads"
+
+  struct Item {
+    var descriptor: DownloadDescriptor
+    /// nil for adopted tasks (their URL is unknown), which therefore can't be retried.
+    var audioPath: String?
+    /// The URLSession task that owns this slot; nil until started. Events from any other task
+    /// for the same episode are stale.
+    var taskId: Int?
+  }
+
+  @ObservationIgnored private let files: FileStore
+  @ObservationIgnored private let endpoint: any ContentEndpointProvider
+  @ObservationIgnored private let configuration: URLSessionConfiguration
+  @ObservationIgnored private let log: @Sendable (String) -> Void
+  @ObservationIgnored private let removedCollections: RemovedCollections
+  @ObservationIgnored private var _session: URLSession?
+  @ObservationIgnored private var delegate: DownloadSessionDelegate?
+  @ObservationIgnored private var consumer: Task<Void, Never>?
+  @ObservationIgnored private var queue: [Item] = []
+  @ObservationIgnored private var inFlight: [String: Item] = [:]
+  @ObservationIgnored private var retried: Set<String> = []
+  @ObservationIgnored private var adoption: Task<Void, Never>?
+  @ObservationIgnored private var chain: Task<Void, Never>?
+  @ObservationIgnored private var backgroundCompletion: (() -> Void)?
+  /// Verify/install work started from finished downloads, keyed by a running counter. The
+  /// background completion handler waits for all of it (the app may be suspended right after).
+  @ObservationIgnored private var verifies: [Int: Task<Void, Never>] = [:]
+  @ObservationIgnored private var nextVerifyKey = 0
+  /// Episodes removed by the user and not requested since. Recorded synchronously when removal
+  /// starts, so a completion that is already queued behind it can't bring the episode back.
+  @ObservationIgnored var removedIds: Set<String> = []
+  /// Test seam: runs after an install finishes, before the manager acts on the result.
+  @ObservationIgnored var afterInstall: (() async -> Void)?
+
+  public init(
+    files: FileStore, endpoint: any ContentEndpointProvider,
+    configuration: URLSessionConfiguration = .background(
+      withIdentifier: DownloadManager.backgroundIdentifier),
+    removedCollections: RemovedCollections = RemovedCollections(),
+    log: @escaping @Sendable (String) -> Void = DownloadLog.system
+  ) {
+    self.removedCollections = removedCollections
+    self.files = files
+    self.endpoint = endpoint
+    self.configuration = configuration
+    self.log = log
+    if configuration.identifier != nil {
+      configuration.sessionSendsLaunchEvents = true
+      configuration.isDiscretionary = false
+    }
+  }
+
+  var session: URLSession {
+    if let _session { return _session }
+    let delegate = DownloadSessionDelegate(stagingURL: { [files] in files.stagingURL(for: $0) })
+    self.delegate = delegate
+    let s = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    _session = s
+    consumer = Task { [weak self] in
+      for await event in delegate.events {
+        guard let self else { return }
+        self.handle(event)
+      }
+    }
+    adoption = Task { await self.adoptExistingTasks() }
+    return s
+  }
+
+  var sessionDelegate: URLSessionDownloadDelegate? {
+    _ = session
+    return delegate
+  }
+
+  // MARK: Public API
+
+  /// Queues the collection's missing episodes in story order, ahead of anything already queued
+  /// (the collection being played matters most). The user asked for it (a story in it plays),
+  /// so it is no longer "removed".
+  public func ensureCollection(_ collectionId: String, index: CatalogIndex) {
+    removedCollections.remove(collectionId)
+    enqueue(Self.storyOrder(collectionId, index), prioritize: true)
+  }
+
+  public func downloadEverything(index: CatalogIndex) {
+    removedCollections.removeAll()
+    enqueue(index.collections.flatMap { Self.storyOrder($0.id, index) }, prioritize: false)
+  }
+
+  /// Finishes a collection that has failed or partly-downloaded stories, unless the user
+  /// removed it. Never-downloaded and complete collections are left alone. Always opens the
+  /// session, which re-attaches background downloads that ran while the app was closed.
+  @discardableResult
+  public func resumeIfIncomplete(_ collectionId: String, index: CatalogIndex) async -> Bool {
+    _ = session
+    guard !removedCollections.contains(collectionId) else { return false }
+    let episodes = Self.storyOrder(collectionId, index)
+    var failed = false
+    var local = 0
+    var missing = 0
+    for episode in episodes {
+      if case .failed = state[episode.id] { failed = true }
+      if await files.localURL(for: episode) != nil { local += 1 } else { missing += 1 }
+    }
+    guard missing > 0, failed || local > 0 else { return false }
+    // Re-checked after the awaits: the user may have removed it meanwhile.
+    guard !removedCollections.contains(collectionId) else { return false }
+    enqueue(episodes, prioritize: false)
+    return true
+  }
+
+  private static func storyOrder(_ collectionId: String, _ index: CatalogIndex) -> [Episode] {
+    index.seasons(inCollection: collectionId).flatMap { index.episodes(inSeason: $0.id) }
+  }
+
+  /// Deletes a collection's downloads and forgets their state.
+  public func remove(collectionId: String, index: CatalogIndex) async {
+    let ids = Set(Self.storyOrder(collectionId, index).map(\.id))
+    removedCollections.insert(collectionId)
+    removedIds.formUnion(ids)
+    queue.removeAll { ids.contains($0.descriptor.episodeId) }
+    for id in ids {
+      inFlight[id] = nil
+      state[id] = nil
+    }
+    for task in await session.allTasks {
+      if let d = DownloadDescriptor.decode(task.taskDescription), ids.contains(d.episodeId) {
+        task.cancel()
+      }
+    }
+    await files.remove(collectionId: collectionId, index: index)
+    pump()
+  }
+
+  public func handleEventsForBackgroundURLSession(_ id: String, completion: @escaping () -> Void) {
+    guard id == (configuration.identifier ?? Self.backgroundIdentifier) else {
+      completion()
+      return
+    }
+    backgroundCompletion = completion
+    _ = session
+  }
+
+  // MARK: Adoption
+
+  /// Re-attaches to tasks that kept running while the app was gone, so they count against the
+  /// concurrency cap and aren't duplicated. Finished or cancelled tasks are ignored.
+  func adoptExistingTasks() async {
+    guard let s = _session else { return }
+    for task in await s.allTasks {
+      guard task.state == .running || task.state == .suspended,
+        let d = DownloadDescriptor.decode(task.taskDescription),
+        inFlight[d.episodeId] == nil, state[d.episodeId] != .done
+      else { continue }
+      if case .failed = state[d.episodeId] { continue }
+      inFlight[d.episodeId] = Item(
+        descriptor: d, audioPath: nil, taskId: task.taskIdentifier)
+      state[d.episodeId] = .downloading(0)
+      // A task only sits suspended in the instant between creation and resume().
+      if task.state == .suspended { task.resume() }
+    }
+  }
+
+  // MARK: Queueing
+
+  /// Serial: each call runs after the previous one, so ordering across collections is stable.
+  private func enqueue(_ episodes: [Episode], prioritize: Bool) {
+    _ = session
+    let previous = chain
+    chain = Task {
+      await previous?.value
+      await adoption?.value
+      await process(episodes, prioritize: prioritize)
+    }
+  }
+
+  private func process(_ episodes: [Episode], prioritize: Bool) async {
+    var fresh: [Item] = []
+    for episode in episodes {
+      let d = DownloadDescriptor(episode)
+      guard d.isValid else {
+        state[episode.id] = .failed("invalid")
+        continue
+      }
+      if await files.localURL(for: episode) != nil {
+        state[d.episodeId] = .done
+        continue
+      }
+      if inFlight[d.episodeId] != nil { continue }
+      if let queued = queue.firstIndex(where: { $0.descriptor.episodeId == d.episodeId }) {
+        // Already waiting: for the collection being played, move it up with the rest.
+        if prioritize { fresh.append(queue.remove(at: queued)) }
+        continue
+      }
+      removedIds.remove(d.episodeId)
+      retried.remove(d.episodeId)
+      state[d.episodeId] = .queued
+      fresh.append(Item(descriptor: d, audioPath: episode.audioPath))
+    }
+    if prioritize {
+      queue.insert(contentsOf: fresh, at: 0)
+    } else {
+      queue.append(contentsOf: fresh)
+    }
+    pump()
+  }
+
+  private func pump() {
+    while inFlight.count < Self.maxConcurrent, !queue.isEmpty {
+      let item = queue.removeFirst()
+      inFlight[item.descriptor.episodeId] = item
+      state[item.descriptor.episodeId] = .downloading(0)
+      Task { await start(item) }
+    }
+  }
+
+  private func start(_ item: Item) async {
+    let id = item.descriptor.episodeId
+    guard let audioPath = item.audioPath else { return }
+    let session = self.session
+    guard let ep = await endpoint.current() else {
+      finishFailed(id, "no content source")
+      return
+    }
+    guard inFlight[id] != nil else { return }  // removed meanwhile
+    var request = URLRequest(url: ep.url(for: audioPath))
+    request.allowsCellularAccess = allowCellular
+    let task = session.downloadTask(with: request)
+    task.taskDescription = item.descriptor.json
+    inFlight[id]?.taskId = task.taskIdentifier
+    log("download start \(id) \(DownloadLog.redacted(request.url))")
+    task.resume()
+  }
+
+  // MARK: Events
+
+  private func handle(_ event: DownloadEvent) {
+    switch event {
+    case .progress(let d, let task, let percent):
+      if inFlight[d.episodeId]?.taskId == task {
+        state[d.episodeId] = .downloading(Double(percent) / 100)
+      }
+    case .failed(let d, let task, let message):
+      finishFailed(d.episodeId, task: task, message)
+    case .finished(let d, let task, let staged):
+      let key = nextVerifyKey
+      nextVerifyKey += 1
+      verifies[key] = Task {
+        await verify(d, task: task, staged: staged)
+        verifies[key] = nil
+      }
+    case .backgroundEventsDone:
+      let done = backgroundCompletion
+      backgroundCompletion = nil
+      guard let done else { return }
+      Task {
+        while let pending = verifies.values.first { await pending.value }
+        done()
+      }
+    }
+  }
+
+  /// True when `task` is not the one that owns the episode's in-flight slot (a late event from a
+  /// task that was since replaced).
+  private func isSuperseded(_ id: String, by task: Int) -> Bool {
+    guard let current = inFlight[id] else { return false }
+    return current.taskId != task
+  }
+
+  /// No slot and the user removed the episode: whatever arrives for it is unwanted.
+  private func isRemoved(_ id: String) -> Bool {
+    inFlight[id] == nil && removedIds.contains(id)
+  }
+
+  private func verify(_ d: DownloadDescriptor, task: Int, staged: URL) async {
+    let id = d.episodeId
+    if isSuperseded(id, by: task) || isRemoved(id) {
+      try? FileManager.default.removeItem(at: staged)
+      return
+    }
+    let result = await files.install(staged: staged, descriptor: d)
+    await afterInstall?()
+    if isRemoved(id) {
+      if result == .installed { await files.remove(episodeId: id) }
+      return
+    }
+    if isSuperseded(id, by: task) {
+      pump()
+      return
+    }
+    let item = inFlight[id]
+    inFlight[id] = nil
+    switch result {
+    case .installed:
+      state[id] = .done
+      log("download done \(id)")
+    case .checksumMismatch:
+      if let item, item.audioPath != nil, retried.insert(id).inserted {
+        log("checksum mismatch \(id), retrying")
+        state[id] = .queued
+        var again = item
+        again.taskId = nil
+        queue.insert(again, at: 0)
+      } else {
+        state[id] = .failed("checksum")
+        log("download failed \(id): checksum")
+      }
+    case .ioError(let reason):
+      state[id] = .failed(reason == "invalid" ? "invalid" : "storage")
+      log("download failed \(id): \(reason)")
+    }
+    pump()
+  }
+
+  private func finishFailed(_ id: String, task: Int? = nil, _ message: String) {
+    if let task, isSuperseded(id, by: task) { return }
+    if isRemoved(id) { return }
+    inFlight[id] = nil
+    state[id] = .failed(message)
+    log("download failed \(id): \(message)")
+    pump()
+  }
+}
