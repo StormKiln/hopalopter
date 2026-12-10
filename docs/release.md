@@ -189,8 +189,15 @@ on request; it can't be self-enabled. Submit the
 audiobook player, playing stories hands-free in the car). Apple replies by email, which can take
 days to weeks.
 
-**CarPlay stays off in Release until Apple grants it.** Release builds carry no CarPlay
-entitlement, so TestFlight builds work normally on the phone and simply do not appear in CarPlay.
+**Granted** (December 2026). Every build signs with `App/Config/App.entitlements`
+(`com.apple.developer.carplay-audio`), set once in `project.yml` as `CODE_SIGN_ENTITLEMENTS`.
+
+The App ID must have CarPlay enabled, or signing fails with a profile that lacks the
+entitlement: in the developer portal, Certificates, Identifiers & Profiles, Identifiers, the
+app's bundle id, **Additional Capabilities** tab, tick **CarPlay Audio App** and save. Automatic
+signing (`-allowProvisioningUpdates`) then regenerates the profile on the next archive. Before
+shipping a CarPlay change, run the manual check in [testing/carplay.md](testing/carplay.md) in a
+real car or CarPlay head unit.
 
 - **Now:** only Debug **simulator** builds carry it, from `App/Config/Debug.entitlements`
   (`project.yml` sets `CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]` for Debug only). Simulator
