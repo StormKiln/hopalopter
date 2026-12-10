@@ -8,6 +8,9 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
   /// The episode id: what `play` takes.
   public var id: String
   public var title: String
+  /// The story's description, nil when it has none. For a story found only through it, the
+  /// matched word is shown and marked.
+  public var description: StoryDescription?
   /// "Legends · Season 1 · Story 12": the collection's `subtitle` (else its title).
   public var place: String
   /// "Legends, season 1, story 12": the same place as VoiceOver should say it.
@@ -54,7 +57,15 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
     var search: StorySearch
     var query: String?
     var results: [StorySearchResult] = []
+    /// The words the results were found with: the query, or what was left of a spoken one
+    /// without its filler.
+    var usedQuery = ""
+    /// Each result's description, built once per query: finding and marking the matches in a
+    /// long description costs milliseconds, and `rows` is read again with every place that loads.
+    var descriptions: [String: StoryDescription] = [:]
   }
+  /// How many times a result's description was built: once per result per query.
+  @ObservationIgnored private(set) var descriptionBuilds = 0
 
   /// A story's place for the listeners it was read for.
   private struct LoadedPlace {
@@ -85,11 +96,12 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
   /// A spoken query is searched as said first (it may be a whole title: "listen to the rain"),
   /// and only when that finds nothing without the words around a name ("find me the doggy story
   /// please" is "doggy"). A typed query is searched as typed.
-  private func search(_ search: StorySearch) -> [StorySearchResult] {
+  private func search(_ search: StorySearch) -> (results: [StorySearchResult], usedQuery: String) {
     let found = search.results(for: query, spoken: isVoiceQuery)
-    guard isVoiceQuery, found.isEmpty else { return found }
+    guard isVoiceQuery, found.isEmpty else { return (found, query) }
     let stripped = Self.withoutFiller(query)
-    return stripped == query ? found : search.results(for: stripped, spoken: true)
+    return stripped == query
+      ? (found, query) : (search.results(for: stripped, spoken: true), stripped)
   }
 
   /// Words people say around a story's name, and that no title is built from on purpose.
@@ -112,10 +124,13 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
   public var rows: [SearchRow] {
     guard isSearching, let index = catalog.index else { return [] }
     let listeners = selection.selectedIds
-    return results(index).map { hit in
+    let found = results(index)
+    let descriptions = memo?.descriptions ?? [:]
+    return found.map { hit in
       let place = places[hit.episode.id].flatMap { $0.listeners == listeners ? $0.place : nil }
       return SearchRow(
         id: hit.episode.id, title: hit.episode.title,
+        description: descriptions[hit.episode.id],
         place: StoryText.libraryPlace(
           collection: hit.collection, season: hit.season.number, story: hit.episode.number),
         spokenPlace: StoryText.storyLine(
@@ -148,7 +163,13 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
       ?? Memo(version: catalog.catalogVersion, search: StorySearch(index))
     let key = (isVoiceQuery ? "voice:" : "typed:") + query
     if memo.query != key {
-      memo.results = search(memo.search)
+      (memo.results, memo.usedQuery) = search(memo.search)
+      memo.descriptions = Dictionary(
+        memo.results.compactMap { hit in
+          StoryDescription(hit.episode.description, match: hit.match, query: memo.usedQuery)
+            .map { (hit.episode.id, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+      descriptionBuilds += memo.results.count
       memo.query = key
     }
     self.memo = memo

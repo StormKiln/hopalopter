@@ -147,8 +147,26 @@ private struct StoryRowView: View {
   let row: StoryRow
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
+  /// The width of the story number's column, which the description lines up under the title with.
+  @ScaledMetric(relativeTo: .title3) private var numberWidth = 34.0
 
   var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      playButton
+      if let description = row.description {
+        StoryDescriptionView(
+          description: description, identifier: "story.description.\(row.id)",
+          onPlay: { Task { await app.play(row.id) } })
+          // Under the title: the row's side padding, the number's column and the gap after it.
+          .padding(.leading, 8 + numberWidth + 12)
+          .padding(.trailing, 8)
+          .padding(.bottom, 10)
+      }
+    }
+    .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 1) }
+  }
+
+  private var playButton: some View {
     Button {
       Task { await app.play(row.id) }
     } label: {
@@ -156,7 +174,7 @@ private struct StoryRowView: View {
         Text("\(row.number)")
           .font(.serif(20, .title3))
           .foregroundStyle(row.isNowPlaying ? palette.berry : palette.inkSoft)
-          .frame(minWidth: 34)
+          .frame(minWidth: numberWidth)
           .monospacedDigit()
         VStack(alignment: .leading, spacing: 5) {
           Text(row.title)
@@ -179,13 +197,13 @@ private struct StoryRowView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         DownloadIcon(state: row.download)
       }
-      .padding(.vertical, 12)
+      .padding(.top, 12)
+      .padding(.bottom, row.description == nil ? 12 : 4)
       .padding(.horizontal, 8)
       .frame(minHeight: 56)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 1) }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(accessibilityText)
     .accessibilityHint("Plays this story")

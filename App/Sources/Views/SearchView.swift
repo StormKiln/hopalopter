@@ -104,14 +104,31 @@ private struct SearchResultRow: View {
   @ScaledMetric(relativeTo: .body) private var artSize = 64.0
 
   var body: some View {
-    Button {
-      dismissKeyboard()
-      // Playing takes the audio session: the microphone must be put away first.
-      Task {
-        await app.voice.cancel()
-        await app.play(row.id)
+    VStack(alignment: .leading, spacing: 0) {
+      playButton
+      if let description = row.description {
+        StoryDescriptionView(
+          description: description, identifier: "search.description.\(row.id)", onPlay: play)
+          .padding(.leading, typeSize.isAccessibilitySize ? 0 : cover + 14)
+          .padding(.bottom, 10)
       }
-    } label: {
+    }
+    .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 1) }
+    // Saved places and listen counts load as the row appears, and again when anything changes.
+    .task(id: app.modelsVersion) { await app.search.loadPlace(for: row.id) }
+  }
+
+  private func play() {
+    dismissKeyboard()
+    // Playing takes the audio session: the microphone must be put away first.
+    Task {
+      await app.voice.cancel()
+      await app.play(row.id)
+    }
+  }
+
+  private var playButton: some View {
+    Button(action: play) {
       // At accessibility sizes the text needs the full width: the cover sits above it.
       let layout =
         typeSize.isAccessibilitySize
@@ -146,14 +163,12 @@ private struct SearchResultRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .padding(.vertical, 10)
+      .padding(.top, 10)
+      .padding(.bottom, row.description == nil ? 10 : 2)
       .frame(minHeight: 64)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 1) }
-    // Saved places and listen counts load as the row appears, and again when anything changes.
-    .task(id: app.modelsVersion) { await app.search.loadPlace(for: row.id) }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(accessibilityText)
     .accessibilityHint("Plays this story")

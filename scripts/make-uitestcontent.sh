@@ -21,6 +21,16 @@ done
 
 # The Doggie titles are what a spoken "doggy" has to find (voice search UI test).
 TITLES=("The Lantern Path" "The Quiet Pond" "The Sleepy Fox" "Doggie Falls in Love" "Doggie’s Magic Wand")
+# Descriptions, by story number (no double quotes: they go into YAML). Story 1's is long, with
+# "Jerome" far in (only the description has it: the search and "More" tests); story 3 has none.
+# None may say "pond", "quiet", "zebra" or "doggy"/"doggie": the search tests count on titles.
+DESCS=(
+  "A boy follows a glowing lantern along a winding path through the dark trees, past the sleeping owls and the silver stream, until he reaches a hidden clearing where Jerome the bat is waiting to tell him a secret about the moon."
+  "Frogs sing the sun to sleep."
+  ""
+  "A tail-wagging adventure."
+  "A wand with one trick."
+)
 DIR="$SRC/tests/season-01"
 mkdir -p "$DIR"
 cat >"$SRC/metadata.yaml" <<YAML
@@ -31,10 +41,12 @@ collections:
     accentColor: "#2F6B4F"
     seasons:
       - number: 1
+        episodes:
 YAML
 for i in "${!TITLES[@]}"; do
   ffmpeg -nostdin -loglevel error -y -f lavfi -i anullsrc=r=16000:cl=mono -t 30 \
     -c:a aac -b:a 12k "$DIR/$((i + 1)) ${TITLES[$i]}.m4a"
+  [ -z "${DESCS[$i]}" ] || echo "          $((i + 1)): { description: \"${DESCS[$i]}\" }" >>"$SRC/metadata.yaml"
 done
 
 find "$OUT" -mindepth 1 ! -name README.md -exec rm -rf {} +
