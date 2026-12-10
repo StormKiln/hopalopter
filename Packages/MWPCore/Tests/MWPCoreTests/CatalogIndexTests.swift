@@ -31,9 +31,14 @@ import Testing
     #expect(idx.nextEpisode(after: "legends-s1-e02")?.id == "legends-s2-e01")
   }
 
-  @Test func stopsAtCollectionEnd() throws {
+  @Test func carriesOnIntoTheNextCollection() throws {
     let idx = try makeIndex()
-    #expect(idx.nextEpisode(after: "legends-s2-e01") == nil)
+    #expect(idx.nextEpisode(after: "legends-s2-e01")?.id == "tales-s1-e01")
+  }
+
+  @Test func stopsAfterTheLibrarysLastStory() throws {
+    let idx = try makeIndex()
+    #expect(idx.nextEpisode(after: "tales-s1-e01") == nil)
   }
 
   @Test func unknownEpisodeIsNil() throws {
@@ -122,7 +127,7 @@ import Testing
     #expect(idx.previousEpisode(before: "legends-s1-e02")?.id == "legends-s1-e01")
     #expect(idx.previousEpisode(before: "legends-s2-e01")?.id == "legends-s1-e02")
     #expect(idx.previousEpisode(before: "legends-s1-e01") == nil)
-    #expect(idx.previousEpisode(before: "tales-s1-e01") == nil)
+    #expect(idx.previousEpisode(before: "tales-s1-e01")?.id == "legends-s2-e01")
     #expect(idx.previousEpisode(before: "gone") == nil)
   }
 
