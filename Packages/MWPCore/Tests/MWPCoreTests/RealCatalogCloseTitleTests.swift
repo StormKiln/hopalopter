@@ -191,4 +191,63 @@ import Testing
       #expect(search.results(for: phrase, spoken: true).first?.match != .closeTitle, "\(phrase)")
     }
   }
+
+  @Test(.enabled(if: RealCatalogSpokenTests.hasCatalog))
+  func playingATitleFindsThatTitleFirst() throws {
+    let (_, search) = try load()
+    #expect(
+      search.spokenResults(for: "play something").results.first?.episode.id == "legends-s5-e01")
+    #expect(
+      search.spokenResults(for: "play the pumpkin of magic woods part iii").results.first?.episode
+        .id == "magic-woods-s1-e03")
+    #expect(
+      search.spokenResults(for: "play the pumpkin of magic woods part ii").results.first?.episode.id
+        == "magic-woods-s1-e02")
+  }
+
+  /// Every title with words around it: where the title said alone finds it first, it still does.
+  /// Left out are the phrasings whose words alone, with the filler taken off, already lose the
+  /// title to another ("play The Voice" is "voice", which starts other titles): that is the
+  /// filler stripping of before the close-title tier, not this tier.
+  @Test(.enabled(if: RealCatalogSpokenTests.hasCatalog))
+  func wordsAroundATitleNeverMoveItFromFirst() throws {
+    let (catalog, search) = try load()
+    let wrappers: [(String) -> String] = [
+      { "play \($0)" }, { "play the \($0)" }, { "find me \($0) please" },
+      { "i want to listen to \($0)" },
+    ]
+    var phrasings = 0
+    var skipped = 0
+    var regressions: [String] = []
+    for episode in catalog.episodes {
+      let alone = search.spokenResults(for: episode.title).results.first
+      guard alone?.episode.title == episode.title else { continue }
+      for wrap in wrappers {
+        phrasings += 1
+        let query = wrap(episode.title)
+        let bare = search.results(for: StorySearch.withoutFiller(query), spoken: true).first
+        guard bare?.episode.title == episode.title else {
+          skipped += 1
+          continue
+        }
+        let first = search.spokenResults(for: query).results.first
+        if first?.episode.title != episode.title { regressions.append(query) }
+      }
+    }
+    print(
+      "CLOSE-TITLE PLAY PHRASINGS: \(phrasings), left out \(skipped), regressions \(regressions.count): \(regressions)"
+    )
+    #expect(regressions.isEmpty)
+  }
+
+  @Test(.enabled(if: RealCatalogSpokenTests.hasCatalog))
+  func aTypedWordListsDescriptionMentionsBeforeCloseTitles() throws {
+    let (_, search) = try load()
+    let found = search.results(for: "stronger")
+    #expect(found.first?.match == .description)
+    let matches = found.map(\.match)
+    // Nothing that is a close title or a near miss comes before a description mention.
+    #expect(matches == matches.sorted { $0 == .description && $1 != .description })
+    #expect(found.contains { $0.match == .closeTitle })
+  }
 }

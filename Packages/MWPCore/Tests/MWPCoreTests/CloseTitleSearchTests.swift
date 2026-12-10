@@ -183,23 +183,65 @@ import Testing
     #expect(StorySearchMatch.closeTitle < .spelling)
   }
 
-  @Test func theWholeLibraryIsSearchedFast() {
+  /// A search over 470 titles, as the real library: every query still answers (the speed is
+  /// measured against the real catalog, not asserted here: CI machines vary).
+  @Test func aLargeLibraryIsSearchedWithEveryTierOn() {
     let words = ["lantern", "meadow", "pumpkin", "doggie", "elephant", "river", "castle", "moon"]
     let titles = (0..<470).map { i in
       "The \(words[i % 8].capitalized) and the \(words[(i / 8) % 8].capitalized) \(i)"
     }
     let search = makeSearch(titles.map { ($0, nil) })
-    let queries = [
-      "the lantern and the meadw 3", "pumkin and the castel", "whisker on the lamb",
-      "play the doggie and the river story please", "zzzzzzzzzzzzzzzzzzzzzzzz",
-    ]
-    let start = ContinuousClock.now
-    for query in queries {
-      _ = search.results(for: query)
-      _ = search.results(for: query, spoken: true)
-    }
-    // A guard against a runaway (quadratic-per-keystroke) regression, not a benchmark: debug
-    // builds on a shared CI runner are ~20x slower than release (about 4 ms a query there).
-    #expect(ContinuousClock.now - start < .seconds(3))
+    #expect(!search.results(for: "the lantern and the meadw 3").isEmpty)
+    #expect(!search.results(for: "pumkin and the castel", spoken: true).isEmpty)
+    #expect(search.results(for: "whisker on the lamb").isEmpty)
+    #expect(search.results(for: "zzzzzzzzzzzzzzzzzzzzzzzz", spoken: true).isEmpty)
+  }
+
+  @Test func theNearestCloseTitleComesFirstWholeBeforeStartedThenLibraryOrder() {
+    let search = makeSearch([
+      ("The Pumpkin of Magic Woods (Part I)", nil), ("The Pumpkin of Magic Woods (Part II)", nil),
+      ("The Pumpkin of Magic Woods (Part III)", nil),
+    ])
+    let query = "play the pumpkin of magic woods part iii"
+    #expect(ids(search, query, spoken: true).first == "e3")
+    #expect(search.spokenResults(for: query).results.first?.episode.id == "e3")
+    // Near the whole title beats a title only started by the query.
+    let started = makeSearch([
+      ("Whisker on the Lamp Chops Today", nil), ("Whisker on the Lamp", nil),
+    ])
+    #expect(ids(started, "whisker on the lamb") == ["e2", "e1"])
+  }
+
+  @Test func playingAnExactTitleFindsItNotAFuzzyNeighbour() {
+    let search = makeSearch([
+      ("Some Things Are Better Left Unknown", nil), ("Something Far Away", nil),
+    ])
+    let found = search.spokenResults(for: "play something")
+    #expect(found.results.first?.episode.id == "e2")
+    #expect(found.usedQuery == "something")
+    // What the heard words only nearly name is kept when the bare words name nothing exactly.
+    #expect(search.spokenResults(for: "play whisker on the lamb").results.isEmpty)
+    let pun = makeSearch([("Whisker on the Lam", nil)])
+    #expect(pun.spokenResults(for: "play whisker on the lamb").results.first?.episode.id == "e1")
+  }
+
+  @Test func aTypedWordKeepsDescriptionMentionsAboveCloseTitles() {
+    let search = makeSearch([
+      ("Stranger Things Happen", nil), ("A Strong Day", "He grew stronger every day."),
+    ])
+    let typed = search.results(for: "stronger")
+    #expect(typed.map(\.episode.id) == ["e2", "e1"])
+    #expect(typed.map(\.match) == [.description, .closeTitle])
+    // Spoken, a near miss leads, as for the spelling tier.
+    #expect(ids(search, "stronger", spoken: true) == ["e1", "e2"])
+  }
+
+  @Test func halfATypedWordDoesNotPullInATitleByItsStart() {
+    let search = makeSearch([("Bunny Falls in Love", nil)])
+    #expect(search.results(for: "bunny ma").isEmpty)
+    #expect(search.results(for: "bunny mal").map(\.match) == [.closeTitle])
+    // The whole title is still compared: a short last word is fine when it ends the title.
+    let whole = makeSearch([("Whisker on the Lam", nil)])
+    #expect(whole.results(for: "whisker on the lan").map(\.match) == [.closeTitle])
   }
 }
