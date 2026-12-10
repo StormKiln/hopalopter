@@ -2,6 +2,7 @@ import AVKit
 import MWPCore
 import MWPKit
 import SwiftUI
+import os
 
 extension EnvironmentValues {
   /// Secondary text colour on Now Playing: `inkSoft`, or `ink` when the art's tint leaves
@@ -402,11 +403,14 @@ private struct CastTile: View {
 /// The AirPlay tile: a real button that opens the system route picker.
 private struct AirPlayTile: View {
   @State private var picker = AirPlayPicker.Handle()
+  @State private var showFallback = false
 
   var body: some View {
     Button {
-      RouteDebug.record("airplay")
-      picker.present()
+      // Recorded after the press, so UI tests notice when the picker's button can't be found.
+      let pressed = picker.present()
+      RouteDebug.record(pressed ? "airplay" : "airplay-nobutton")
+      if !pressed { showFallback = true }
     } label: {
       ExtraLabel(title: "AirPlay", active: false) {
         Image(systemName: "airplayaudio")
@@ -419,6 +423,11 @@ private struct AirPlayTile: View {
     .accessibilityLabel("AirPlay")
     .accessibilityHint("Choose speakers")
     .accessibilityIdentifier("nowplaying.airplay")
+    .alert("Choose speakers", isPresented: $showFallback) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text("Open Control Centre and tap the AirPlay button on the music controls.")
+    }
   }
 }
 
@@ -453,10 +462,20 @@ private struct AirPlayPicker: UIViewRepresentable {
 
     /// Presses the picker's own button. False when there is none (the picker is not on screen).
     @discardableResult func present() -> Bool {
-      guard let button = picker.flatMap(Self.button(in:)) else { return false }
-      button.sendActions(for: .touchUpInside)
+      guard let button = picker.flatMap(Self.button(in:)) else {
+        Self.log.error("AirPlay: no button inside the route picker")
+        return false
+      }
+      // Whichever way the button is wired: target-action on touch-up, or a primary action.
+      if button.allControlEvents.contains(.touchUpInside) {
+        button.sendActions(for: .touchUpInside)
+      } else {
+        button.performPrimaryAction()
+      }
       return true
     }
+
+    private static let log = Logger(subsystem: "MagicWoodsPlayer", category: "airplay")
 
     private static func button(in view: UIView) -> UIButton? {
       if let button = view as? UIButton { return button }
