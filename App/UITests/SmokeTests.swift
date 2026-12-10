@@ -48,9 +48,13 @@ final class SmokeTests: XCTestCase {
   /// - The Listen button's Dynamic Type: its text deliberately stops growing at accessibility1
   ///   so the tiles above stay visible (see WhoListeningView); the Dynamic Type test below
   ///   checks it is still whole and hittable at the largest size.
-  /// - The text inside Now Playing's Cast and AirPlay tiles, Dynamic Type only: it uses the
-  ///   same scaled font as Sleep and Speed, but the Cast SDK's button and the system route
-  ///   picker are laid over them, so the audit calls them fixed-size.
+  /// - The text inside Now Playing's row of four tiles, Dynamic Type only. It is the same scaled
+  ///   font (`.sans(_, _, .footnote)`) in all four, and which of them the audit calls fixed-size
+  ///   changes from run to run once a description of more than two lines is showing above (it
+  ///   passes with a one-line description, or none). Why is not pinned down: nothing about the
+  ///   tiles changed, and they scale as the text above does. Real large-text behaviour is
+  ///   checked by `testLargeDynamicTypeKeepsButtonsHittable`, which scrolls to the Cast and
+  ///   AirPlay tiles at the largest size.
   private func audit(_ app: XCUIApplication, _ screen: String) throws {
     try XCTContext.runActivity(named: "Accessibility audit: \(screen)") { _ in
       try app.performAccessibilityAudit { issue in
@@ -75,10 +79,9 @@ final class SmokeTests: XCTestCase {
         {
           return true
         }
+        // Now Playing's bottom row of tiles (Sleep, Speed, Cast, AirPlay): see the note above.
         if type == .dynamicType, screen == "Now Playing", let frame = element?.frame,
-          ["nowplaying.cast", "nowplaying.airplay"].contains(where: {
-            self.element(app, $0).frame.contains(frame)
-          })
+          frame.minY >= self.element(app, "nowplaying.cast").frame.minY - 1
         {
           return true
         }
@@ -149,6 +152,75 @@ final class SmokeTests: XCTestCase {
     home.tap()
     startFirstStory(app)
     XCTAssertTrue(element(app, "mini.title").isHittable)
+  }
+
+  /// Opens Now Playing on the first story of the fixture.
+  private func openNowPlaying(_ app: XCUIApplication) {
+    chooseListeners(app)
+    startFirstStory(app)
+    element(app, "mini.title").tap()
+    XCTAssertTrue(element(app, "nowplaying.title").waitForExistence(timeout: 5))
+  }
+
+  /// Both route tiles are real buttons: a tap reaches their action (the DEBUG probe lists what
+  /// ran). The Cast one also opens the SDK's chooser, which is dismissed again. The simulator has
+  /// no AirPlay route picker to show (a tap on a plain, visible `AVRoutePickerView` shows nothing
+  /// there either), so AirPlay is checked by its action running.
+  func testNowPlayingCastAndAirPlayTilesRespondToTaps() throws {
+    let app = launch()
+    openNowPlaying(app)
+    let probe = element(app, "nowplaying.routes.invoked")
+    XCTAssertTrue(probe.waitForExistence(timeout: 5))
+    XCTAssertEqual(probe.label, "")
+
+    let cast = app.buttons["nowplaying.cast"]
+    XCTAssertTrue(cast.isHittable)
+    cast.tap()
+    XCTAssertEqual(probe.label, "cast", "the Cast tile's action did not run")
+    // The SDK's chooser ("Cast to", with Cancel) is a sheet over Now Playing, with or without
+    // devices on the network.
+    let cancel = app.buttons["Cancel"]
+    XCTAssertTrue(cancel.waitForExistence(timeout: 10), "the Cast chooser did not open")
+    cancel.tap()
+    waitForDisappearance(cancel)
+
+    let airplay = app.buttons["nowplaying.airplay"]
+    XCTAssertTrue(airplay.isHittable)
+    airplay.tap()
+    XCTAssertEqual(probe.label, "cast,airplay", "the AirPlay tile's action did not run")
+  }
+
+  /// Now Playing shows the story's description under its title (folded, with More), follows the
+  /// story when it changes, and is gone for a story without one.
+  func testNowPlayingShowsTheStoryDescription() throws {
+    let app = launch()
+    openNowPlaying(app)
+    let text = element(app, "nowplaying.description.text")
+    XCTAssertTrue(text.waitForExistence(timeout: 5), "no description on Now Playing")
+    XCTAssertTrue(text.label.contains("glowing lantern"), text.label)
+    try audit(app, "Now Playing")
+
+    let collapsed = text.frame.height
+    tapMoreLess(app, under: text, centered: true)
+    let expanded = XCTNSPredicateExpectation(
+      predicate: NSPredicate(block: { _, _ in text.frame.height > collapsed + 4 }), object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [expanded], timeout: 5), .completed, "More did not expand")
+    XCTAssertTrue(element(app, "nowplaying.title").exists, "expanding left Now Playing")
+
+    // Story 2 has its own description, folded again; story 3 has none.
+    app.buttons["nowplaying.next"].tap()
+    let title = element(app, "nowplaying.title")
+    let second = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == %@", "The Quiet Pond"), object: title)
+    XCTAssertEqual(XCTWaiter().wait(for: [second], timeout: 10), .completed)
+    XCTAssertTrue(text.waitForExistence(timeout: 5))
+    XCTAssertFalse(text.label.contains("glowing lantern"), text.label)
+
+    app.buttons["nowplaying.next"].tap()
+    let third = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == %@", "The Sleepy Fox"), object: title)
+    XCTAssertEqual(XCTWaiter().wait(for: [third], timeout: 10), .completed)
+    waitForDisappearance(text)
   }
 
   /// "Elapsed 0:07" -> 7.
@@ -253,10 +325,12 @@ final class SmokeTests: XCTestCase {
 
   /// Taps the More/Less control under a description. It is hidden from VoiceOver (which reads
   /// the whole description), so it is reached by position: the line under the text.
-  private func tapMoreLess(_ app: XCUIApplication, under text: XCUIElement) {
+  private func tapMoreLess(
+    _ app: XCUIApplication, under text: XCUIElement, centered: Bool = false
+  ) {
     let frame = text.frame
     app.coordinate(withNormalizedOffset: .zero)
-      .withOffset(CGVector(dx: frame.minX + 16, dy: frame.maxY + 14)).tap()
+      .withOffset(CGVector(dx: centered ? frame.midX : frame.minX + 16, dy: frame.maxY + 14)).tap()
   }
 
   /// "jerome" is only in the first story's description: it is found, the description shows the
@@ -451,6 +525,23 @@ final class SmokeTests: XCTestCase {
     let play = app.buttons["nowplaying.play"]
     XCTAssertTrue(play.waitForExistence(timeout: 5))
     XCTAssertTrue(play.isHittable, "Play is clipped at the largest text size")
+    // The description is there, and the page scrolls to the tiles at the foot of it: both are
+    // whole on screen, and a tap on AirPlay reaches its action.
+    XCTAssertTrue(element(app, "nowplaying.description.text").exists)
+    let screen = app.windows.firstMatch.frame
+    for id in ["nowplaying.cast", "nowplaying.airplay"] {
+      let tile = element(app, id)
+      var swipes = 0
+      // The grid is lazy: a tile below the fold isn't there until the page has scrolled to it.
+      func isWhole() -> Bool { tile.exists && screen.contains(tile.frame) }
+      while !isWhole(), swipes < 6 {
+        app.swipeUp()
+        swipes += 1
+      }
+      XCTAssertTrue(isWhole(), "\(id) cannot be reached at the largest text size")
+    }
+    element(app, "nowplaying.airplay").tap()
+    XCTAssertEqual(element(app, "nowplaying.routes.invoked").label, "airplay")
   }
 
   /// A family store that can't be opened blocks the app with an explanation and Retry

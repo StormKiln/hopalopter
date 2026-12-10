@@ -36,6 +36,22 @@ public struct ListenerAvatar: Sendable, Equatable, Identifiable {
     return "\(collection.title), \(StoryText.place(season: season.number, story: episode.number))"
   }
 
+  /// The current story's description as a list shows it (tidied), nil when it has none. Built
+  /// once per story: Now Playing re-reads the model with every tick of the clock.
+  public var storyDescription: StoryDescription? {
+    guard let episode = engine.current else { return nil }
+    if let cached = descriptionCache, cached.id == episode.id,
+      cached.source == episode.description
+    {
+      return cached.description
+    }
+    let built = StoryDescription(episode.description)
+    descriptionCache = (episode.id, episode.description, built)
+    return built
+  }
+  @ObservationIgnored private var descriptionCache:
+    (id: String, source: String?, description: StoryDescription?)?
+
   /// Episode art, else its season's, else the collection's.
   public var artworkURL: URL? {
     guard let episode = engine.current, let index = catalog.index else { return nil }

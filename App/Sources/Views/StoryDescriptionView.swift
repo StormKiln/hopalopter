@@ -14,21 +14,31 @@ struct StoryDescriptionView: View {
   let description: StoryDescription
   /// Prefix of the accessibility identifiers: `<id>.text` and `<id>.toggle`.
   let identifier: String
-  /// What tapping the text does: play the story, like the rest of its row.
-  let onPlay: () -> Void
+  /// What tapping the text does: play the story, like the rest of its row. Nil where the story
+  /// is already playing (Now Playing): the text is then plain text.
+  let onPlay: (() -> Void)?
+  /// Where the text and the More/Less control sit: leading in a list, centred under Now
+  /// Playing's title.
+  let alignment: HorizontalAlignment
   private let fontSize: CGFloat = 14
   private let collapsedLines = 2
 
   @Environment(\.palette) private var palette
+  /// Now Playing's secondary text colour (kept readable on the art's tint); unset in lists.
+  @Environment(\.nowPlayingSecondary) private var secondary
   @State private var isExpanded: Bool
   /// The height of the whole description, and of what shows while collapsed: when they differ,
   /// something is cut and the control is needed.
   @State private var fullHeight: CGFloat = 0
   @State private var collapsedHeight: CGFloat = 0
 
-  init(description: StoryDescription, identifier: String, onPlay: @escaping () -> Void) {
+  init(
+    description: StoryDescription, identifier: String, alignment: HorizontalAlignment = .leading,
+    onPlay: (() -> Void)?
+  ) {
     self.description = description
     self.identifier = identifier
+    self.alignment = alignment
     self.onPlay = onPlay
     #if DEBUG
       // Screenshots: `-ExpandDescription <episode id>` starts that story's description open.
@@ -44,20 +54,24 @@ struct StoryDescriptionView: View {
 
   private var font: Font { .sans(fontSize, .regular, .subheadline) }
   private var canExpand: Bool { fullHeight > collapsedHeight + 1 }
+  private var textAlignment: TextAlignment { alignment == .center ? .center : .leading }
+  private var frameAlignment: Alignment { alignment == .center ? .center : .leading }
+  private var textColor: Color { secondary ?? palette.inkSoft }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
+    VStack(alignment: alignment, spacing: 0) {
       Text(attributed(isExpanded ? description.expanded : description.collapsed))
         .font(font)
-        .foregroundStyle(palette.inkSoft)
+        .foregroundStyle(textColor)
         .lineLimit(isExpanded ? nil : collapsedLines)
-        .multilineTextAlignment(.leading)
+        .multilineTextAlignment(textAlignment)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: frameAlignment)
         // The two measuring copies: unseen, and never read out.
         .background(alignment: .topLeading) {
           Text(attributed(description.expanded))
             .font(font)
+            .multilineTextAlignment(textAlignment)
             .fixedSize(horizontal: false, vertical: true)
             .hidden()
             .onGeometryChange(for: CGFloat.self) {
@@ -80,8 +94,10 @@ struct StoryDescriptionView: View {
         // layer, so the text stays plain text (not a small button) for VoiceOver and the audit;
         // the row's own play button is how VoiceOver plays.
         .overlay {
-          Color.clear.contentShape(Rectangle()).onTapGesture(perform: onPlay)
-            .accessibilityHidden(true)
+          if let onPlay {
+            Color.clear.contentShape(Rectangle()).onTapGesture(perform: onPlay)
+              .accessibilityHidden(true)
+          }
         }
         .accessibilityLabel(description.text)
         .accessibilityIdentifier("\(identifier).text")
@@ -92,7 +108,7 @@ struct StoryDescriptionView: View {
           Text(isExpanded ? "Less" : "More")
             .font(.sans(fontSize, .bold, .subheadline))
             .foregroundStyle(palette.berry)
-            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+            .frame(minWidth: 44, minHeight: 44, alignment: frameAlignment)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

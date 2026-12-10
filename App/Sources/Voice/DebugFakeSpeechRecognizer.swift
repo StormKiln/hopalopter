@@ -7,10 +7,15 @@
   /// checks the binary).
   @MainActor final class DebugFakeSpeechRecognizer: SpeechRecognizing {
     private let words: String
+    /// `-FakeSpeechAlternatives a|b`: other readings sent before the final words.
+    private let alternatives: [String]
     private var task: Task<Void, Never>?
     private var continuation: AsyncStream<SpeechEvent>.Continuation?
 
-    init(words: String) { self.words = words }
+    init(words: String, alternatives: [String] = []) {
+      self.words = words
+      self.alternatives = alternatives
+    }
 
     var access: SpeechAccess { .authorized }
 
@@ -37,6 +42,7 @@
 
     func stop() async {
       task?.cancel()
+      if !alternatives.isEmpty { continuation?.yield(.alternatives(alternatives)) }
       continuation?.yield(.final(words))
       continuation?.finish()
       continuation = nil

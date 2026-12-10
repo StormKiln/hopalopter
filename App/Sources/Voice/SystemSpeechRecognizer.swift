@@ -62,8 +62,10 @@ import os
       let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current)
     else { throw SpeechFailure.unavailable }
     let transcriber = SpeechTranscriber(
-      locale: locale, transcriptionOptions: [.etiquetteReplacements], reportingOptions: [.volatileResults],
-      attributeOptions: [])
+      locale: locale, transcriptionOptions: [.etiquetteReplacements],
+      // Alternatives: the model's other readings of each finished phrase. A name it has never
+      // heard comes out as other words ("Jerome" as "to rome"), and the search tries the rest.
+      reportingOptions: [.volatileResults, .alternativeTranscriptions], attributeOptions: [])
     switch await AssetInventory.status(forModules: [transcriber]) {
     case .unsupported: throw SpeechFailure.unavailable
     case .installed: break
@@ -112,6 +114,8 @@ import os
     /// Finished phrases, and the one still being worked out.
     private var committed = ""
     private var volatile = ""
+    /// Each finished phrase and the other readings of it, in order.
+    private var phrases: [(text: String, alternatives: [String])] = []
 
     init(continuation: AsyncStream<SpeechEvent>.Continuation) { events = continuation }
 
@@ -156,7 +160,10 @@ import os
       results = Task { [weak self] in
         do {
           for try await result in transcriber.results {
-            self?.received(String(result.text.characters), isFinal: result.isFinal)
+            self?.received(
+              String(result.text.characters),
+              alternatives: result.alternatives.map { String($0.characters) },
+              isFinal: result.isFinal)
           }
           self?.finishWithWords()
         } catch is CancellationError {
@@ -189,10 +196,13 @@ import os
       events.yield(.ready)
     }
 
-    private func received(_ text: String, isFinal: Bool) {
+    private func received(_ text: String, alternatives: [String], isFinal: Bool) {
       let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
       if isFinal {
-        if !words.isEmpty { committed += (committed.isEmpty ? "" : " ") + words }
+        if !words.isEmpty {
+          committed += (committed.isEmpty ? "" : " ") + words
+          phrases.append((words, alternatives))
+        }
         volatile = ""
       } else {
         volatile = words
@@ -246,9 +256,33 @@ import os
       analyzer = nil
     }
 
+    /// Other readings of the whole speech: each finished phrase's alternatives in turn, with the
+    /// phrase's own reading put in its place among the others as heard. Best first (the first
+    /// phrase's first alternative first), never the main reading itself, at most `limit`.
+    private func alternativeReadings(limit: Int = 8) -> [String] {
+      guard volatile.isEmpty else { return [] }  // words not yet finished have no readings
+      let main = phrases.map(\.text)
+      var readings: [String] = []
+      for (i, phrase) in phrases.enumerated() {
+        for alternative in phrase.alternatives {
+          let other = alternative.trimmingCharacters(in: .whitespacesAndNewlines)
+          guard !other.isEmpty else { continue }
+          var words = main
+          words[i] = other
+          let reading = words.joined(separator: " ")
+          if reading.caseInsensitiveCompare(committed) != .orderedSame, !readings.contains(reading) {
+            readings.append(reading)
+          }
+        }
+      }
+      return Array(readings.prefix(limit))
+    }
+
     private func finishWithWords() {
       guard !finished else { return }
       finished = true
+      let alternatives = alternativeReadings()
+      if !alternatives.isEmpty { events.yield(.alternatives(alternatives)) }
       events.yield(.final(transcript))
       events.finish()
     }
