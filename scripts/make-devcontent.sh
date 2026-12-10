@@ -37,6 +37,55 @@ TALES_TITLES=(
 )
 TALES_MINS=(6 8 7 7 9 8 6 10)
 
+# Descriptions (invented; no double quotes inside: they go into YAML). Story 8 names Jerome only
+# in its description, far in: what a search for "jerome" has to find and show.
+S1_DESCS=(
+  "Kitty, Doggie and Bunny find a pumpkin the size of a house in the middle of Magic Woods."
+  "The pumpkin hums at night, and the friends follow the sound deeper into the woods, past the glowing mushrooms and the sleepy owls, until the humming turns into a song that every one of them seems to remember from a long time ago."
+  "Inside the pumpkin is a staircase, a lantern and a very polite goose."
+  "Doctor Didmore has a cure for hiccups, sneezes and bad dreams. Mostly."
+  "A small blue door appears in the trunk of an old oak, and everybody has an opinion about it."
+  "Cookie Kitten learns to bake with moonlight, and the cookies glow."
+  "Whisker and Myrrh trade secrets by the pond."
+  "The friends hear scratching at the window one windy night. Doggie is sure it is a branch, and Kitty is sure it is not. By morning the whole of Magic Woods is talking about the strange visitors, and the friends set off to find them. Deep in the old barn, hanging upside down from the rafters, they meet Jerome the vampire bat and his very large, very fuzzy family, who only want somebody to read them a bedtime story."
+  "Mr. Ribbits has lost his croak and is too embarrassed to ask for help."
+  "Somebody keeps pranking the woods, and Bunny sets a clever trap."
+  "A rabid, meat-eating brontosaurus rex turns out to be afraid of butterflies."
+  "The Lava Cave is warm, glowing and full of echoes."
+  "Mr. Bliss swallows a wish by accident, and the friends go in after it."
+  "A golden bubble gum backpack that blows bubbles you can ride."
+  "Roo-Roo bounces higher than the treetops and cannot find the way down."
+  "The Marvelous Meadow changes colour every time somebody laughs."
+  "Silent K will not say a word, and nobody can work out why."
+  "A ghost town at the edge of the woods wants a new mayor."
+  "The city of Penelopolee is upside down. Mostly the stairs."
+  "Whisker is on the lam, and Kitty is on the case."
+  "The elephant bus runs on peanuts and arrives exactly when it feels like it."
+  "The Queen of the Forest in the Sky sends a letter to the woods, and everybody wants to read it first."
+)
+S2_DESCS=(
+  "The moonlit bridge only appears when everybody is very quiet."
+  "Owl has lost his spectacles again. They are on his head, but that is a different story."
+  "The snow that sang a lullaby to the whole woods, one flake at a time."
+)
+TALES_DESCS=(
+  "A mushroom with a tiny door, and a tiny door with a big secret."
+  "Badger's birthday is today, and nobody remembered. Nobody except the whole forest."
+  "Hedgehog needs a lantern, and the fireflies have opinions."
+  "Doggie falls in love with the moon, and writes it a letter."
+  "Doggie finds a magic wand. It does exactly one thing, and it is not what he expected."
+  "Doggie and the Moon Pie share a midnight picnic."
+  "Doggie's big dig turns up something very old and very sleepy."
+  "Doggie learns to swim, with a little help from a duck."
+)
+
+# meta_line <number> <artwork or ""> <description>: one episode's metadata (YAML flow mapping).
+meta_line() {
+  local art=""
+  [ -n "$2" ] && art="artwork: $2, "
+  echo "          $1: { ${art}description: \"$3\" }"
+}
+
 # Cover palettes: top, bottom, moon (from the mockup's placeholder covers).
 PALETTES=(
   "#3B1F2B #E2572B #FFB347" "#2E3A5C #7A6FD0 #F4C2E3" "#5C3A12 #F2B53A #FFE6A6"
@@ -91,11 +140,14 @@ for i in "${!S1_TITLES[@]}"; do
   read -r a b c <<<"${PALETTES[$((i % ${#PALETTES[@]}))]}"
   styles=(hills dome hills pines)
   cover "$SRC/art/legends-s1-e$n.png" "$a" "$b" "$c" "${styles[$((i % 4))]}"
-  echo "          $n: { artwork: art/legends-s1-e$n.png }" >>"$META"
+  meta_line "$n" "art/legends-s1-e$n.png" "${S1_DESCS[$i]}" >>"$META"
   story legends 1 "$n" "${S1_TITLES[$i]}" "${S1_MINS[$i]}"
 done
-echo "      - number: 2" >>"$META"
-for i in "${!S2_TITLES[@]}"; do story legends 2 "$((i + 1))" "${S2_TITLES[$i]}" "${S2_MINS[$i]}"; done
+printf '      - number: 2\n        episodes:\n' >>"$META"
+for i in "${!S2_TITLES[@]}"; do
+  meta_line "$((i + 1))" "" "${S2_DESCS[$i]}" >>"$META"
+  story legends 2 "$((i + 1))" "${S2_TITLES[$i]}" "${S2_MINS[$i]}"
+done
 cat >>"$META" <<YAML
   - id: tales
     title: Tales from the Hollow
@@ -111,7 +163,9 @@ for i in "${!TALES_TITLES[@]}"; do
   if [ "$n" -gt 3 ]; then
     read -r a b c <<<"${PALETTES[$(((i + 2) % ${#PALETTES[@]}))]}"
     cover "$SRC/art/tales-s1-e$n.png" "$a" "$b" "$c" dome
-    echo "          $n: { artwork: art/tales-s1-e$n.png }" >>"$META"
+    meta_line "$n" "art/tales-s1-e$n.png" "${TALES_DESCS[$i]}" >>"$META"
+  else
+    meta_line "$n" "" "${TALES_DESCS[$i]}" >>"$META"
   fi
   story tales 1 "$n" "${TALES_TITLES[$i]}" "${TALES_MINS[$i]}"
 done

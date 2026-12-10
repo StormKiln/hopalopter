@@ -1530,3 +1530,79 @@ extension VMHarness {
     #expect(r.speech.starts.count == 2)
   }
 }
+
+// MARK: - Descriptions on rows
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct DescriptionRowTests {
+  private static let far =
+    String(repeating: "The woods were quiet and the lanterns were low. ", count: 8)
+    + "Then Jerome the bat woke everyone with a very loud song."
+
+  /// The test catalog plus: "Moon Song" (description names Jerome far in), "Bat Night" (empty
+  /// description), "Jerome Returns" (title match, description without the name).
+  private func harness() async throws -> VMHarness {
+    let h = try await VMHarness()
+    var next = testCatalog()
+    next.version = 2
+    let extra: [(String, String?)] = [
+      ("Moon Song", Self.far), ("Bat Night", "  \n "), ("Jerome Returns", "Back to the woods."),
+    ]
+    for (n, story) in extra.enumerated() {
+      next.episodes.append(
+        Episode(
+          id: "d\(n + 2)", seasonId: "l2", number: 3 + n, title: story.0, description: story.1,
+          durationSec: 900, audioPath: "d\(n + 2).m4a", format: .m4a, sizeBytes: 1, sha256: "x",
+          order: 3 + n))
+    }
+    try JSONEncoder().encode(next).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    return h
+  }
+
+  @Test func seasonRowsCarryTheTidiedDescriptionOrNone() async throws {
+    let h = try await harness()
+    let m = h.collection()
+    await m.refresh()
+    m.selectSeason("l2")
+    let rows = Dictionary(uniqueKeysWithValues: m.rows.map { ($0.id, $0) })
+    let moon = try #require(rows["d2"]?.description)
+    #expect(moon.text == Self.far)
+    #expect(moon.collapsed == [DescriptionSegment(Self.far)])  // no query: nothing marked
+    #expect(moon.expanded == moon.collapsed)
+    #expect(rows["d3"]?.description == nil)  // white space only: hidden
+    #expect(rows["l2-1"]?.description == nil)  // none at all
+  }
+
+  @Test func aDescriptionOnlyHitShowsTheExcerptWithTheWordMarked() async throws {
+    let h = try await harness()
+    let m = h.search()
+    m.query = "jerome"
+    #expect(m.rows.map(\.id) == ["d4", "d2"])  // the title match first
+    let moon = try #require(m.rows.last?.description)
+    #expect(moon.text == Self.far)
+    #expect(moon.collapsed.first?.text.hasPrefix("\u{2026} ") == true)
+    #expect(moon.collapsed.filter(\.isMatch) == [DescriptionSegment("Jerome", isMatch: true)])
+    #expect(moon.collapsed.map(\.text).joined().hasSuffix("very loud song."))
+    #expect(moon.collapsed.map(\.text).joined().count < Self.far.count / 2)  // the opening is cut
+    // Expanded: everything, the word still marked.
+    #expect(moon.expanded.map(\.text).joined() == Self.far)
+    #expect(moon.expanded.filter(\.isMatch).map(\.text) == ["Jerome"])
+  }
+
+  @Test func aTitleHitShowsTheOpeningUnmarked() async throws {
+    let h = try await harness()
+    let m = h.search()
+    m.query = "jerome"
+    let returns = try #require(m.rows.first?.description)
+    #expect(returns.collapsed == [DescriptionSegment("Back to the woods.")])
+    #expect(returns.expanded == returns.collapsed)
+  }
+
+  @Test func aSpokenQueryMarksTheNameAfterTheFillerIsDropped() async throws {
+    let h = try await harness()
+    let m = h.search()
+    m.setVoiceQuery("find me the jerome story please")
+    let moon = try #require(m.rows.first { $0.id == "d2" }?.description)
+    #expect(moon.collapsed.filter(\.isMatch).map(\.text) == ["Jerome"])
+  }
+}

@@ -224,6 +224,17 @@ private struct VoiceResultTile: View {
   @Environment(\.palette) private var palette
 
   var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      playButton
+      if let description = row.description {
+        StoryDescriptionView(description: description, identifier: "search.description.\(row.id)")
+      }
+    }
+    // Saved places load as the tile appears, and again when anything changes.
+    .task(id: app.modelsVersion) { await app.search.loadPlace(for: row.id) }
+  }
+
+  private var playButton: some View {
     Button {
       dismissKeyboard()
       // Playing takes the audio session: the microphone must be put away first.
@@ -262,7 +273,6 @@ private struct VoiceResultTile: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(SquishButtonStyle(scale: 0.96))
-    .task(id: app.modelsVersion) { await app.search.loadPlace(for: row.id) }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(
       [row.title, row.spokenPlace, row.remainingText ?? row.durationText]

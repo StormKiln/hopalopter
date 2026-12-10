@@ -22,6 +22,8 @@ public struct StoryRow: Sendable, Equatable, Identifiable {
   public var id: String
   public var number: Int
   public var title: String
+  /// The story's description, nil when it has none.
+  public var description: StoryDescription?
   /// "17 min"
   public var durationText: String
   /// 0...1: the furthest saved place among the current listeners (the bar shows
@@ -149,6 +151,7 @@ struct StoryProgress: Sendable, Equatable {
         rows.append(
           StoryRow(
             id: episode.id, number: episode.number, title: episode.title,
+            description: StoryDescription(episode.description),
             durationText: StoryText.shortDuration(episode.durationSec),
             progress: place.progress, remainingText: place.remainingText,
             dots: place.dots, download: nil, isNowPlaying: false))

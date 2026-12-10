@@ -142,10 +142,11 @@ import Testing
 // MARK: - Vocabulary
 
 @Suite struct SpeechVocabularyTests {
-  private func index(_ titles: [String]) -> CatalogIndex {
+  private func index(_ titles: [String], descriptions: [String?] = []) -> CatalogIndex {
     let episodes = titles.enumerated().map { i, title in
       Episode(
-        id: "e\(i)", seasonId: "s", number: i + 1, title: title, durationSec: 60,
+        id: "e\(i)", seasonId: "s", number: i + 1, title: title,
+        description: i < descriptions.count ? descriptions[i] : nil, durationSec: 60,
         audioPath: "a.m4a", format: .m4a, sizeBytes: 1, sha256: "x", order: i + 1)
     }
     return CatalogIndex(
@@ -170,6 +171,43 @@ import Testing
     #expect(phrases.contains("Pumpkin"))
     #expect(!phrases.contains { $0.lowercased() == "the" || $0.lowercased() == "in" })
     #expect(phrases.firstIndex(of: "Doggie")! < phrases.firstIndex(of: "Falls")!)
+  }
+
+  @Test func namesFromDescriptionsAreIncludedWhenSeveralStoriesUseThem() {
+    let phrases = SpeechVocabulary.phrases(
+      for: index(
+        ["Moon Song", "Bat Night", "Pond Day", "Roo-Roo"],
+        descriptions: [
+          "Jerome the bat sings. Then Jerome’s friend Shmedley arrives.",
+          "Go see Shmedley and Jerome at the Pond.", "Only Jerome and Pond in the woods.", nil,
+        ]))
+    // Jerome is in three descriptions, Shmedley in two; "Then" and "Pond" aren't names (the first
+    // starts a sentence, the second is a title word), and the first word of a sentence never is.
+    #expect(phrases.contains("Jerome"))
+    #expect(phrases.contains("Shmedley"))
+    #expect(phrases.firstIndex(of: "Jerome")! < phrases.firstIndex(of: "Shmedley")!)
+    #expect(!phrases.contains("Then"))
+    #expect(phrases.filter { $0.lowercased() == "pond" }.count == 1)
+  }
+
+  @Test func aNameOnlyOneDescriptionUsesIsLeftOut() {
+    let phrases = SpeechVocabulary.phrases(
+      for: index(["Moon Song"], descriptions: ["It was Zargle who sang."]))
+    #expect(!phrases.contains("Zargle"))
+  }
+
+  @Test func descriptionNamesNeverTakeMoreThanTheirSlots() {
+    let names = (0..<40).map { i in
+      "Zork" + String(UnicodeScalar(97 + i % 26)!) + String(UnicodeScalar(97 + i / 26)!)
+    }
+    let titles = (0..<40).map { "Story \($0)" }
+    let descriptions = (0..<40).map { _ in
+      "See " + names.map { $0.capitalized }.joined(separator: " ")
+    }
+    let phrases = SpeechVocabulary.phrases(for: index(titles, descriptions: descriptions))
+    let found = phrases.filter { $0.hasPrefix("Zork") }
+    #expect(found.count == SpeechVocabulary.nameSlots)
+    #expect(phrases.count <= SpeechVocabulary.maximumPhrases)
   }
 
   @Test func neverMoreThanTheLimitAndNoDuplicates() {

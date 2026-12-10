@@ -22,6 +22,7 @@
   ///   story opened from search can be seen to resume there.
   /// - `-NoProfiles`: with `-UITestFixture`, skips Ivy and Theo (first-run onboarding).
   /// - `-SearchQuery <text>`: starts with Home's search field holding `text` (screenshots).
+  /// - `-ExpandDescription <episode id>`: that story's description starts expanded (screenshots).
   /// - `-FakeSpeech <words>`: voice search hears `words` (no microphone, permission or speech
   ///   model needed: UI tests and screenshots). `-FakeSpeechHold` keeps it listening (no
   ///   auto-stop) until the microphone is tapped; `-StartVoice` taps the microphone at launch.

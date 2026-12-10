@@ -251,6 +251,52 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue((12...20).contains(place), "did not resume at 0:12: \(elapsed.label)")
   }
 
+  /// "jerome" is only in the first story's description: it is found, the description shows the
+  /// word, and "More" opens the whole text in place without playing the story.
+  func testSearchFindsAStoryByItsDescriptionAndExpandsIt() throws {
+    let app = launch()
+    chooseListeners(app)
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
+
+    search(app, "jerome")
+    XCTAssertTrue(element(app, "search.result.tests-s1-e01").waitForExistence(timeout: 5))
+    let text = element(app, "search.description.tests-s1-e01.text")
+    XCTAssertTrue(text.waitForExistence(timeout: 5), "the result has no description")
+    XCTAssertTrue(text.label.contains("Jerome the bat"), text.label)
+    XCTAssertFalse(element(app, "search.result.tests-s1-e02").exists)
+
+    let toggle = element(app, "search.description.tests-s1-e01.toggle")
+    XCTAssertTrue(toggle.waitForExistence(timeout: 5), "a long description offers More")
+    XCTAssertEqual(toggle.label, "Show more of the description")
+    toggle.tap()
+    XCTAssertEqual(toggle.label, "Show less of the description")
+    XCTAssertFalse(element(app, "mini.title").exists, "More started the story")
+    toggle.tap()
+    XCTAssertEqual(toggle.label, "Show more of the description")
+  }
+
+  /// A season's stories show their descriptions; only the long one offers More, and a story
+  /// with no description shows none.
+  func testSeasonListShowsDescriptionsAndOnlyLongOnesExpand() {
+    let app = launch()
+    chooseListeners(app)
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
+    waitForDisappearance(app.buttons["who.listen"])  // the cross-fade has finished
+    app.tabBars.buttons["Stories"].tap()
+    let tile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test Tales'")).firstMatch
+    XCTAssertTrue(tile.waitForExistence(timeout: 5))
+    tile.tap()
+    XCTAssertTrue(element(app, "story.description.tests-s1-e01.text").waitForExistence(timeout: 5))
+    XCTAssertTrue(element(app, "story.description.tests-s1-e02.text").exists)
+    XCTAssertFalse(element(app, "story.description.tests-s1-e03.text").exists, "no description")
+    XCTAssertTrue(element(app, "story.description.tests-s1-e01.toggle").exists)
+    XCTAssertFalse(element(app, "story.description.tests-s1-e02.toggle").exists, "short: no More")
+    element(app, "story.description.tests-s1-e01.toggle").tap()
+    XCTAssertEqual(
+      element(app, "story.description.tests-s1-e01.toggle").label, "Show less of the description")
+    XCTAssertFalse(element(app, "mini.title").exists, "More started the story")
+  }
+
   /// A query nothing matches says so kindly; clearing the field brings Home back.
   func testSearchWithNoMatchesThenClearReturnsHome() {
     let app = launch()

@@ -10,11 +10,19 @@ import MWPCore
 /// a little over that advice because a child says a whole short title in one breath, in library
 /// order and at most `titleSlots` of them; then the distinctive words of every title, most
 /// often used first, until the limit.
+///
+/// A few slots (`nameSlots`) go to the invented names the descriptions use but no title does
+/// ("Shmedley", "Jerome"): the words a child asks for that a general model hears as something
+/// else. A name is a capitalised word that does not start a sentence and is used by at least
+/// `minimumNameUses` descriptions; the most used come first.
 public enum SpeechVocabulary {
   /// The recogniser's documented limit for contextual phrases.
   public static let maximumPhrases = 100
   /// How many of them may be whole titles.
   public static let titleSlots = 30
+  /// How many of them may be names from descriptions.
+  public static let nameSlots = 15
+  static let minimumNameUses = 2
   static let longestTitle = 3
 
   public static func phrases(for index: CatalogIndex, limit: Int = maximumPhrases) -> [String] {
@@ -24,6 +32,9 @@ public enum SpeechVocabulary {
     var spelling: [String: String] = [:]
     var uses: [String: Int] = [:]
     var order: [String] = []
+    var nameUses: [String: Int] = [:]
+    var nameSpelling: [String: String] = [:]
+    var titleWords = Set<String>()
     for collection in index.collections {
       for season in index.seasons(inCollection: collection.id) {
         for episode in index.episodes(inSeason: season.id) {
@@ -31,6 +42,11 @@ public enum SpeechVocabulary {
           let key = words.joined(separator: " ").lowercased()
           if (1...longestTitle).contains(words.count), seenTitles.insert(key).inserted {
             titles.append(words.joined(separator: " "))
+          }
+          titleWords.formUnion(words.map { $0.lowercased() })
+          for name in Set(names(in: episode.description ?? "")) {
+            nameUses[name.lowercased(), default: 0] += 1
+            if nameSpelling[name.lowercased()] == nil { nameSpelling[name.lowercased()] = name }
           }
           for word in Set(words.map { $0.lowercased() }) where isDistinctive(word) {
             if spelling[word] == nil {
@@ -44,6 +60,16 @@ public enum SpeechVocabulary {
     }
     var phrases = Array(titles.prefix(min(titleSlots, limit)))
     var have = Set(phrases.map { $0.lowercased() })
+    let nameList = nameUses.keys
+      .filter { !titleWords.contains($0) && (nameUses[$0] ?? 0) >= minimumNameUses }
+      .sorted { a, b in
+        let (x, y) = (nameUses[a] ?? 0, nameUses[b] ?? 0)
+        return x != y ? x > y : a < b
+      }
+    for name in nameList.prefix(nameSlots) where phrases.count < limit {
+      guard have.insert(name).inserted, let spelt = nameSpelling[name] else { continue }
+      phrases.append(spelt)
+    }
     let words = order.sorted { a, b in
       let (x, y) = (uses[a] ?? 0, uses[b] ?? 0)
       return x != y ? x > y : a < b
@@ -53,6 +79,27 @@ public enum SpeechVocabulary {
       phrases.append(spelt)
     }
     return phrases
+  }
+
+  /// The names in a description: capitalised words of 4 letters or more that don't start a
+  /// sentence ("Jerome" in "Then Jerome woke."), and aren't everyday words.
+  static func names(in description: String) -> [String] {
+    var names: [String] = []
+    var startsSentence = true
+    for word in description.split(whereSeparator: \.isWhitespace) {
+      let tokens = tokens(String(word))
+      if var token = tokens.first, !startsSentence {
+        if token.hasSuffix("'s") { token.removeLast(2) }
+        if token.count >= 4,
+          token.first?.isUppercase == true, token.dropFirst().allSatisfy(\.isLowercase),
+          !stopWords.contains(token.lowercased())
+        {
+          names.append(token)
+        }
+      }
+      startsSentence = word.last.map { ".!?:\"\u{201D}".contains($0) } ?? false
+    }
+    return names
   }
 
   /// A title's words as a person says them: letters and digits, apostrophes kept inside a word
