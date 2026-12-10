@@ -14,7 +14,11 @@ import MWPCore
 /// A few slots (`nameSlots`) go to the invented names the descriptions use but no title does
 /// ("Shmedley", "Jerome"): the words a child asks for that a general model hears as something
 /// else. A name is a capitalised word that does not start a sentence and is used by at least
-/// `minimumNameUses` descriptions; the most used come first.
+/// `minimumNameUses` descriptions and by no more than a fifth of them (once there are
+/// `boilerplateFloor` descriptions to judge by: a name in every description is boilerplate, not
+/// a story); the most used come first. A word that the descriptions also write in lower case
+/// ("house", "word") is an everyday word that happens to be capitalised in a phrase, not a
+/// name, and is left out.
 public enum SpeechVocabulary {
   /// The recogniser's documented limit for contextual phrases.
   public static let maximumPhrases = 100
@@ -23,6 +27,7 @@ public enum SpeechVocabulary {
   /// How many of them may be names from descriptions.
   public static let nameSlots = 15
   static let minimumNameUses = 2
+  static let boilerplateFloor = 10
   static let longestTitle = 3
 
   public static func phrases(for index: CatalogIndex, limit: Int = maximumPhrases) -> [String] {
@@ -35,6 +40,8 @@ public enum SpeechVocabulary {
     var nameUses: [String: Int] = [:]
     var nameSpelling: [String: String] = [:]
     var titleWords = Set<String>()
+    var describedStories = 0
+    var everydayWords = Set<String>()
     for collection in index.collections {
       for season in index.seasons(inCollection: collection.id) {
         for episode in index.episodes(inSeason: season.id) {
@@ -44,6 +51,8 @@ public enum SpeechVocabulary {
             titles.append(words.joined(separator: " "))
           }
           titleWords.formUnion(words.map { $0.lowercased() })
+          if episode.description?.isEmpty == false { describedStories += 1 }
+          everydayWords.formUnion(lowercaseWords(in: episode.description ?? ""))
           for name in Set(names(in: episode.description ?? "")) {
             nameUses[name.lowercased(), default: 0] += 1
             if nameSpelling[name.lowercased()] == nil { nameSpelling[name.lowercased()] = name }
@@ -60,8 +69,15 @@ public enum SpeechVocabulary {
     }
     var phrases = Array(titles.prefix(min(titleSlots, limit)))
     var have = Set(phrases.map { $0.lowercased() })
+    let checksBoilerplate = describedStories >= boilerplateFloor
     let nameList = nameUses.keys
-      .filter { !titleWords.contains($0) && (nameUses[$0] ?? 0) >= minimumNameUses }
+      .filter { name in
+        let uses = nameUses[name] ?? 0
+        let boilerplate = checksBoilerplate && uses * 5 > describedStories
+        return !titleWords.contains(name) && !everydayWords.contains(name)
+          && uses >= minimumNameUses
+          && !boilerplate
+      }
       .sorted { a, b in
         let (x, y) = (nameUses[a] ?? 0, nameUses[b] ?? 0)
         return x != y ? x > y : a < b
@@ -100,6 +116,16 @@ public enum SpeechVocabulary {
       startsSentence = word.last.map { ".!?:\"\u{201D}".contains($0) } ?? false
     }
     return names
+  }
+
+  /// The words of a description that are written in lower case somewhere in it, lowercased.
+  static func lowercaseWords(in description: String) -> [String] {
+    description.split(whereSeparator: \.isWhitespace).compactMap { word in
+      guard let token = tokens(String(word)).first, token.first?.isLowercase == true else {
+        return nil
+      }
+      return token
+    }
   }
 
   /// A title's words as a person says them: letters and digits, apostrophes kept inside a word

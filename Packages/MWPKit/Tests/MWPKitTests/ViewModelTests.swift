@@ -1598,6 +1598,26 @@ extension VMHarness {
     #expect(returns.expanded == returns.collapsed)
   }
 
+  @Test func descriptionsAreBuiltOncePerQueryNotOnEveryRead() async throws {
+    let h = try await harness()
+    let m = h.search()
+    m.query = "jerome"
+    let first = m.rows
+    #expect(first.count == 2)
+    #expect(m.descriptionBuilds == 2)
+    // Reading again, and a place arriving (which changes what `rows` reads), builds nothing.
+    _ = m.rows
+    await m.loadPlace(for: "d2")
+    let again = m.rows
+    #expect(m.descriptionBuilds == 2)
+    #expect(again.map(\.description) == first.map(\.description))
+    // A new query builds the new results' descriptions, once.
+    m.query = "moon"
+    #expect(m.rows.count == 1)
+    _ = m.rows
+    #expect(m.descriptionBuilds == 3)
+  }
+
   @Test func aSpokenQueryMarksTheNameAfterTheFillerIsDropped() async throws {
     let h = try await harness()
     let m = h.search()

@@ -251,8 +251,17 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue((12...20).contains(place), "did not resume at 0:12: \(elapsed.label)")
   }
 
+  /// Taps the More/Less control under a description. It is hidden from VoiceOver (which reads
+  /// the whole description), so it is reached by position: the line under the text.
+  private func tapMoreLess(_ app: XCUIApplication, under text: XCUIElement) {
+    let frame = text.frame
+    app.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: frame.minX + 16, dy: frame.maxY + 14)).tap()
+  }
+
   /// "jerome" is only in the first story's description: it is found, the description shows the
-  /// word, and "More" opens the whole text in place without playing the story.
+  /// word, "More" opens the whole text in place without playing the story, and tapping the
+  /// text itself plays it, like the rest of the row.
   func testSearchFindsAStoryByItsDescriptionAndExpandsIt() throws {
     let app = launch()
     chooseListeners(app)
@@ -265,19 +274,27 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(text.label.contains("Jerome the bat"), text.label)
     XCTAssertFalse(element(app, "search.result.tests-s1-e02").exists)
 
-    let toggle = element(app, "search.description.tests-s1-e01.toggle")
-    XCTAssertTrue(toggle.waitForExistence(timeout: 5), "a long description offers More")
-    XCTAssertEqual(toggle.label, "Show more of the description")
-    toggle.tap()
-    XCTAssertEqual(toggle.label, "Show less of the description")
+    let collapsed = text.frame.height
+    tapMoreLess(app, under: text)
+    let expanded = XCTNSPredicateExpectation(
+      predicate: NSPredicate(block: { _, _ in text.frame.height > collapsed + 4 }), object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [expanded], timeout: 5), .completed, "More did not expand")
     XCTAssertFalse(element(app, "mini.title").exists, "More started the story")
-    toggle.tap()
-    XCTAssertEqual(toggle.label, "Show more of the description")
+    tapMoreLess(app, under: text)
+    let folded = XCTNSPredicateExpectation(
+      predicate: NSPredicate(block: { _, _ in abs(text.frame.height - collapsed) < 4 }),
+      object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [folded], timeout: 5), .completed, "Less did not fold")
+    XCTAssertFalse(element(app, "mini.title").exists, "Less started the story")
+
+    text.tap()
+    XCTAssertTrue(element(app, "mini.title").waitForExistence(timeout: 10), "text tap did not play")
+    XCTAssertTrue(element(app, "mini.title").label.contains("The Lantern Path"))
   }
 
-  /// A season's stories show their descriptions; only the long one offers More, and a story
-  /// with no description shows none.
-  func testSeasonListShowsDescriptionsAndOnlyLongOnesExpand() {
+  /// A season's stories show their descriptions (none for a story without one), More opens
+  /// the long one in place without playing, and tapping a description plays that story.
+  func testSeasonListShowsDescriptionsExpandsAndPlays() {
     let app = launch()
     chooseListeners(app)
     XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
@@ -286,15 +303,22 @@ final class SmokeTests: XCTestCase {
     let tile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test Tales'")).firstMatch
     XCTAssertTrue(tile.waitForExistence(timeout: 5))
     tile.tap()
-    XCTAssertTrue(element(app, "story.description.tests-s1-e01.text").waitForExistence(timeout: 5))
+    let long = element(app, "story.description.tests-s1-e01.text")
+    XCTAssertTrue(long.waitForExistence(timeout: 5))
     XCTAssertTrue(element(app, "story.description.tests-s1-e02.text").exists)
     XCTAssertFalse(element(app, "story.description.tests-s1-e03.text").exists, "no description")
-    XCTAssertTrue(element(app, "story.description.tests-s1-e01.toggle").exists)
-    XCTAssertFalse(element(app, "story.description.tests-s1-e02.toggle").exists, "short: no More")
-    element(app, "story.description.tests-s1-e01.toggle").tap()
-    XCTAssertEqual(
-      element(app, "story.description.tests-s1-e01.toggle").label, "Show less of the description")
+
+    let collapsed = long.frame.height
+    tapMoreLess(app, under: long)
+    let expanded = XCTNSPredicateExpectation(
+      predicate: NSPredicate(block: { _, _ in long.frame.height > collapsed + 4 }), object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [expanded], timeout: 5), .completed, "More did not expand")
     XCTAssertFalse(element(app, "mini.title").exists, "More started the story")
+
+    element(app, "story.description.tests-s1-e02.text").tap()
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 10), "text tap did not play")
+    XCTAssertTrue(mini.label.contains("The Quiet Pond"), mini.label)
   }
 
   /// A query nothing matches says so kindly; clearing the field brings Home back.

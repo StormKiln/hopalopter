@@ -227,22 +227,25 @@ private struct VoiceResultTile: View {
     VStack(alignment: .leading, spacing: 4) {
       playButton
       if let description = row.description {
-        StoryDescriptionView(description: description, identifier: "search.description.\(row.id)")
+        StoryDescriptionView(
+          description: description, identifier: "search.description.\(row.id)", onPlay: play)
       }
     }
     // Saved places load as the tile appears, and again when anything changes.
     .task(id: app.modelsVersion) { await app.search.loadPlace(for: row.id) }
   }
 
+  private func play() {
+    dismissKeyboard()
+    // Playing takes the audio session: the microphone must be put away first.
+    Task {
+      await app.voice.cancel()
+      await app.play(row.id)
+    }
+  }
+
   private var playButton: some View {
-    Button {
-      dismissKeyboard()
-      // Playing takes the audio session: the microphone must be put away first.
-      Task {
-        await app.voice.cancel()
-        await app.play(row.id)
-      }
-    } label: {
+    Button(action: play) {
       VStack(alignment: .leading, spacing: 8) {
         CoverArtView(url: row.artworkURL, accentHex: row.accentHex)
           .aspectRatio(1, contentMode: .fit)

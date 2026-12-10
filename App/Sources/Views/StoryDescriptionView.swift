@@ -4,7 +4,8 @@ import SwiftUI
 
 /// A story's description under its title: two lines, with "More" to read the rest in place and
 /// "Less" to fold it again. The control only appears when something is cut. It is separate from
-/// the row's play button, so tapping it never starts the story.
+/// the row's play button, and tapping it never starts the story; tapping the text does, like
+/// anywhere else on the row.
 ///
 /// A story found through its description shows the stretch around the matched word, which is
 /// marked (bold, on a soft firefly wash); expanding shows the whole description, the word still
@@ -13,6 +14,8 @@ struct StoryDescriptionView: View {
   let description: StoryDescription
   /// Prefix of the accessibility identifiers: `<id>.text` and `<id>.toggle`.
   let identifier: String
+  /// What tapping the text does: play the story, like the rest of its row.
+  let onPlay: () -> Void
   private let fontSize: CGFloat = 14
   private let collapsedLines = 2
 
@@ -23,9 +26,10 @@ struct StoryDescriptionView: View {
   @State private var fullHeight: CGFloat = 0
   @State private var collapsedHeight: CGFloat = 0
 
-  init(description: StoryDescription, identifier: String) {
+  init(description: StoryDescription, identifier: String, onPlay: @escaping () -> Void) {
     self.description = description
     self.identifier = identifier
+    self.onPlay = onPlay
     #if DEBUG
       // Screenshots: `-ExpandDescription <episode id>` starts that story's description open.
       let args = ProcessInfo.processInfo.arguments
@@ -72,6 +76,13 @@ struct StoryDescriptionView: View {
               collapsedHeight = $0
             }
         }
+        // A tap on the text plays the story, like the rest of the row. The tap area is a hidden
+        // layer, so the text stays plain text (not a small button) for VoiceOver and the audit;
+        // the row's own play button is how VoiceOver plays.
+        .overlay {
+          Color.clear.contentShape(Rectangle()).onTapGesture(perform: onPlay)
+            .accessibilityHidden(true)
+        }
         .accessibilityLabel(description.text)
         .accessibilityIdentifier("\(identifier).text")
       if canExpand {
@@ -87,10 +98,8 @@ struct StoryDescriptionView: View {
         .buttonStyle(.plain)
         // The 44 pt target without the 44 pt of empty space under a two-line description.
         .padding(.vertical, -8)
-        .accessibilityLabel(
-          isExpanded ? "Show less of the description" : "Show more of the description"
-        )
-        .accessibilityIdentifier("\(identifier).toggle")
+        // VoiceOver reads the whole description, so there is nothing to expand for it.
+        .accessibilityHidden(true)
       }
     }
   }

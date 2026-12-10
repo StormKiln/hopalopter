@@ -30,7 +30,6 @@ public struct StoryDescription: Sendable, Equatable {
       expanded = collapsed
       return
     }
-    collapsed = DescriptionExcerpt.excerpt(of: text, matching: query)
-    expanded = DescriptionExcerpt.segments(of: text, matching: query)
+    (collapsed, expanded) = DescriptionExcerpt.marked(text, matching: query)
   }
 }

@@ -60,7 +60,12 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
     /// The words the results were found with: the query, or what was left of a spoken one
     /// without its filler.
     var usedQuery = ""
+    /// Each result's description, built once per query: finding and marking the matches in a
+    /// long description costs milliseconds, and `rows` is read again with every place that loads.
+    var descriptions: [String: StoryDescription] = [:]
   }
+  /// How many times a result's description was built: once per result per query.
+  @ObservationIgnored private(set) var descriptionBuilds = 0
 
   /// A story's place for the listeners it was read for.
   private struct LoadedPlace {
@@ -120,13 +125,12 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
     guard isSearching, let index = catalog.index else { return [] }
     let listeners = selection.selectedIds
     let found = results(index)
-    let usedQuery = memo?.usedQuery ?? query
+    let descriptions = memo?.descriptions ?? [:]
     return found.map { hit in
       let place = places[hit.episode.id].flatMap { $0.listeners == listeners ? $0.place : nil }
       return SearchRow(
         id: hit.episode.id, title: hit.episode.title,
-        description: StoryDescription(
-          hit.episode.description, match: hit.match, query: usedQuery),
+        description: descriptions[hit.episode.id],
         place: StoryText.libraryPlace(
           collection: hit.collection, season: hit.season.number, story: hit.episode.number),
         spokenPlace: StoryText.storyLine(
@@ -160,6 +164,12 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
     let key = (isVoiceQuery ? "voice:" : "typed:") + query
     if memo.query != key {
       (memo.results, memo.usedQuery) = search(memo.search)
+      memo.descriptions = Dictionary(
+        memo.results.compactMap { hit in
+          StoryDescription(hit.episode.description, match: hit.match, query: memo.usedQuery)
+            .map { (hit.episode.id, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+      descriptionBuilds += memo.results.count
       memo.query = key
     }
     self.memo = memo

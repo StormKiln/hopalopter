@@ -173,36 +173,59 @@ import Testing
     #expect(phrases.firstIndex(of: "Doggie")! < phrases.firstIndex(of: "Falls")!)
   }
 
+  /// Ten stories, so that a name's share of the descriptions can be judged: Jerome is in 2 of
+  /// them, Shmedley in 2, Boilerplate in 6 (more than a fifth), Zargle in 1.
+  private func describedLibrary() -> CatalogIndex {
+    let titles: [String] = (0..<10).map { "Story \($0)" }
+    var descriptions: [String?] = Array(repeating: "Nothing here.", count: 10)
+    descriptions[0] = "Then Jerome the bat sings. See Shmedley and Zargle."
+    descriptions[1] = "Go see Shmedley and Jerome at the Pond."
+    descriptions[2] = "Quiet nights."
+    for i in 2..<8 { descriptions[i] = "A night with Boilerplate here." }
+    descriptions[8] = "The house is quiet. Then Houses and more houses."
+    descriptions[9] = "A Quiet House."
+    return index(titles, descriptions: descriptions)
+  }
+
   @Test func namesFromDescriptionsAreIncludedWhenSeveralStoriesUseThem() {
-    let phrases = SpeechVocabulary.phrases(
-      for: index(
-        ["Moon Song", "Bat Night", "Pond Day", "Roo-Roo"],
-        descriptions: [
-          "Jerome the bat sings. Then Jerome’s friend Shmedley arrives.",
-          "Go see Shmedley and Jerome at the Pond.", "Only Jerome and Pond in the woods.", nil,
-        ]))
-    // Jerome is in three descriptions, Shmedley in two; "Then" and "Pond" aren't names (the first
-    // starts a sentence, the second is a title word), and the first word of a sentence never is.
+    let phrases = SpeechVocabulary.phrases(for: describedLibrary())
     #expect(phrases.contains("Jerome"))
     #expect(phrases.contains("Shmedley"))
     #expect(phrases.firstIndex(of: "Jerome")! < phrases.firstIndex(of: "Shmedley")!)
+    // Used by one description only, or by too many (boilerplate), or at a sentence start.
+    #expect(!phrases.contains("Zargle"))
+    #expect(!phrases.contains("Boilerplate"))
     #expect(!phrases.contains("Then"))
+  }
+
+  @Test func aCapitalisedEverydayWordIsNotAName() {
+    // "House" is also written "house" in the descriptions: an everyday word, not a name.
+    let phrases = SpeechVocabulary.phrases(for: describedLibrary())
+    #expect(!phrases.contains { $0.lowercased() == "house" })
+    #expect(!phrases.contains { $0.lowercased() == "houses" })
+  }
+
+  @Test func aNameThatIsAlsoATitleWordIsNotRepeated() {
+    let phrases = SpeechVocabulary.phrases(
+      for: index(
+        ["Moon Song", "Pond Day"],
+        descriptions: ["Go see Pond and Moon.", "Go see Pond and Moon."]))
     #expect(phrases.filter { $0.lowercased() == "pond" }.count == 1)
   }
 
-  @Test func aNameOnlyOneDescriptionUsesIsLeftOut() {
-    let phrases = SpeechVocabulary.phrases(
-      for: index(["Moon Song"], descriptions: ["It was Zargle who sang."]))
-    #expect(!phrases.contains("Zargle"))
-  }
-
   @Test func descriptionNamesNeverTakeMoreThanTheirSlots() {
-    let names = (0..<40).map { i in
-      "Zork" + String(UnicodeScalar(97 + i % 26)!) + String(UnicodeScalar(97 + i / 26)!)
+    // 40 names, each in two of 40 stories (a twentieth of them).
+    var names: [String] = []
+    for i in 0..<40 {
+      let first = String(UnicodeScalar(97 + i % 26)!)
+      let second = String(UnicodeScalar(97 + i / 26)!)
+      names.append("Zork" + first + second)
     }
-    let titles = (0..<40).map { "Story \($0)" }
-    let descriptions = (0..<40).map { _ in
-      "See " + names.map { $0.capitalized }.joined(separator: " ")
+    var titles: [String] = []
+    var descriptions: [String?] = []
+    for i in 0..<40 {
+      titles.append("Story \(i)")
+      descriptions.append("See " + names[i] + " and " + names[(i + 1) % 40] + ".")
     }
     let phrases = SpeechVocabulary.phrases(for: index(titles, descriptions: descriptions))
     let found = phrases.filter { $0.hasPrefix("Zork") }

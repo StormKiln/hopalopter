@@ -154,7 +154,9 @@ private struct StoryRowView: View {
     VStack(alignment: .leading, spacing: 0) {
       playButton
       if let description = row.description {
-        StoryDescriptionView(description: description, identifier: "story.description.\(row.id)")
+        StoryDescriptionView(
+          description: description, identifier: "story.description.\(row.id)",
+          onPlay: { Task { await app.play(row.id) } })
           // Under the title: the row's side padding, the number's column and the gap after it.
           .padding(.leading, 8 + numberWidth + 12)
           .padding(.trailing, 8)
