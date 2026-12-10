@@ -9,6 +9,9 @@ public enum StorySearchMatch: Int, Sendable, Comparable, CaseIterable {
   case titleWord
   /// Every query word appears somewhere in the title.
   case titleSubstring
+  /// The whole query is a few letters away from the title (or from the start of it): "whisker
+  /// on the lamb" for "Whisker on the Lam". Only found when no title matches the query exactly.
+  case closeTitle
   /// Every query word appears in the title or the description, and not all in the title.
   case description
   /// Every query word matches exactly or is a near miss of a title word: a letter missing,
@@ -56,6 +59,18 @@ public struct StorySearchResult: Sendable, Equatable, Identifiable {
 /// description. A spoken one lists them first: recognition often gets a title wrong by a
 /// letter, and a story whose description happens to say the word is the less likely meaning.
 ///
+/// And a phrase-level tier, for titles that are puns or names a recogniser spells its own way
+/// ("lamb" for "Lam"): when no title matches exactly, a query of 8 letters or more that is only a
+/// few edits from a whole title, or from the start of one, finds it (`closeTitle`, ranked just
+/// below the exact title tiers and above descriptions). An edit is a letter added, dropped,
+/// changed or swapped with its neighbour, counted over the normalised characters, and the edits
+/// allowed grow with the query's length (`closeTitleBudget`). A word break is one edit too:
+/// "tomorrow land" finds "To Morrow Land". It does not run words together beyond that budget:
+/// "sleepylittle" still finds nothing. A leading "The", "A" or "An" of the title may be left
+/// out. A spoken query is tried as heard, with the words around a name left off its start and end
+/// ("play whisker on the lamb"), and without any filler word. It does not depend on what the
+/// descriptions say: a description that mentions "lamb" doesn't hide "Whisker on the Lam".
+///
 /// Build one per catalog (it normalises the library once); `results(for:)` is then cheap
 /// enough to run on every keystroke for a few hundred stories.
 public struct StorySearch: Sendable {
@@ -74,6 +89,53 @@ public struct StorySearch: Sendable {
     let description: String
     /// The title's words of 4 or more letters, ready for the spelling tier.
     let spellable: [Spelled]
+    /// The title as the close-title tier compares it.
+    let close: CloseForms
+  }
+
+  /// The ways a title is compared with a whole query: the normalised title, and without a
+  /// leading article.
+  private struct CloseForms: Sendable {
+    let spaced: [[Unicode.Scalar]]
+
+    init(words: [String]) {
+      var variants = [words]
+      if words.count > 1, StorySearch.articles.contains(words[0]) {
+        variants.append(Array(words.dropFirst()))
+      }
+      spaced = variants.map { Array($0.joined(separator: " ").unicodeScalars) }
+    }
+  }
+
+  /// A query as the close-title tier compares it.
+  private struct CloseQuery: Sendable {
+    let letters: [Unicode.Scalar]
+    let budget: Int
+
+    /// Nil when the phrase is too short to be fuzzed.
+    init?(_ words: [String]) {
+      letters = Array(words.joined(separator: " ").unicodeScalars)
+      budget = StorySearch.closeTitleBudget(forLength: letters.count)
+      guard budget > 0 else { return nil }
+    }
+
+    func matches(_ title: CloseForms) -> Bool {
+      title.spaced.contains { StorySearch.isWithin(budget, letters, $0, prefix: true) }
+    }
+  }
+
+  private static let articles: Set<String> = ["the", "a", "an"]
+
+  /// How many edits a query of `length` characters (spaces included) may be from a title for the
+  /// close-title tier: none under 8, 1 from 8, 2 from 16, then about 12% of the length (3 from
+  /// 25). Short queries are left to the other tiers: a word or two is too easily another word.
+  static func closeTitleBudget(forLength length: Int) -> Int {
+    switch length {
+    case ..<8: return 0
+    case 8..<16: return 1
+    case 16..<25: return 2
+    default: return length * 12 / 100
+    }
   }
 
   /// A word as the spelling tier compares it: its letters, and its letters with the ending
@@ -125,7 +187,8 @@ public struct StorySearch: Sendable {
               description: Self.normalize(episode.description ?? ""),
               spellable: (words + joined).filter { $0.unicodeScalars.count >= 4 }.map {
                 Spelled($0, isPossessive: possessives.contains($0))
-              }
+              },
+              close: CloseForms(words: words)
             ))
         }
       }
@@ -175,6 +238,9 @@ public struct StorySearch: Sendable {
   /// 3. still none: the heard words, and each alternative, with two words that run together
   ///    into a word of the library's descriptions put right (`spokenReadings`: "to rome" is
   ///    "jerome"). A reading that finds stories replaces what was found.
+  ///
+  /// A story named only by a close title (`closeTitle`) ranks after those: it is taken after
+  /// step 2 (the first of the heard words and the alternatives to have one) and before step 3.
   /// Otherwise what the heard words found stays, and when they found nothing, what the first
   /// alternative that found anything did.
   public func spokenResults(for heard: String, alternatives: [String] = []) -> SpokenResults {
@@ -189,14 +255,20 @@ public struct StorySearch: Sendable {
     func namesAStory(_ found: SpokenResults) -> Bool {
       found.results.contains { $0.match <= .titleSubstring }
     }
+    func namesACloseTitle(_ found: SpokenResults) -> Bool {
+      found.results.contains { $0.match == .closeTitle }
+    }
     let first = lookup(heard)
     if namesAStory(first) { return first }
     var weakest: SpokenResults?
+    var closest = namesACloseTitle(first) ? first : nil
     for alternative in alternatives {
       let other = lookup(alternative)
       if namesAStory(other) { return other }
+      if closest == nil, namesACloseTitle(other) { closest = other }
       if weakest == nil, !other.results.isEmpty { weakest = other }
     }
+    if let closest { return closest }
     for reading in ([heard] + alternatives).flatMap({ spokenReadings(of: $0) }) {
       let recovered = lookup(reading)
       if !recovered.results.isEmpty { return recovered }
@@ -212,6 +284,7 @@ public struct StorySearch: Sendable {
     guard !words.isEmpty else { return [] }
     // Each distinct word once, for the spelling tier: the long query of a thousand "doggy".
     let distinct = Array(Set(words)).map { (word: $0, spelled: Spelled($0)) }
+    let closeQueries = Self.closeQueries(words, spoken: spoken)
     var hits: [(offset: Int, result: StorySearchResult)] = []
     func collect(skipping skipped: Set<Int> = [], _ match: (Entry) -> StorySearchMatch?) {
       for (offset, entry) in entries.enumerated() where !skipped.contains(offset) {
@@ -227,10 +300,19 @@ public struct StorySearch: Sendable {
     }
     collect { Self.exactMatch($0, phrase: phrase, words: words) }
     // Near misses would be noise beside a title that matches exactly, but not beside stories
-    // that only mention the word in a description: those stay, below them.
+    // that only mention the word in a description: those stay, below them (a close title goes
+    // above them, replacing the mention).
     if !hits.contains(where: { $0.result.match <= .titleSubstring }) {
-      let exact = Set(hits.map(\.offset))
-      collect(skipping: exact) { Self.spellingMatch($0, distinct: distinct) }
+      if !closeQueries.isEmpty {
+        let close = Set(
+          entries.indices.filter { offset in
+            closeQueries.contains { $0.matches(entries[offset].close) }
+          })
+        hits.removeAll { close.contains($0.offset) }
+        collect(skipping: Set(entries.indices).subtracting(close)) { _ in .closeTitle }
+      }
+      let found = Set(hits.map(\.offset))
+      collect(skipping: found) { Self.spellingMatch($0, distinct: distinct) }
     }
     // `sorted` isn't guaranteed stable: the offset (library order) is the tie-break.
     func rank(_ match: StorySearchMatch) -> Int {
@@ -243,6 +325,23 @@ public struct StorySearch: Sendable {
     }
     hits.sort { (rank($0.result.match), $0.offset) < (rank($1.result.match), $1.offset) }
     return hits.map(\.result)
+  }
+
+  /// The phrases the close-title tier compares with titles: the query's words, and for a spoken
+  /// one also without the filler words at its start and end, and without any filler word.
+  /// The ones too short to be fuzzed are left out.
+  private static func closeQueries(_ words: [String], spoken: Bool) -> [CloseQuery] {
+    var variants = [words]
+    if spoken {
+      let start = words.firstIndex { !fillerWords.contains($0) }
+      if let start, let end = words.lastIndex(where: { !fillerWords.contains($0) }) {
+        variants.append(Array(words[start...end]))
+      }
+      let kept = words.filter { !fillerWords.contains($0) }
+      if !kept.isEmpty { variants.append(kept) }
+    }
+    var seen: Set<[String]> = []
+    return variants.filter { seen.insert($0).inserted }.compactMap { CloseQuery($0) }
   }
 
   private static func exactMatch(_ entry: Entry, phrase: String, words: [String])
@@ -297,10 +396,13 @@ public struct StorySearch: Sendable {
 
   /// Whether `a` and `b` are at most `limit` edits apart: letters added, dropped, changed, or
   /// two neighbours swapped (optimal string alignment). Gives up as soon as a whole row of the
-  /// table is past the limit.
-  static func isWithin(_ limit: Int, _ a: [Unicode.Scalar], _ b: [Unicode.Scalar]) -> Bool {
-    if abs(a.count - b.count) > limit { return false }
-    if a.isEmpty || b.isEmpty { return max(a.count, b.count) <= limit }
+  /// table is past the limit. With `prefix`, `a` may instead be at most `limit` edits from the
+  /// start of `b`: whatever follows it in `b` is free.
+  static func isWithin(
+    _ limit: Int, _ a: [Unicode.Scalar], _ b: [Unicode.Scalar], prefix: Bool = false
+  ) -> Bool {
+    if prefix ? a.count - b.count > limit : abs(a.count - b.count) > limit { return false }
+    if a.isEmpty || b.isEmpty { return prefix ? a.count <= limit : max(a.count, b.count) <= limit }
     var beforePrevious = [Int](repeating: 0, count: b.count + 1)
     var previous = Array(0...b.count)
     var current = [Int](repeating: 0, count: b.count + 1)
@@ -319,7 +421,8 @@ public struct StorySearch: Sendable {
       if rowMinimum > limit { return false }
       (beforePrevious, previous, current) = (previous, current, beforePrevious)
     }
-    return previous[b.count] <= limit
+    // In a prefix match the last row's smallest cell passed the check above: it is the best prefix.
+    return prefix || previous[b.count] <= limit
   }
 
   /// Lowercased, diacritics folded (also æ as "ae", ø as "o", œ as "oe"), apostrophes and
