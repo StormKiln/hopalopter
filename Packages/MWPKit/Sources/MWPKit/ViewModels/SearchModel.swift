@@ -31,8 +31,15 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
 /// need store reads, so they are loaded per row (`loadPlace(for:)`, from the row as it appears)
 /// and kept until the next load, so rows never wait on them and only visible rows pay.
 @MainActor @Observable public final class SearchModel {
-  /// What the search field holds.
-  public var query = ""
+  /// What the search field holds. Typing (or clearing) it makes it the child's own again: only
+  /// what `setVoiceQuery` last wrote counts as a spoken query.
+  public var query = "" {
+    didSet { if query != voiceText { isVoiceQuery = false } }
+  }
+  /// The query was spoken, not typed: the screen shows big covers a child who can't read can
+  /// pick from.
+  public private(set) var isVoiceQuery = false
+  @ObservationIgnored private var voiceText: String?
 
   @ObservationIgnored private let catalog: CatalogStore
   @ObservationIgnored private let engine: PlaybackEngine
@@ -66,6 +73,13 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
     self.store = store
     self.profiles = profiles
     self.selection = selection
+  }
+
+  /// Puts what voice search heard into the field.
+  public func setVoiceQuery(_ text: String) {
+    voiceText = text
+    query = text
+    isVoiceQuery = true
   }
 
   /// True when the query has something to search for: the normal screen shows otherwise.

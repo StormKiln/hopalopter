@@ -55,6 +55,10 @@ import os
   let home: HomeModel
   /// Search over the whole library (Home's search field).
   let search: SearchModel
+  /// The microphone button next to it: listens on the device and fills the field.
+  let voice: VoiceSearchModel
+  /// CarPlay is showing the app: the phone must not record then (voice search is off).
+  var isCarPlayConnected = false
   let nowPlaying: NowPlayingModel
   /// The CarPlay lists (Continue, Stories, Listeners); `CarPlayTemplates` shows them.
   let carPlay: CarPlayModel
@@ -205,6 +209,9 @@ import os
       catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
     search = SearchModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
+    voice = VoiceSearchModel(
+      search: search, engine: engine, catalog: catalog, recognizer: Self.makeSpeechRecognizer(),
+      audio: audio.session, timing: Self.voiceTiming)
     nowPlaying = NowPlayingModel(engine: engine, catalog: catalog, profiles: profiles)
     carPlay = CarPlayModel(home: home, who: who, catalog: catalog, engine: engine, store: store)
     sync = SyncEngine(
@@ -215,8 +222,26 @@ import os
       engine: engine, castPlayer: CastAudioPlayer(remote: castBridge),
       endpoint: provider, catalog: catalog)
     audio.isPairing = { [weak self] in self?.isPairing ?? false }
+    voice.isCarPlayActive = { [weak self] in self?.isCarPlayConnected ?? false }
     wireSync()
     wireCast()
+  }
+
+  // MARK: Voice search
+
+  private static func makeSpeechRecognizer() -> any SpeechRecognizing {
+    #if DEBUG
+      if let fake = DebugLaunch.fakeSpeech { return DebugFakeSpeechRecognizer(words: fake) }
+    #endif
+    return SystemSpeechRecognizer()
+  }
+
+  private static var voiceTiming: VoiceSearchModel.Timing {
+    #if DEBUG
+      return DebugLaunch.voiceTiming
+    #else
+      return VoiceSearchModel.Timing()
+    #endif
   }
 
   // MARK: Cast
@@ -514,6 +539,12 @@ import os
     } else {
       await play(episodeId)
     }
+  }
+
+  /// CarPlay connected or went away. Voice search stops while it is showing the app.
+  func carPlayConnectionChanged(connected: Bool) {
+    isCarPlayConnected = connected
+    if connected { Task { await voice.cancel() } }
   }
 
   /// CarPlay disconnected: pause a story playing here, save its place and sync it (a save

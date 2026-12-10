@@ -22,6 +22,9 @@
   ///   story opened from search can be seen to resume there.
   /// - `-NoProfiles`: with `-UITestFixture`, skips Ivy and Theo (first-run onboarding).
   /// - `-SearchQuery <text>`: starts with Home's search field holding `text` (screenshots).
+  /// - `-FakeSpeech <words>`: voice search hears `words` (no microphone, permission or speech
+  ///   model needed: UI tests and screenshots). `-FakeSpeechHold` keeps it listening (no
+  ///   auto-stop) until the microphone is tapped; `-StartVoice` taps the microphone at launch.
   /// - `-OpenConnect`: opens "Connect this device" (screenshots).
   /// - `-GrownUp`: starts with the grown-up check passed (screenshots).
   /// - `-ShowAddDevice`: opens "Add a device" once this device is paired (screenshots).
@@ -131,7 +134,30 @@
       return true
     }
 
+    /// The `-FakeSpeech` words, if any.
+    static var fakeSpeech: String? {
+      let args = ProcessInfo.processInfo.arguments
+      guard let i = args.firstIndex(of: "-FakeSpeech"), i + 1 < args.count else { return nil }
+      return args[i + 1]
+    }
+
+    /// `-FakeSpeechHold` never times out, so a screenshot can catch the listening screen.
+    static var voiceTiming: VoiceSearchModel.Timing {
+      var timing = VoiceSearchModel.Timing()
+      if ProcessInfo.processInfo.arguments.contains("-FakeSpeechHold") {
+        timing.silence = .seconds(3_600)
+        timing.firstWords = .seconds(3_600)
+        timing.maximum = .seconds(3_600)
+      }
+      return timing
+    }
+
     static func applyStartScreen(to app: AppContainer) async {
+      defer {
+        if ProcessInfo.processInfo.arguments.contains("-StartVoice") {
+          Task { await app.voice.toggle() }
+        }
+      }
       switch app.startScreen {
       case .who: app.needsWhoListening = true
       case .nowplaying:

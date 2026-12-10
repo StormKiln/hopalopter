@@ -9,6 +9,8 @@ import os
 @MainActor public protocol AudioSessionConfiguring {
   /// Category `.playback`, mode `.spokenAudio`, policy `.longFormAudio`.
   func setCategory() throws
+  /// Category `.record`, mode `.measurement`: the microphone for voice search, nothing played.
+  func setListeningCategory() throws
   /// Returns whether the session ended up in the requested state. Deactivating tells other
   /// apps they may resume their audio.
   func setActive(_ active: Bool) async throws -> Bool
@@ -21,6 +23,10 @@ import os
     public func setCategory() throws {
       try AVAudioSession.sharedInstance().setCategory(
         .playback, mode: .spokenAudio, policy: .longFormAudio)
+    }
+
+    public func setListeningCategory() throws {
+      try AVAudioSession.sharedInstance().setCategory(.record, mode: .measurement)
     }
 
     public func setActive(_ active: Bool) async throws -> Bool {
@@ -44,6 +50,10 @@ import os
 
   private var subscriptions: [NotificationSubscription] = []
   private var isActive = false
+  /// The session is set up for the microphone (voice search) rather than for playback.
+  public private(set) var isListening = false
+  /// The playback session was active when listening began, so it is made active again.
+  private var reactivateAfterListening = false
   /// In-flight activation/deactivation; later ones wait for it.
   private var sessionOp: Task<Bool, Never>?
   /// Set when an interruption begins while playing (decided inside the event queue, after
@@ -74,6 +84,9 @@ import os
     await runSessionOp { [self] in
       if engine.activePlayerKind == .remote { return true }
       if isActive { return true }
+      // A story starting during voice search (CarPlay, the lock screen) wins the session: the
+      // search's end must then leave it alone.
+      isListening = false
       do {
         try session.setCategory()
         isActive = try await session.setActive(true)
@@ -88,13 +101,64 @@ import os
   /// stopped by itself (story list ended, sleep timer fired), or it moved to a speaker (Cast).
   public func deactivateIfIdle() async {
     _ = await runSessionOp { [self] in
-      guard isActive, !engine.isPlaying || engine.activePlayerKind == .remote else { return false }
+      guard !isListening, isActive, !engine.isPlaying || engine.activePlayerKind == .remote
+      else { return false }
       do {
         _ = try await session.setActive(false)
         isActive = false
       } catch {
         log.error("audio session deactivation failed: \(error)")
       }
+      return isActive
+    }
+  }
+
+  /// Switches the session to the microphone for voice search, and reports whether it is ready.
+  /// Pause the story first. While casting nothing changes for the speaker: the session only
+  /// records, and the phone's mic hears the room, not the speaker's route.
+  @discardableResult public func beginListening() async -> Bool {
+    await runSessionOp { [self] in
+      if isListening { return true }
+      let wasActive = isActive
+      do {
+        try session.setListeningCategory()
+        guard try await session.setActive(true) else {
+          log.error("audio session would not activate for listening")
+          isActive = false
+          try? session.setCategory()
+          return false
+        }
+      } catch {
+        log.error("audio session listening setup failed: \(error)")
+        isActive = false  // the category may have changed: configure playback again next time
+        try? session.setCategory()
+        return false
+      }
+      reactivateAfterListening = wasActive
+      isActive = false  // the record session isn't the playback one
+      isListening = true
+      return true
+    }
+  }
+
+  /// Puts the playback session back: its category again and, if it was active when listening
+  /// began and the story plays on this device, active again so resuming is instant. Otherwise
+  /// the session is let go (other apps may resume) and the next play activates it. Does
+  /// nothing when not listening, or when a story already took the session.
+  public func endListening() async {
+    _ = await runSessionOp { [self] in
+      guard isListening else { return false }
+      isListening = false
+      do {
+        _ = try await session.setActive(false)
+        try session.setCategory()
+        if reactivateAfterListening, engine.activePlayerKind == .local {
+          isActive = try await session.setActive(true)
+        }
+      } catch {
+        log.error("audio session restore after listening failed: \(error)")
+      }
+      reactivateAfterListening = false
       return isActive
     }
   }

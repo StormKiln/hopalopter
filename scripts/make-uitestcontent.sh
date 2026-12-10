@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generates App/Resources/UITestContent: one collection with 3 silent 30 s stories, used by the
+# Generates App/Resources/UITestContent: one collection with 5 silent 30 s stories, used by the
 # UI tests (`-UITestFixture`). Nothing generated is committed. Needs ffmpeg and uv.
 # Usage: make app-uitestfixture
 set -euo pipefail
@@ -19,7 +19,8 @@ for tool in ffmpeg uv; do
   command -v "$tool" >/dev/null || { echo "make-uitestcontent: '$tool' not found" >&2; exit 2; }
 done
 
-TITLES=("The Lantern Path" "The Quiet Pond" "The Sleepy Fox")
+# The Doggie titles are what a spoken "doggy" has to find (voice search UI test).
+TITLES=("The Lantern Path" "The Quiet Pond" "The Sleepy Fox" "Doggie Falls in Love" "Doggie’s Magic Wand")
 DIR="$SRC/tests/season-01"
 mkdir -p "$DIR"
 cat >"$SRC/metadata.yaml" <<YAML

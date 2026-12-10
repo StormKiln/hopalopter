@@ -11,6 +11,9 @@ public enum StorySearchMatch: Int, Sendable, Comparable, CaseIterable {
   case titleSubstring
   /// Every query word appears in the title or the description, and not all in the title.
   case description
+  /// Every query word matches exactly or is a near miss of a title word: a letter missing,
+  /// wrong or swapped, or another ending ("doggy" for "Doggie").
+  case spelling
 
   public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 }
@@ -36,6 +39,14 @@ public struct StorySearchResult: Sendable, Equatable, Identifiable {
 /// A query with several words matches when every word matches, in any order. Results are
 /// ranked by `StorySearchMatch`, ties in library order (collection, season, episode).
 ///
+/// Last, a spelling-tolerant tier for children (and speech recognition) who get a word nearly
+/// right: a query word of 4 or more letters may be one edit away from a title word (two edits
+/// from 7 letters), where an edit is a letter added, dropped, changed or swapped with its
+/// neighbour. Endings are folded too, so "doggy", "doggie", "doggey" and "doggie’s" are the
+/// same word. Query words of 3 letters or fewer, and title words of 3 letters or fewer, only
+/// ever match exactly. Every word of the query must still match, exactly or by spelling, and
+/// the tier adds results only after every exact tier: exact queries gain no noise.
+///
 /// Build one per catalog (it normalises the library once); `results(for:)` is then cheap
 /// enough to run on every keystroke for a few hundred stories.
 public struct StorySearch: Sendable {
@@ -52,6 +63,28 @@ public struct StorySearch: Sendable {
     /// The title and its joined words, for substring matches ("meateating" in "Meat-Eating").
     let haystack: String
     let description: String
+    /// The title's words of 4 or more letters, ready for the spelling tier.
+    let spellable: [Spelled]
+  }
+
+  /// A word as the spelling tier compares it: its letters, and its letters with the ending
+  /// folded.
+  private struct Spelled: Sendable {
+    let letters: [Unicode.Scalar]
+    let folded: [Unicode.Scalar]
+
+    init(_ word: String) {
+      letters = Array(word.unicodeScalars)
+      folded = Array(StorySearch.foldEnding(word).unicodeScalars)
+    }
+
+    /// 1 edit from 4 letters, 2 from 7.
+    var allowedEdits: Int { letters.count >= 7 ? 2 : 1 }
+
+    func isNearMiss(of title: Spelled) -> Bool {
+      if folded.count >= 3, folded == title.folded { return true }
+      return StorySearch.isWithin(allowedEdits, letters, title.letters)
+    }
   }
 
   private let entries: [Entry]
@@ -71,7 +104,9 @@ public struct StorySearch: Sendable {
               titleWords: words + joined,
               leadingJoined: chunks.first.flatMap { $0.count > 1 ? $0.joined() : nil },
               haystack: ([title] + joined).joined(separator: " "),
-              description: Self.normalize(episode.description ?? "")))
+              description: Self.normalize(episode.description ?? ""),
+              spellable: (words + joined).filter { $0.unicodeScalars.count >= 4 }.map(Spelled.init)
+            ))
         }
       }
     }
@@ -83,9 +118,12 @@ public struct StorySearch: Sendable {
     let phrase = Self.normalize(query)
     let words = phrase.split(separator: " ").map(String.init)
     guard !words.isEmpty else { return [] }
+    // Each distinct word once, for the spelling tier: the long query of a thousand "doggy".
+    let distinct = Array(Set(words)).map { (word: $0, spelled: Spelled($0)) }
     var hits: [(offset: Int, result: StorySearchResult)] = []
     for (offset, entry) in entries.enumerated() {
-      guard let match = Self.match(entry, phrase: phrase, words: words) else { continue }
+      guard let match = Self.match(entry, phrase: phrase, words: words, distinct: distinct)
+      else { continue }
       hits.append(
         (
           offset,
@@ -99,9 +137,10 @@ public struct StorySearch: Sendable {
     return hits.map(\.result)
   }
 
-  private static func match(_ entry: Entry, phrase: String, words: [String])
-    -> StorySearchMatch?
-  {
+  private static func match(
+    _ entry: Entry, phrase: String, words: [String],
+    distinct: [(word: String, spelled: Spelled)]
+  ) -> StorySearchMatch? {
     if entry.title.hasPrefix(phrase) || entry.leadingJoined?.hasPrefix(phrase) == true {
       return .titlePrefix
     }
@@ -112,7 +151,54 @@ public struct StorySearch: Sendable {
     if words.allSatisfy({ entry.haystack.contains($0) || entry.description.contains($0) }) {
       return .description
     }
-    return nil
+    // Every word is there exactly (anywhere in the title or description) or nearly (a title word).
+    let everyWordMatches = distinct.allSatisfy { query in
+      entry.haystack.contains(query.word) || entry.description.contains(query.word)
+        || (query.spelled.letters.count >= 4
+          && entry.spellable.contains { query.spelled.isNearMiss(of: $0) })
+    }
+    return everyWordMatches ? .spelling : nil
+  }
+
+  /// `word` without a plural or possessive s and then without an ending that sounds the same
+  /// in "doggy", "doggie" and "doggey": "doggies" and "doggy" both become "dogg". A word that
+  /// would be left under 3 letters is kept as it is.
+  static func foldEnding(_ word: String) -> String {
+    var folded = Substring(word)
+    if folded.hasSuffix("s"), folded.count > 3 { folded = folded.dropLast() }
+    for ending in ["ie", "ey", "y"] where folded.hasSuffix(ending) {
+      let stem = folded.dropLast(ending.count)
+      if stem.count >= 3 { folded = stem }
+      break
+    }
+    return String(folded)
+  }
+
+  /// Whether `a` and `b` are at most `limit` edits apart: letters added, dropped, changed, or
+  /// two neighbours swapped (optimal string alignment). Gives up as soon as a whole row of the
+  /// table is past the limit.
+  static func isWithin(_ limit: Int, _ a: [Unicode.Scalar], _ b: [Unicode.Scalar]) -> Bool {
+    if abs(a.count - b.count) > limit { return false }
+    if a.isEmpty || b.isEmpty { return max(a.count, b.count) <= limit }
+    var beforePrevious = [Int](repeating: 0, count: b.count + 1)
+    var previous = Array(0...b.count)
+    var current = [Int](repeating: 0, count: b.count + 1)
+    for i in 1...a.count {
+      current[0] = i
+      var rowMinimum = i
+      for j in 1...b.count {
+        var cost = min(
+          previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+        if i > 1, j > 1, a[i - 1] == b[j - 2], a[i - 2] == b[j - 1] {
+          cost = min(cost, beforePrevious[j - 2] + 1)
+        }
+        current[j] = cost
+        rowMinimum = min(rowMinimum, cost)
+      }
+      if rowMinimum > limit { return false }
+      (beforePrevious, previous, current) = (previous, current, beforePrevious)
+    }
+    return previous[b.count] <= limit
   }
 
   /// Lowercased, diacritics folded (also æ as "ae", ø as "o", œ as "oe"), apostrophes and

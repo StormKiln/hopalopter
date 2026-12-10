@@ -221,4 +221,152 @@ import Testing
     #expect(ids("---").isEmpty)
     #expect(ids("’").isEmpty)
   }
+
+  // MARK: Spelling-tolerant tier
+
+  private func makeSearch(titles: [String]) -> StorySearch {
+    let episodes = titles.enumerated().map { i, title in
+      Episode(
+        id: "e\(i + 1)", seasonId: "s", number: i + 1, title: title, durationSec: 60,
+        audioPath: "a.m4a", format: .m4a, sizeBytes: 1, sha256: "x", order: i + 1)
+    }
+    return StorySearch(
+      CatalogIndex(
+        Catalog(
+          version: 1, collections: [StoryCollection(id: "c", title: "C", order: 1)],
+          seasons: [
+            Season(id: "s", collectionId: "c", number: 1, title: "S", order: 1, sizeBytes: 1)
+          ],
+          episodes: episodes)))
+  }
+
+  /// e1 Doggie Falls in Love, e2 Doggie’s Magic Wand, e3 The Pumpkin Patch, e4 Sleepy Dog,
+  /// e5 Dogs in Space, e6 The Magnificent Elephant, e7 Doggone It, e8 The Rabbit Hole.
+  private func tolerantIds(_ query: String) -> [String] {
+    makeSearch(titles: [
+      "Doggie Falls in Love", "Doggie’s Magic Wand", "The Pumpkin Patch", "Sleepy Dog",
+      "Dogs in Space", "The Magnificent Elephant", "Doggone It", "The Rabbit Hole",
+    ]).results(for: query).map(\.episode.id)
+  }
+
+  @Test func doggyFindsTheDoggieStories() {
+    // y, ie and ey endings fold together, and so do the plural and possessive s
+    // ("Doggie’s" normalises to "doggies").
+    #expect(tolerantIds("doggy") == ["e1", "e2"])
+    #expect(tolerantIds("doggey") == ["e1", "e2"])
+    #expect(tolerantIds("doggies") == ["e2", "e1"])  // e2 exactly, e1 by spelling
+    // "doggie" is the start of both titles' words: those are exact matches, not tolerant ones.
+    #expect(tolerantIds("doggie") == ["e1", "e2"])
+  }
+
+  @Test func theTolerantTierIsTheLowestRank() {
+    #expect(StorySearchMatch.allCases.last == .spelling)
+    #expect(StorySearchMatch.spelling > StorySearchMatch.description)
+    let titles = ["The Pumpkin Patch", "Pumkin Pie"]
+    // "Pumkin Pie" matches "pumkin" exactly (a title prefix); the other title only by spelling,
+    // although it comes first in the library.
+    let hits = makeSearch(titles: titles).results(for: "pumkin")
+    #expect(hits.map(\.episode.id) == ["e2", "e1"])
+    #expect(hits.map(\.match) == [.titlePrefix, .spelling])
+    // The tolerant tier also comes after a description match.
+    let withDescription = StorySearch(
+      CatalogIndex(
+        Catalog(
+          version: 1, collections: [StoryCollection(id: "c", title: "C", order: 1)],
+          seasons: [
+            Season(id: "s", collectionId: "c", number: 1, title: "S", order: 1, sizeBytes: 1)
+          ],
+          episodes: [
+            .init(
+              id: "typo", seasonId: "s", number: 1, title: "The Pumpkin Patch", durationSec: 1,
+              audioPath: "a", format: .m4a, sizeBytes: 1, sha256: "x", order: 1),
+            .init(
+              id: "desc", seasonId: "s", number: 2, title: "Unrelated",
+              description: "A pumkin grows.", durationSec: 1, audioPath: "a", format: .m4a,
+              sizeBytes: 1, sha256: "x", order: 2),
+          ])))
+    #expect(withDescription.results(for: "pumkin").map(\.episode.id) == ["desc", "typo"])
+  }
+
+  @Test func aMissingWrongOrSwappedLetterIsForgiven() {
+    #expect(tolerantIds("pumkin") == ["e3"])  // one letter missing
+    #expect(tolerantIds("pumpkn") == ["e3"])
+    #expect(tolerantIds("pumpkim") == ["e3"])  // one letter wrong
+    #expect(tolerantIds("pumpkni") == ["e3"])  // two letters swapped
+    #expect(tolerantIds("rabit") == ["e8"])  // 5 letters: one edit is allowed
+  }
+
+  @Test func longWordsAllowTwoEdits() {
+    // 7 letters or more: two edits.
+    #expect(tolerantIds("elefant") == ["e6"])  // "elephant": f for p, and h missing
+    #expect(tolerantIds("magnifasent") == ["e6"])  // two letters wrong
+    #expect(tolerantIds("pmpkin") == ["e3"])  // 6 letters, one edit
+    // Fewer than 7 letters: one edit only.
+    #expect(tolerantIds("pumkim").isEmpty)  // 6 letters, two edits from "pumpkin"
+    #expect(tolerantIds("pumkn").isEmpty)  // 5 letters, two edits
+  }
+
+  @Test func shortQueryWordsMustMatchExactly() {
+    #expect(tolerantIds("dag").isEmpty)  // 3 letters: not "dog"
+    #expect(tolerantIds("wnd").isEmpty)  // not "wand"
+    // The exact tiers are unchanged: a short word still matches by prefix.
+    #expect(tolerantIds("wan") == ["e2"])
+    #expect(tolerantIds("hol") == ["e8"])
+  }
+
+  @Test func shortTitleWordsMustMatchExactly() {
+    // "doggy" never matches the 3-letter "dog" ("Sleepy Dog"), and "dogs" is two edits away
+    // (their folded forms "dogg" and "dog" differ too).
+    #expect(!tolerantIds("doggy").contains("e4"))
+    #expect(!tolerantIds("doggy").contains("e5"))
+    #expect(tolerantIds("dogs") == ["e5"])
+  }
+
+  @Test func everyWordMustMatchExactlyOrTolerantly() {
+    #expect(tolerantIds("doggy love") == ["e1"])  // tolerant, then exact
+    #expect(tolerantIds("love doggy") == ["e1"])
+    #expect(tolerantIds("doggy wand") == ["e2"])
+    #expect(tolerantIds("doggy hole").isEmpty)  // no story has both
+    #expect(tolerantIds("pumkin patch") == ["e3"])
+    #expect(tolerantIds("pumkin xyz").isEmpty)
+    // A short word beside a tolerant one is exact: "in" is in "Falls in Love".
+    #expect(tolerantIds("doggy in") == ["e1"])
+    #expect(tolerantIds("doggy im").isEmpty)
+    // The same misspelt word twice is one word.
+    #expect(tolerantIds("pumkin pumkin") == ["e3"])
+  }
+
+  @Test func tolerantMatchingIgnoresCaseAndPunctuation() {
+    #expect(tolerantIds("DOGGY!") == ["e1", "e2"])
+    #expect(tolerantIds("  Pumkin,  ") == ["e3"])
+  }
+
+  @Test func exactQueriesGainNoNoise() {
+    // The negative cases from above, with the tolerant tier on: still nothing.
+    for query in ["theo", "hero", "arab", "thero", "zebra", "sleepylittle", "rexteaparty"] {
+      #expect(ids(query).isEmpty, "\(query)")
+    }
+    // And exact queries return what they did, in the same order.
+    #expect(ids("doggy") == ["l1-e1", "l1-e2", "l2-e1", "l2-e2"])
+    #expect(ids("dog") == ["l1-e1", "t1-e1", "l1-e2", "l2-e1", "t1-e2", "l2-e2"])
+    #expect(ids("dont") == ["l1-e3"])
+    #expect(ids("trex") == ["l1-e4"])
+    #expect(ids("doggy fox").isEmpty)
+  }
+
+  @Test func aTolerantQueryAgainstTheWholeLibraryIsFast() {
+    // About 470 stories, as the real library: the words are folded when the search is built.
+    let words = ["lantern", "meadow", "pumpkin", "doggie", "elephant", "river", "castle", "moon"]
+    let titles = (0..<470).map { i in
+      "The \(words[i % 8].capitalized) and the \(words[(i / 8) % 8].capitalized) \(i)"
+    }
+    let search = makeSearch(titles: titles)
+    let start = ContinuousClock.now
+    for query in ["pumkin", "elefant moon", "lantren meadw", "zzzzzz", "pumkin lantren castel"] {
+      _ = search.results(for: query)
+    }
+    #expect(ContinuousClock.now - start < .milliseconds(500))
+    #expect(!search.results(for: "pumkin").isEmpty)
+    #expect(search.results(for: "zzzzzz").isEmpty)
+  }
 }

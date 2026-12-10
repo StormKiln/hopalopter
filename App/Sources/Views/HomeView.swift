@@ -29,6 +29,7 @@ struct HomeView: View {
         // In the page, under the greeting: the field stays put while the sections below it
         // give way to the results (so typing never loses focus).
         StorySearchField(text: $search.query, focused: $searchFocused)
+        VoiceStatus()
 
         if search.isSearching {
           SearchResults(dismissKeyboard: { searchFocused = false })
@@ -49,8 +50,11 @@ struct HomeView: View {
       await app.refreshModels()
     }
     .onChange(of: scenePhase) { _, phase in
-      if phase == .active { greetingTick += 1 }
+      if phase == .active { greetingTick += 1 } else { Task { await app.voice.cancel() } }
     }
+    // Leaving Home (another tab, a pushed screen) puts the microphone away.
+    .onDisappear { Task { await app.voice.cancel() } }
+    .announcesVoiceSearch(app)
     .sheet(isPresented: $choosingListeners) {
       WhoListeningView { choosingListeners = false }
         .presentationDragIndicator(.visible)

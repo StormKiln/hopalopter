@@ -52,6 +52,10 @@ import Testing
     if let failure { throw failure }
     calls.append("category")
   }
+  func setListeningCategory() throws {
+    if let failure { throw failure }
+    calls.append("listening")
+  }
   func setActive(_ active: Bool) async throws -> Bool {
     if let failure { throw failure }
     await Task.yield()
@@ -398,6 +402,79 @@ import Testing
     await rig.settle()
     #expect(rig.h.engine.isPlaying)
     #expect(try await rig.h.saved(a, "legends-s1-e01") == 77)
+  }
+
+  // MARK: Listening (voice search)
+
+  @Test func listeningRecordsThenRestoresThePlaybackSession() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    await rig.h.engine.pause()
+    #expect(await rig.controller.beginListening())
+    #expect(rig.controller.isListening)
+    await rig.controller.endListening()
+    #expect(!rig.controller.isListening)
+    // Playback was set up before; listening switches to record; afterwards the playback
+    // category is back and, because the story's session was active, it is active again.
+    #expect(
+      rig.session.calls == [
+        "category", "active:true", "listening", "active:true", "active:false", "category",
+        "active:true",
+      ])
+  }
+
+  @Test func listeningLeavesAnInactiveSessionInactive() async throws {
+    let rig = try await Rig()
+    #expect(await rig.controller.beginListening())
+    await rig.controller.endListening()
+    #expect(rig.session.calls == ["listening", "active:true", "active:false", "category"])
+    // The next story activates it the usual way.
+    await rig.controller.activate()
+    #expect(rig.session.calls.suffix(2) == ["category", "active:true"])
+  }
+
+  @Test func listeningWhileCastingNeverTouchesPlaybackAfterwards() async throws {
+    let rig = try await Rig()
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    #expect(await rig.controller.beginListening())
+    await rig.controller.endListening()
+    #expect(rig.session.calls == ["listening", "active:true", "active:false", "category"])
+  }
+
+  @Test func theSessionIsNotGivenBackWhileListening() async throws {
+    let rig = try await Rig()
+    await rig.h.engine.pause()
+    #expect(await rig.controller.beginListening())
+    await rig.controller.deactivateIfIdle()
+    #expect(rig.session.calls == ["listening", "active:true"])
+  }
+
+  @Test func startingAStoryDuringListeningWinsTheSession() async throws {
+    let rig = try await Rig()
+    #expect(await rig.controller.beginListening())
+    #expect(await rig.controller.activate())  // a story starts (CarPlay, the lock screen)
+    #expect(!rig.controller.isListening)
+    await rig.controller.endListening()  // the late end must not undo the story's session
+    #expect(rig.session.calls == ["listening", "active:true", "category", "active:true"])
+  }
+
+  @Test func listeningThatCannotStartReportsItAndRestoresPlayback() async throws {
+    let rig = try await Rig()
+    rig.session.failure = NSError(domain: "x", code: 1)
+    #expect(await rig.controller.beginListening() == false)
+    #expect(!rig.controller.isListening)
+    rig.session.failure = nil
+    #expect(await rig.controller.activate())  // playback still works
+    #expect(rig.session.calls == ["category", "active:true"])
+  }
+
+  @Test func beginningTwiceAndEndingTwiceAreHarmless() async throws {
+    let rig = try await Rig()
+    #expect(await rig.controller.beginListening())
+    #expect(await rig.controller.beginListening())
+    await rig.controller.endListening()
+    await rig.controller.endListening()
+    #expect(rig.session.calls == ["listening", "active:true", "active:false", "category"])
   }
 
   @Test func stopCancelsSubscriptions() async throws {

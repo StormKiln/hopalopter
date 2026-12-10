@@ -55,6 +55,9 @@ targets:
         # HTTPS only (the sync API and CDN): no non-exempt encryption, so no export-compliance prompt.
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Scan the code from a connected phone to join your family.
+        # Voice search: on-device only, nothing recorded or sent (docs/release.md, Privacy).
+        NSMicrophoneUsageDescription: Magic Woods listens only while the microphone button is on, so a child can say the name of a story to find it. Nothing is recorded or sent anywhere.
+        NSSpeechRecognitionUsageDescription: Magic Woods turns what a child says into words on this device to find the story they asked for. Nothing is saved or sent anywhere.
         # Google Cast discovery (Default Media Receiver, app id CC1AD845).
         NSBonjourServices:
           - _googlecast._tcp

@@ -16,6 +16,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
     let templates = CarPlayTemplates(container: container, interface: interfaceController)
     self.templates = templates
+    container.carPlayConnectionChanged(connected: true)
     templates.connect()
   }
 
@@ -26,6 +27,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     templates?.disconnect()
     templates = nil
     guard let container = AppDelegate.shared?.host.container else { return }
+    container.carPlayConnectionChanged(connected: false)
     // Pause + place saved + sync, like a pause on the phone. The app may be suspended right
     // after the car goes away, so ask for time to finish.
     let app = UIApplication.shared

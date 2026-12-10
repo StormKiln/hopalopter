@@ -83,6 +83,25 @@ File timestamp and disk space APIs are not used (`FileStore` only reads the file
 grep -rn "UserDefaults\|systemUptime\|creationDate\|modificationDate\|contentModificationDate\|attributesOfFileSystem\|volumeAvailableCapacity\|statfs\|stat(" App Packages --include=*.swift | grep -v Tests/
 ```
 
+### Voice search (microphone and speech recognition)
+
+The microphone button on Home listens with `SpeechAnalyzer` / `SpeechTranscriber` (iOS 26+), which
+always recognises **on the device**. Audio goes from the microphone to the recogniser and is dropped;
+the words only reach the search field. Nothing is recorded, stored, logged or sent, so **no new
+collected-data type** is declared in the privacy manifest (data processed only on the device is not
+collected) and the App Privacy answers do not change. The speech model for the language is a system
+download Apple installs once (`AssetInventory`); it carries nothing from this app.
+
+- Info.plist: `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription` (in
+  `project.yml`). `make app-check-plist` and `make app-build-release` fail if either is missing.
+- No new required-reason API: the code uses none (`Task.sleep` and `Date` are not on Apple's list).
+  The grep above still finds only the APIs already in the table.
+- The DEBUG-only fake recogniser (`-FakeSpeech`, `DebugFakeSpeechRecognizer`) is compiled out of
+  Release; `make app-build-release` fails if the binary contains it.
+- First tap asks for the microphone, then speech recognition; a refusal shows "Ask a grown-up to turn
+  on the microphone in Settings" (with an Open Settings button). Voice search is off while CarPlay is
+  showing the app.
+
 ## TestFlight
 
 ```sh
