@@ -7,6 +7,9 @@ public struct CatalogIndex: Sendable {
   private let collectionsByID: [String: StoryCollection]
   private let episodesBySeason: [String: [Episode]]
   private let seasonsByCollection: [String: [Season]]
+  /// Episode ids in library play order (see `nextEpisode`), and each id's position in it.
+  private let playOrder: [String]
+  private let playOrderIndex: [String: Int]
 
   public init(_ catalog: Catalog) {
     episodesByID = Dictionary(catalog.episodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -17,6 +20,18 @@ public struct CatalogIndex: Sendable {
       .mapValues { $0.sorted { ($0.order, $0.number, $0.id) < ($1.order, $1.number, $1.id) } }
     seasonsByCollection = Dictionary(grouping: seasonsByID.values, by: \.collectionId)
       .mapValues { $0.sorted { ($0.order, $0.number, $0.id) < ($1.order, $1.number, $1.id) } }
+    // Every playable story, collection by collection, season by season. Episodes whose season
+    // or collection is missing are left out (they have no place in the order).
+    var order: [String] = []
+    let byOrder = collectionsByID.values.sorted { ($0.order, $0.id) < ($1.order, $1.id) }
+    for collection in byOrder {
+      for season in seasonsByCollection[collection.id] ?? [] {
+        order += (episodesBySeason[season.id] ?? []).map(\.id)
+      }
+    }
+    playOrder = order
+    playOrderIndex = Dictionary(
+      order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
   }
 
   /// All collections, sorted by `order`.
@@ -39,37 +54,17 @@ public struct CatalogIndex: Sendable {
   /// Seasons of a collection, sorted by `order`.
   public func seasons(inCollection id: String) -> [Season] { seasonsByCollection[id] ?? [] }
 
-  /// The next episode in the same season, else the first episode of the next
-  /// non-empty season in the same collection; nil at the collection's end.
+  /// The next story in library order: the next episode in the same season, else the first
+  /// episode of the next non-empty season, else the first episode of the next collection
+  /// (by `order`); nil after the library's last story.
   public func nextEpisode(after id: String) -> Episode? {
-    guard let ep = episode(id), let season = season(ep.seasonId),
-      collection(season.collectionId) != nil
-    else { return nil }
-    let siblings = episodes(inSeason: season.id)
-    if let i = siblings.firstIndex(where: { $0.id == id }), i + 1 < siblings.count {
-      return siblings[i + 1]
-    }
-    let seasons = seasons(inCollection: season.collectionId)
-    guard let s = seasons.firstIndex(where: { $0.id == season.id }) else { return nil }
-    for later in seasons[(s + 1)...] {
-      if let first = episodes(inSeason: later.id).first { return first }
-    }
-    return nil
+    guard let i = playOrderIndex[id], i + 1 < playOrder.count else { return nil }
+    return episodesByID[playOrder[i + 1]]
   }
 
-  /// The previous episode in the same season, else the last episode of the nearest earlier
-  /// non-empty season in the same collection; nil at the collection's start.
+  /// The previous story in library order (the mirror of `nextEpisode`); nil before the first.
   public func previousEpisode(before id: String) -> Episode? {
-    guard let ep = episode(id), let season = season(ep.seasonId),
-      collection(season.collectionId) != nil
-    else { return nil }
-    let siblings = episodes(inSeason: season.id)
-    if let i = siblings.firstIndex(where: { $0.id == id }), i > 0 { return siblings[i - 1] }
-    let seasons = seasons(inCollection: season.collectionId)
-    guard let s = seasons.firstIndex(where: { $0.id == season.id }) else { return nil }
-    for earlier in seasons[..<s].reversed() {
-      if let last = episodes(inSeason: earlier.id).last { return last }
-    }
-    return nil
+    guard let i = playOrderIndex[id], i > 0 else { return nil }
+    return episodesByID[playOrder[i - 1]]
   }
 }

@@ -148,9 +148,13 @@ public protocol LocalFileResolving: Sendable {
   func localURL(for episode: Episode) async -> URL?
 }
 
-/// Asked to fetch a collection's audio the first time one of its stories plays.
+/// Asked to fetch a collection's audio when one of its stories plays.
 @MainActor public protocol CollectionPrefetcher {
+  /// The user chose a story in this collection: fetch it, even if they had removed it.
   func ensureCollection(_ collectionId: String, index: CatalogIndex)
+  /// Playback ran on into this collection by itself: fetch it, unless the user removed it
+  /// (which stays removed; only choosing a story in it brings it back).
+  func prefetchUnlessRemoved(_ collectionId: String, index: CatalogIndex)
 }
 
 /// No downloads: everything streams.

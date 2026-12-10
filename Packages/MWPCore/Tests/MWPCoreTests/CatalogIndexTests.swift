@@ -31,9 +31,14 @@ import Testing
     #expect(idx.nextEpisode(after: "legends-s1-e02")?.id == "legends-s2-e01")
   }
 
-  @Test func stopsAtCollectionEnd() throws {
+  @Test func carriesOnIntoTheNextCollection() throws {
     let idx = try makeIndex()
-    #expect(idx.nextEpisode(after: "legends-s2-e01") == nil)
+    #expect(idx.nextEpisode(after: "legends-s2-e01")?.id == "tales-s1-e01")
+  }
+
+  @Test func stopsAfterTheLibrarysLastStory() throws {
+    let idx = try makeIndex()
+    #expect(idx.nextEpisode(after: "tales-s1-e01") == nil)
   }
 
   @Test func unknownEpisodeIsNil() throws {
@@ -91,6 +96,47 @@ import Testing
     #expect(idx.collection(forEpisode: "orphan") == nil)
     #expect(idx.nextEpisode(after: "l1") == nil)
     #expect(idx.nextEpisode(after: "a")?.id == "b")
+    #expect(idx.nextEpisode(after: "b") == nil)  // the orphans aren't a "next collection"
+  }
+
+  private func col(_ id: String, _ order: Int) -> String {
+    #"{"id":"\#(id)","title":"\#(id)","order":\#(order)}"#
+  }
+
+  private func library(collections: [String], seasons: [String], episodes: [String]) throws
+    -> CatalogIndex
+  {
+    let data = json(
+      """
+      {"version":1,"collections":[\(collections.joined(separator: ","))],
+       "seasons":[\(seasons.joined(separator: ","))],
+       "episodes":[\(episodes.joined(separator: ","))]}
+      """)
+    return CatalogIndex(try Catalog.decode(from: data))
+  }
+
+  @Test func collectionsFollowOrderNotIDOrArrayPosition() throws {
+    // The ids sort the opposite way to `order`, and the array lists them out of order.
+    let idx = try library(
+      collections: [col("a-last", 3), col("m-middle", 2), col("z-first", 1)],
+      seasons: [sn("a1", "a-last", 1), sn("m1", "m-middle", 1), sn("z1", "z-first", 1)],
+      episodes: [ep("a-e1", "a1", 1), ep("m-e1", "m1", 1), ep("z-e1", "z1", 1)])
+    #expect(idx.nextEpisode(after: "z-e1")?.id == "m-e1")
+    #expect(idx.nextEpisode(after: "m-e1")?.id == "a-e1")
+    #expect(idx.nextEpisode(after: "a-e1") == nil)
+    #expect(idx.previousEpisode(before: "a-e1")?.id == "m-e1")
+    #expect(idx.previousEpisode(before: "z-e1") == nil)
+  }
+
+  @Test func theOrderSkipsCollectionsWithNoStories() throws {
+    // "none" has no seasons, "hollow" has only an empty season: neither is stopped at.
+    let idx = try library(
+      collections: [col("one", 1), col("none", 2), col("hollow", 3), col("two", 4)],
+      seasons: [sn("o1", "one", 1), sn("h1", "hollow", 1), sn("t1", "two", 1)],
+      episodes: [ep("o-e1", "o1", 1), ep("t-e1", "t1", 1)])
+    #expect(idx.nextEpisode(after: "o-e1")?.id == "t-e1")
+    #expect(idx.previousEpisode(before: "t-e1")?.id == "o-e1")
+    #expect(idx.nextEpisode(after: "t-e1") == nil)
   }
 
   @Test func skipsEmptySeasons() throws {
@@ -122,7 +168,7 @@ import Testing
     #expect(idx.previousEpisode(before: "legends-s1-e02")?.id == "legends-s1-e01")
     #expect(idx.previousEpisode(before: "legends-s2-e01")?.id == "legends-s1-e02")
     #expect(idx.previousEpisode(before: "legends-s1-e01") == nil)
-    #expect(idx.previousEpisode(before: "tales-s1-e01") == nil)
+    #expect(idx.previousEpisode(before: "tales-s1-e01")?.id == "legends-s2-e01")
     #expect(idx.previousEpisode(before: "gone") == nil)
   }
 

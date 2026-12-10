@@ -46,9 +46,11 @@ this manual run on real hardware before each release that touches Cast or playba
 7. **Stop casting from the chooser.** Cast again, then tap Cast → Stop casting. The phone shows
    the story paused at the speaker's place. Play resumes it on the phone.
 8. **Lock the phone while casting. Required before every TestFlight build.** The Default Media
-   Receiver has no queue of its own, so the app loads the story and the rest of its collection
-   (at most 50 stories, crossing seasons) as a Cast queue. This step proves the speaker goes on
-   by itself while the app is suspended. Use a collection with at least three stories.
+   Receiver has no queue of its own, so the app loads the story and the stories after it
+   (at most 50, crossing seasons and on into the next collection) as a Cast queue. This step
+   proves the speaker goes on by itself while the app is suspended. Use a collection with at
+   least three stories. (To check the next collection too, start from its last story: the
+   speaker should go on into the first story of the next collection.)
    1. Cast, play story 1 and seek to its last 30 s. Lock the phone and leave it locked for at
       least five minutes, so story 1 ends and story 2 plays on, and ideally story 3 starts too.
    2. While it is locked, listen to the speaker (don't touch the phone):

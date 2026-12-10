@@ -5,7 +5,8 @@ import Testing
 @testable import MWPKit
 
 @Suite struct RemoteQueueTests {
-  /// "big" has `perSeason` stories in each of `seasons` seasons; "other" has one story.
+  /// "big" has `perSeason` stories in each of `seasons` seasons; "other" (the next collection,
+  /// and the library's last) has one story and its own artwork.
   static func index(seasons: Int, perSeason: Int) -> CatalogIndex {
     var seasonModels: [Season] = []
     var episodes: [Episode] = []
@@ -33,34 +34,42 @@ import Testing
         version: 1,
         collections: [
           StoryCollection(id: "big", title: "Big", order: 1),
-          StoryCollection(id: "other", title: "Other", order: 2),
+          StoryCollection(id: "other", title: "Other", artwork: "art/other.jpg", order: 2),
         ], seasons: seasonModels, episodes: episodes))
   }
 
   func ids(_ episodes: [Episode]) -> [String] { episodes.map(\.id) }
 
-  @Test func theStoryComesFirstThenTheRestOfTheCollectionInOrder() throws {
+  @Test func theStoryComesFirstThenTheRestOfTheLibraryInOrder() throws {
     let index = Self.index(seasons: 1, perSeason: 5)
     let start = try #require(index.episode("big-s1-e2"))
     #expect(
       ids(RemoteQueue.episodes(startingAt: start, index: index)) == [
-        "big-s1-e2", "big-s1-e3", "big-s1-e4", "big-s1-e5",
+        "big-s1-e2", "big-s1-e3", "big-s1-e4", "big-s1-e5", "other-s1-e1",
       ])
   }
 
-  @Test func theQueueCrossesSeasonsAndStopsAtTheEndOfTheCollection() throws {
+  @Test func theQueueCrossesSeasonsAndCarriesOnIntoTheNextCollection() throws {
     let index = Self.index(seasons: 3, perSeason: 2)
     let start = try #require(index.episode("big-s1-e2"))
     let queue = ids(RemoteQueue.episodes(startingAt: start, index: index))
     #expect(
-      queue == ["big-s1-e2", "big-s2-e1", "big-s2-e2", "big-s3-e1", "big-s3-e2"])
-    #expect(!queue.contains("other-s1-e1"))  // another collection is never queued
+      queue == [
+        "big-s1-e2", "big-s2-e1", "big-s2-e2", "big-s3-e1", "big-s3-e2", "other-s1-e1",
+      ])
   }
 
-  @Test func theLastStoryOfTheCollectionIsAQueueOfOne() throws {
+  @Test func theLastStoryOfTheLibraryIsAQueueOfOne() throws {
+    let index = Self.index(seasons: 2, perSeason: 2)
+    let last = try #require(index.episode("other-s1-e1"))
+    #expect(ids(RemoteQueue.episodes(startingAt: last, index: index)) == ["other-s1-e1"])
+  }
+
+  @Test func theLastStoryOfACollectionIsFollowedByTheNextCollectionsFirst() throws {
     let index = Self.index(seasons: 2, perSeason: 2)
     let last = try #require(index.episode("big-s2-e2"))
-    #expect(ids(RemoteQueue.episodes(startingAt: last, index: index)) == ["big-s2-e2"])
+    #expect(
+      ids(RemoteQueue.episodes(startingAt: last, index: index)) == ["big-s2-e2", "other-s1-e1"])
   }
 
   @Test func theQueueHoldsAtMostFiftyItemsIncludingTheStory() throws {
@@ -88,7 +97,7 @@ import Testing
     let index = Self.index(seasons: 2, perSeason: 2)
     let start = try #require(index.episode("big-s1-e2"))
     let items = RemoteQueue.items(startingAt: start, index: index, endpoint: audioCDN)
-    #expect(items.map(\.episodeId) == ["big-s1-e2", "big-s2-e1", "big-s2-e2"])
+    #expect(items.map(\.episodeId) == ["big-s1-e2", "big-s2-e1", "big-s2-e2", "other-s1-e1"])
     #expect(items[0].url == audioCDN.url(for: "big/s1/e2.m4a"))
     #expect(items[1].url == audioCDN.url(for: "big/s2/e1.m4a"))
     #expect(items.allSatisfy { $0.url.query == "k=k" })
@@ -100,19 +109,33 @@ import Testing
     #expect(items[0].artworkURL == nil)
   }
 
+  @Test func itemsInTheNextCollectionCarryThatCollectionsSubtitleAndArtwork() throws {
+    let index = Self.index(seasons: 1, perSeason: 2)
+    let start = try #require(index.episode("big-s1-e2"))
+    let items = RemoteQueue.items(startingAt: start, index: index, endpoint: audioCDN)
+    #expect(items.map(\.episodeId) == ["big-s1-e2", "other-s1-e1"])
+    // The first story is "Big"; the one after it is "Other", not "Big" carried over.
+    #expect(items[0].subtitle == "Big, season 1")
+    #expect(items[1].subtitle == "Other, season 1")
+    #expect(items[1].title == "Elsewhere")
+    #expect(items[1].url == audioCDN.url(for: "other/e1.mp3"))
+    // No artwork of its own or from its season: the new collection's, not the old one's.
+    #expect(items[1].artworkURL == audioCDN.url(for: "art/other.jpg"))
+  }
+
   @Test func theSleepTimerShapesWhatTheReceiverPlaysAfterTheStory() throws {
     let index = Self.index(seasons: 1, perSeason: 5)
     let start = try #require(index.episode("big-s1-e2"))
     func items(_ timer: SleepTimerMode) -> [AudioQueueItem] {
       RemoteQueue.items(startingAt: start, index: index, endpoint: audioCDN, sleepTimer: timer)
     }
-    #expect(items(.off).map(\.autoplay) == [true, true, true, true])
+    #expect(items(.off).map(\.autoplay) == [true, true, true, true, true])
     // The queue pauses on reaching the story after this one.
-    #expect(items(.endOfStory).map(\.autoplay) == [true, false, true, true])
+    #expect(items(.endOfStory).map(\.autoplay) == [true, false, true, true, true])
     // A phone timer may never run with the app suspended: nothing follows this story.
     #expect(items(.minutes(30)).map(\.episodeId) == ["big-s1-e2"])
-    // At the end of a collection there is nothing to pause at.
-    let last = try #require(index.episode("big-s1-e5"))
+    // At the end of the library there is nothing to pause at.
+    let last = try #require(index.episode("other-s1-e1"))
     #expect(
       RemoteQueue.items(
         startingAt: last, index: index, endpoint: audioCDN, sleepTimer: .endOfStory

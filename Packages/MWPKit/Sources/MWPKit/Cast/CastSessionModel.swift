@@ -51,7 +51,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
 ///   ignored) so a stale or empty SDK position can't move the saved place; the engine keeps
 ///   the last place heard.
 /// - Resumed while the story is on the speaker: the speaker has a queue, so by now it may be on a
-///   later story. If its current item is this story or a later one of the same collection
+///   later story. If its current item is this story or a later one of the queue
 ///   (named by the episode id it carries, else by its URL path; the key may differ), it is
 ///   adopted at the receiver's place and state: every story it finished meanwhile is credited
 ///   once (and a story that ended just now ends here too). Otherwise the story is reloaded on
@@ -341,7 +341,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       engine.activePlayerKind == .remote, engine.current?.id == episode.id, engine.isLoaded,
       let index = catalog.index
     else { return }
-    // The story and the rest of its collection, all under the new key.
+    // The story and the stories after it, all under the new key.
     let items = RemoteQueue.items(
       startingAt: episode, index: index, endpoint: current, sleepTimer: engine.sleepTimer.mode)
     castPlayer.reload(

@@ -75,6 +75,9 @@ import os
   @ObservationIgnored private let outbox: any Outbox
   @ObservationIgnored private let deviceId: @MainActor () -> String
   @ObservationIgnored private let clock: any WallClock
+  /// Whether the device can reach the internet right now. An undownloaded story can't be
+  /// played while it can't.
+  @ObservationIgnored private let isOnline: @MainActor () -> Bool
   @ObservationIgnored private let log = Logger(subsystem: "MWPKit", category: "playback")
 
   /// Last command in the serial queue.
@@ -98,7 +101,8 @@ import os
     player: any AudioPlayer, catalog: CatalogStore, endpoint: any ContentEndpointProvider,
     files: any LocalFileResolving, prefetcher: (any CollectionPrefetcher)?,
     store: any FamilyStore, outbox: any Outbox, deviceId: @escaping @MainActor () -> String,
-    clock: any WallClock, sleepTimer: SleepTimer = SleepTimer()
+    clock: any WallClock, sleepTimer: SleepTimer = SleepTimer(),
+    isOnline: @escaping @MainActor () -> Bool = { true }
   ) {
     self.player = player
     self.localPlayer = player
@@ -111,6 +115,7 @@ import os
     self.deviceId = deviceId
     self.clock = clock
     self.sleepTimer = sleepTimer
+    self.isOnline = isOnline
     player.rate = rate
     sleepTimer.onFire = { [weak self] in await self?.pause() }
     sleepTimer.onChange = { [weak self] in self?.sleepTimerChanged() }
@@ -121,11 +126,12 @@ import os
     player: any AudioPlayer, catalog: CatalogStore, endpoint: any ContentEndpointProvider,
     files: any LocalFileResolving, prefetcher: (any CollectionPrefetcher)?,
     store: any FamilyStore, outbox: any Outbox, deviceId: String, clock: any WallClock,
-    sleepTimer: SleepTimer = SleepTimer()
+    sleepTimer: SleepTimer = SleepTimer(), isOnline: @escaping @MainActor () -> Bool = { true }
   ) {
     self.init(
       player: player, catalog: catalog, endpoint: endpoint, files: files, prefetcher: prefetcher,
-      store: store, outbox: outbox, deviceId: { deviceId }, clock: clock, sleepTimer: sleepTimer)
+      store: store, outbox: outbox, deviceId: { deviceId }, clock: clock, sleepTimer: sleepTimer,
+      isOnline: isOnline)
   }
 
   // MARK: - Public commands (each queued behind the previous one)
@@ -136,11 +142,12 @@ import os
     await enqueue { await self.doPlay(episodeId, ids, reason) }.value
   }
 
-  /// Next story from 0:00 (crossing seasons); does nothing at the collection's end.
+  /// Next story from 0:00 (crossing seasons and collections); does nothing after the library's
+  /// last story.
   public func next() async { await enqueue { await self.doNext() }.value }
 
   /// Restarts the current story when more than 5 s in; otherwise the previous story from 0:00.
-  /// At the first story of a collection, restarts it.
+  /// Before the library's first story, restarts it.
   public func previous() async { await enqueue { await self.doPrevious() }.value }
 
   public func togglePlayPause() async {
@@ -290,7 +297,8 @@ import os
 
   /// The story the current listeners were most recently on, at the place a list tap would
   /// resume. If everyone finished it (saved place 0 and someone has a listen), the next story
-  /// from 0:00 instead, or nil at the end of its collection.
+  /// from 0:00 instead (the first story of the next collection, if that was its last), or nil
+  /// after the library's last story.
   public func continueTarget() async -> (episode: Episode, position: Double)? {
     await enqueue { await self.computeContinueTarget() }.value.map { ($0.episode, $0.position) }
   }
@@ -509,7 +517,10 @@ import os
     // `.startOver` saves the receiver's place right away (a paused story ticks no more).
     await start(
       episode, at: max(0, position), reason: .startOver, listeners: ids, index: index,
-      alreadyCredited: credited, autoplay: playing)
+      alreadyCredited: credited, autoplay: playing,
+      // The speaker's queue may have run on into a collection the user removed: adopting it
+      // must not bring that collection back.
+      userChose: false)
     return isLoaded
   }
 
@@ -618,9 +629,16 @@ import os
 
   private func start(
     _ episode: Episode, at startAt: Double, reason: StartReason, listeners ids: [String],
-    index: CatalogIndex, alreadyCredited: Set<String> = [], autoplay: Bool = true
+    index: CatalogIndex, alreadyCredited: Set<String> = [], autoplay: Bool = true,
+    userChose: Bool? = nil
   ) async {
     // Resolve first: if there's nothing to play, the current story is left exactly as it is.
+    // Offline, a story that isn't downloaded can't be played: say so, rather than loading a
+    // stream that fails (and saving place 0 for a story that never played).
+    if await cannotPlayOffline(episode) {
+      fail(Self.notDownloadedMessage)
+      return
+    }
     guard let url = await resolveURL(for: episode, kind: activePlayerKind) else {
       fail(activePlayerKind == .remote ? Self.castNeedsInternetMessage : Self.notDownloadedMessage)
       return
@@ -671,12 +689,16 @@ import os
       isPlaying = true
     }
 
-    // Choosing a story always asks for its collection (it may have been removed since);
-    // Next / auto-advance only the first time.
-    if let collectionId = index.collection(forEpisode: episode.id)?.id,
-      prefetchedCollections.insert(collectionId).inserted || reason != .sequentialAdvance
-    {
-      prefetcher?.ensureCollection(collectionId, index: index)
+    // Choosing a story always asks for its collection (it may have been removed since, and
+    // choosing a story brings it back). Next / auto-advance only ask the first time, and never
+    // bring back a collection the user removed (the advance may have run on into it).
+    if let collectionId = index.collection(forEpisode: episode.id)?.id {
+      let first = prefetchedCollections.insert(collectionId).inserted
+      if userChose ?? (reason != .sequentialAdvance) {
+        prefetcher?.ensureCollection(collectionId, index: index)
+      } else if first {
+        prefetcher?.prefetchUnlessRemoved(collectionId, index: index)
+      }
     }
   }
 
@@ -743,6 +765,14 @@ import os
         await moveToItem(next)
         playerLost = true  // the speaker's position is the finished story's
       }
+      return
+    }
+    // Offline, the next story may not be downloaded (the story that just ended was the last of
+    // a downloaded collection): stop quietly, as at the library's end. Nothing is started, so no
+    // recorder is made and no place is saved for a story that never played.
+    if let current, let next = catalog.index?.nextEpisode(after: current.id),
+      await cannotPlayOffline(next)
+    {
       return
     }
     await doNext()
@@ -882,6 +912,12 @@ import os
       clock: clock, alreadyCredited: alreadyCredited)
   }
 
+  /// This device is offline and `episode` has no downloaded file, so a local player can't play it.
+  private func cannotPlayOffline(_ episode: Episode) async -> Bool {
+    guard activePlayerKind == .local, !isOnline() else { return false }
+    return await files.localURL(for: episode) == nil
+  }
+
   /// `.local` prefers a downloaded file; `.remote` always streams from the CDN (a receiver
   /// can't open this device's files).
   private func resolveURL(for episode: Episode, kind: PlayerKind) async -> URL? {
@@ -891,12 +927,12 @@ import os
 
   /// What a remote receiver shows: the story title, "Collection, season N" and artwork (the
   /// episode's, else its season's, else its collection's) via the content endpoint, plus, for a
-  /// remote player, the story's id and the rest of its collection (`RemoteQueue`).
+  /// remote player, the story's id and the stories after it (`RemoteQueue`).
   private func metadata(for episode: Episode, kind: PlayerKind) async -> AudioItemMetadata {
     let current = await endpoint.current()
     var meta = Self.itemMetadata(for: episode, index: catalog.index, endpoint: current)
     guard kind == .remote else { return meta }
-    // A receiver plays on through the rest of the collection by itself (it has no queue of its
+    // A receiver plays on through the stories after this one by itself (it has no queue of its
     // own), and names each item in its statuses.
     meta.episodeId = episode.id
     if let index = catalog.index, let current {

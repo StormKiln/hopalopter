@@ -163,20 +163,39 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
       position: target.position,
       artworkURL: catalog.artworkURL(Self.artworkPath(episode, season, collection)))
 
+    // The stories after this one in library order: they may run on into the next collection,
+    // so each tile takes its artwork from its own season and collection.
     var tiles: [StoryTile] = []
-    var tileSeasons: Set<Int> = []
+    var tileSeasons: [Season] = []
     var cursor = episode.id
     while tiles.count < Self.maxUpNext, let next = index.nextEpisode(after: cursor) {
       let nextSeason = index.season(next.seasonId)
-      tileSeasons.insert(nextSeason?.number ?? -1)
+      if let nextSeason { tileSeasons.append(nextSeason) }
+      let nextCollection = nextSeason.flatMap { index.collection($0.collectionId) }
+      // A story in another collection says which ("Tales, story 1").
+      var detail = "Story \(next.number)"
+      if let nextCollection, nextCollection.id != collection.id {
+        detail = "\(StoryText.shortName(nextCollection)), story \(next.number)"
+      }
       tiles.append(
         StoryTile(
-          id: next.id, title: next.title, detail: "Story \(next.number)",
-          artworkURL: catalog.artworkURL(Self.artworkPath(next, nextSeason, collection))))
+          id: next.id, title: next.title, detail: detail,
+          artworkURL: catalog.artworkURL(Self.artworkPath(next, nextSeason, nextCollection))))
       cursor = next.id
     }
     upNext = tiles
-    upNextCaption = tileSeasons.count == 1 ? tileSeasons.first.map { "Season \($0)" } : nil
+    // A caption only when every tile is from one season; a season of another collection than
+    // the story's names its collection too ("Tales, season 1").
+    if let first = tileSeasons.first, tileSeasons.count == tiles.count,
+      tileSeasons.allSatisfy({ $0.id == first.id }),
+      let tileCollection = index.collection(first.collectionId)
+    {
+      upNextCaption =
+        tileCollection.id == collection.id
+        ? "Season \(first.number)" : "\(tileCollection.title), season \(first.number)"
+    } else {
+      upNextCaption = nil
+    }
   }
 
   /// Top stories by listens summed over the current listeners; ties keep story order;

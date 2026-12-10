@@ -6,12 +6,13 @@ import os
 /// `RemoteMediaControlling` over the Cast SDK's `GCKRemoteMediaClient`: a thin adapter, the
 /// logic lives in `CastAudioPlayer`. `CastController` attaches the current session's client.
 ///
-/// A load is a queue: the current story and the rest of its collection (the Default Media
-/// Receiver has no queue of its own, and with the phone locked nothing else could start the next
-/// story). Each item's media information carries its episode id in `customData`; every status
-/// passes back the current item's episode id and queue item id (`RemoteItem`), which is how the
-/// player notices the receiver moving on by itself. The receiver's idle FINISHED between two
-/// queue items is not the end of anything and is not reported as `.ended`.
+/// A load is a queue: the current story and the stories after it, on into the next collection
+/// (the Default Media Receiver has no queue of its own, and with the phone locked nothing else
+/// could start the next story). Each item's media information carries its episode id in
+/// `customData`; every status passes back the current item's episode id and queue item id
+/// (`RemoteItem`), which is how the player notices the receiver moving on by itself. The
+/// receiver's idle FINISHED between two queue items is not the end of anything and is not
+/// reported as `.ended`.
 ///
 /// Which statuses belong to which load (the `itemToken` contract) is `RemoteSessionGate`'s rule:
 /// while a load request is in flight every status is dropped (the receiver may still report the

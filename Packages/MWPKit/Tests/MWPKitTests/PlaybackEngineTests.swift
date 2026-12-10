@@ -147,14 +147,26 @@ final class GatedStore: FamilyStore {
   }
 }
 
+/// A switchable network for `Harness(isOnline:)`.
+@MainActor final class Network {
+  var online: Bool
+  init(online: Bool) { self.online = online }
+}
+
 /// Lets other main-actor tasks run up to their next suspension.
 @MainActor func settle() async {
   for _ in 0..<50 { await Task.yield() }
 }
 
 @MainActor final class FakePrefetcher: CollectionPrefetcher {
+  /// Collections asked for because the user chose a story in them (`ensureCollection`).
   private(set) var calls: [String] = []
+  /// Collections asked for because playback ran on into them (`prefetchUnlessRemoved`).
+  private(set) var softCalls: [String] = []
   func ensureCollection(_ collectionId: String, index: CatalogIndex) { calls.append(collectionId) }
+  func prefetchUnlessRemoved(_ collectionId: String, index: CatalogIndex) {
+    softCalls.append(collectionId)
+  }
 }
 
 @MainActor final class ManualSleepScheduler: SleepScheduling {
@@ -208,7 +220,8 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
   init(
     contentEndpoint: ContentEndpoint? = audioCDN, files: FakeFiles = FakeFiles(),
     endpointProvider: (any ContentEndpointProvider)? = nil,
-    deviceId: @escaping @MainActor () -> String = { "dev" }
+    deviceId: @escaping @MainActor () -> String = { "dev" },
+    isOnline: @escaping @MainActor () -> Bool = { true }
   ) async throws {
     let fixtureDir = try #require(Bundle.module.url(forResource: "catalog", withExtension: "json"))
       .deletingLastPathComponent()
@@ -226,7 +239,7 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
       player: player, catalog: catalog,
       endpoint: endpointProvider ?? FixedProvider(endpoint: contentEndpoint),
       files: files, prefetcher: prefetcher, store: store, outbox: outbox, deviceId: deviceId,
-      clock: TickingClock(), sleepTimer: SleepTimer(scheduler: scheduler))
+      clock: TickingClock(), sleepTimer: SleepTimer(scheduler: scheduler), isOnline: isOnline)
   }
 
   /// Emits events on the current item and waits until the engine has handled them.
@@ -320,13 +333,151 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     #expect(try await h.saved(a, "legends-s1-e01") == 0)
   }
 
-  @Test func collectionEndStops() async throws {
+  /// The last story of a collection carries on into the first story of the next one.
+  @Test func collectionEndCarriesOnIntoTheNextCollection() async throws {
     let h = try await Harness()
+    try await h.seed(a, "tales-s1-e01", 200)  // a saved place there: auto-advance starts at 0
     await h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
     await h.send(.ended)
     #expect(try await h.listens(a, "legends-s2-e01") == 1)
-    #expect(h.player.loads.count == 1)
+    #expect(h.player.loads.count == 2)
+    #expect(h.player.loads.last?.url == audioCDN.url(for: "tales/s1/e01.m4a"))
+    #expect(h.player.loads.last?.startAt == 0)
+    #expect(h.engine.current?.id == "tales-s1-e01")
+    #expect(h.engine.isPlaying)
+    #expect(h.engine.hasNext == false)
+    #expect(try await h.store.state(profileId: a)?.lastEpisodeId == "tales-s1-e01")
+    // The new collection is asked for (downloads) as the advance reaches it, softly: a
+    // collection the user removed stays removed.
+    #expect(h.prefetcher.calls == ["legends"])
+    #expect(h.prefetcher.softCalls == ["tales"])
+    // The receiver-facing subtitle is the new collection's, not the old one's.
+    #expect(h.player.metadatas.last??.subtitle == "Tales, season 1")
+  }
+
+  @Test func advancingIntoACollectionNeverBringsBackOneTheUserRemoved() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
+    await h.send(.ended)  // auto-advance into tales
+    await h.engine.previous()  // back into legends, then on again with Next
+    await h.engine.next()
+    #expect(h.engine.current?.id == "tales-s1-e01")
+    // Only the choice of a story asked for its collection (and un-removed it); the advances
+    // asked softly, once per collection.
+    #expect(h.prefetcher.calls == ["legends"])
+    #expect(h.prefetcher.softCalls == ["tales"])
+    // Choosing a story in it is the user asking for it again.
+    await h.engine.play(episodeId: "tales-s1-e01", listeners: [a], reason: .userSelected)
+    #expect(h.prefetcher.calls == ["legends", "tales"])
+  }
+
+  @Test func adoptingTheSpeakersStoryNeverBringsBackACollectionTheUserRemoved() async throws {
+    let h = try await Harness()
+    await h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)  // relaunch while casting
+    // The speaker's queue ran on into Tales; adopting it is not the user choosing Tales.
+    let adopted = await h.engine.adoptRemote(
+      episodeId: "tales-s1-e01", listeners: [a], position: 30, playing: true)
+    #expect(adopted)
+    #expect(h.prefetcher.calls.isEmpty)
+    #expect(h.prefetcher.softCalls == ["tales"])
+  }
+
+  // MARK: Offline
+
+  /// Only the Legends stories are downloaded (a collection fetched for a car or a plane).
+  private func legendsDownloaded() -> FakeFiles {
+    FakeFiles(files: [
+      "legends-s1-e01": URL(fileURLWithPath: "/tmp/l1e01.m4a"),
+      "legends-s1-e02": URL(fileURLWithPath: "/tmp/l1e02.m4a"),
+      "legends-s2-e01": URL(fileURLWithPath: "/tmp/l2e01.mp3"),
+    ])
+  }
+
+  @Test func offlineTheEndOfADownloadedCollectionStopsQuietlyInsteadOfStreaming() async throws {
+    let h = try await Harness(files: legendsDownloaded(), isOnline: { false })
+    await h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
+    await h.send(.ended)
+    #expect(try await h.listens(a, "legends-s2-e01") == 1)  // finishing still credits
+    #expect(h.player.loads.count == 1)  // nothing was loaded for tales
     #expect(h.engine.current?.id == "legends-s2-e01")
+    #expect(!h.engine.isPlaying)
+    #expect(h.engine.lastError == nil)  // quiet, as at the library's end
+    #expect(try await h.saved(a, "tales-s1-e01") == nil)  // no place 0 for an unplayed story
+    #expect(try await h.store.state(profileId: a)?.lastEpisodeId == "legends-s2-e01")
+  }
+
+  @Test func offlineDownloadedStoriesStillRunOnWithinTheCollection() async throws {
+    let h = try await Harness(files: legendsDownloaded(), isOnline: { false })
+    await h.engine.play(episodeId: "legends-s1-e02", listeners: [a], reason: .userSelected)
+    await h.send(.ended)
+    #expect(h.engine.current?.id == "legends-s2-e01")
+    #expect(h.engine.isPlaying)
+    #expect(h.player.loads.last?.url == URL(fileURLWithPath: "/tmp/l2e01.mp3"))
+  }
+
+  @Test func offlineNextToAnUndownloadedStoryShowsTheNotDownloadedMessage() async throws {
+    let h = try await Harness(files: legendsDownloaded(), isOnline: { false })
+    await h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
+    await h.engine.next()
+    #expect(h.engine.lastError == PlaybackEngine.notDownloadedMessage)
+    #expect(h.engine.current?.id == "legends-s2-e01")
+    #expect(h.engine.isPlaying)  // the story that was playing carries on
+    #expect(h.player.loads.count == 1)
+    #expect(try await h.saved(a, "tales-s1-e01") == nil)
+    // Choosing it from a list says the same.
+    await h.engine.play(episodeId: "tales-s1-e01", listeners: [a], reason: .userSelected)
+    #expect(h.engine.lastError == PlaybackEngine.notDownloadedMessage)
+    #expect(h.player.loads.count == 1)
+  }
+
+  @Test func onlineTheEndOfADownloadedCollectionStreamsTheNextOne() async throws {
+    let h = try await Harness(files: legendsDownloaded(), isOnline: { true })
+    await h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
+    await h.send(.ended)
+    #expect(h.engine.current?.id == "tales-s1-e01")
+    #expect(h.engine.isPlaying)
+    #expect(h.player.loads.last?.url == audioCDN.url(for: "tales/s1/e01.m4a"))
+    #expect(h.engine.lastError == nil)
+    await h.engine.previous()
+    #expect(h.player.loads.last?.url == URL(fileURLWithPath: "/tmp/l2e01.mp3"))
+  }
+
+  @Test func goingBackOnlineLetsTheNextEndStream() async throws {
+    let network = Network(online: false)
+    let h = try await Harness(files: legendsDownloaded(), isOnline: { network.online })
+    await h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
+    network.online = true
+    await h.engine.next()
+    #expect(h.engine.current?.id == "tales-s1-e01")
+    #expect(h.player.loads.last?.url == audioCDN.url(for: "tales/s1/e01.m4a"))
+  }
+
+  @Test func nextAtTheLastStoryOfACollectionStartsTheNextCollection() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
+    #expect(h.engine.hasNext)
+    await h.engine.next()
+    #expect(h.engine.current?.id == "tales-s1-e01")
+    #expect(h.player.loads.last?.startAt == 0)
+  }
+
+  @Test func previousAtTheFirstStoryOfACollectionGoesBackIntoThePreviousOne() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: "tales-s1-e01", listeners: [a], reason: .userSelected)
+    await h.engine.previous()
+    #expect(h.engine.current?.id == "legends-s2-e01")
+    #expect(h.player.loads.last?.startAt == 0)
+  }
+
+  /// The library's very last story: ending it credits once and stops.
+  @Test func libraryEndStops() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: "tales-s1-e01", listeners: [a], reason: .userSelected)
+    #expect(!h.engine.hasNext)
+    await h.send(.ended)
+    #expect(try await h.listens(a, "tales-s1-e01") == 1)
+    #expect(h.player.loads.count == 1)
+    #expect(h.engine.current?.id == "tales-s1-e01")
     #expect(!h.engine.isPlaying)
 
     await h.engine.next()
@@ -496,7 +647,7 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
   }
 
   /// Choosing a story asks for its collection again (it may have been removed meanwhile);
-  /// Next within the collection doesn't.
+  /// Next within the collection doesn't (one that reaches a new collection asks for it once).
   @Test func choosingAStoryEnsuresItsCollectionEachTime() async throws {
     let h = try await Harness()
     await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
@@ -545,7 +696,7 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     #expect(target.position == 0)
   }
 
-  @Test func continueTargetIsNilAfterFinishingCollection() async throws {
+  @Test func continueTargetCarriesOnIntoTheNextCollectionAfterFinishingOne() async throws {
     let h = try await Harness()
     try await h.store.upsert(
       ProfileState(
@@ -553,6 +704,20 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     try await h.store.insert(
       ListenEvent(
         id: UUID(), profileId: a, episodeId: "legends-s2-e01", completedAt: old, deviceId: "x"))
+    await h.engine.changeListeners([a])
+    let target = try #require(await h.engine.continueTarget())
+    #expect(target.episode.id == "tales-s1-e01")
+    #expect(target.position == 0)
+  }
+
+  @Test func continueTargetIsNilAfterFinishingTheLibrary() async throws {
+    let h = try await Harness()
+    try await h.store.upsert(
+      ProfileState(
+        profileId: a, lastEpisodeId: "tales-s1-e01", updatedAt: old, deviceId: "x"))
+    try await h.store.insert(
+      ListenEvent(
+        id: UUID(), profileId: a, episodeId: "tales-s1-e01", completedAt: old, deviceId: "x"))
     await h.engine.changeListeners([a])
     #expect(await h.engine.continueTarget() == nil)
   }

@@ -8,8 +8,8 @@ public enum RemoteQueue {
   /// The most items one queue holds, the current story included.
   public static let maxItems = 50
 
-  /// `episode`, then the rest of its collection in sequence order (crossing seasons), stopping
-  /// at the end of the collection or after `maxItems`.
+  /// `episode`, then the stories after it in library order (crossing seasons and on into the
+  /// next collection), stopping after the library's last story or after `maxItems`.
   public static func episodes(startingAt episode: Episode, index: CatalogIndex) -> [Episode] {
     var queue = [episode]
     while queue.count < maxItems, let next = index.nextEpisode(after: queue[queue.count - 1].id) {
