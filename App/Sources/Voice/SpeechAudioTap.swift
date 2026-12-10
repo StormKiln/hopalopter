@@ -28,22 +28,24 @@ final class SpeechAudioTap: @unchecked Sendable {
 
   /// Converts one buffer for the analyzer. Runs on the audio thread, one buffer at a time.
   func handle(_ buffer: AVAudioPCMBuffer, _ time: AVAudioTime) {
-    let inputs: [AnalyzerInput]? = state.withLockUnchecked { state in
-      guard !state.finished else { return nil }
-      return try? state.converter.convert(buffer, at: time)
+    // Yielded inside the lock: a `finish()` that comes next can't end the input first and drop
+    // this buffer (yielding to an `AsyncStream` doesn't block).
+    state.withLockUnchecked { state in
+      guard !state.finished, let inputs = try? state.converter.convert(buffer, at: time) else {
+        return
+      }
+      for item in inputs { input.yield(item) }
     }
-    for item in inputs ?? [] { input.yield(item) }
   }
 
   /// No more buffers: hands over what the converter still holds and ends the input.
   func finish() {
-    let rest: [AnalyzerInput] = state.withLockUnchecked { state in
-      guard !state.finished else { return [] }
+    state.withLockUnchecked { state in
+      guard !state.finished else { return }
       state.finished = true
-      return (try? state.converter.flush()) ?? []
+      for item in (try? state.converter.flush()) ?? [] { input.yield(item) }
+      input.finish()
     }
-    for item in rest { input.yield(item) }
-    input.finish()
   }
 
   /// The block for `installTap`: `@Sendable`, so it carries no actor isolation.

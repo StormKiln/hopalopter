@@ -42,11 +42,7 @@ import os
     {
       _ = await SpeechAudioTap.requestSpeechAuthorization()
     }
-    let granted = access
-    // The first search would otherwise wait for the language download after the alerts: do it
-    // now, while "Getting ready" is showing. A failure here shows up again when listening starts.
-    if granted == .authorized { _ = try? await Self.languageData() }
-    return granted
+    return access
   }
 
   func start(vocabulary: [String]) -> AsyncStream<SpeechEvent> {
@@ -59,20 +55,33 @@ import os
   }
 
   /// The transcriber for the current language, with its language data installed (a one-time
-  /// system download). Throws `.unavailable` on a device or language without one.
+  /// system download). Throws `.unavailable` on a device or language without one, and `.offline`
+  /// when the download fails. Called only while listening starts, behind its cancellation checks.
   nonisolated static func languageData() async throws -> SpeechTranscriber {
     guard SpeechTranscriber.isAvailable,
       let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current)
     else { throw SpeechFailure.unavailable }
     let transcriber = SpeechTranscriber(
-      locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults],
+      locale: locale, transcriptionOptions: [.etiquetteReplacements], reportingOptions: [.volatileResults],
       attributeOptions: [])
     switch await AssetInventory.status(forModules: [transcriber]) {
     case .unsupported: throw SpeechFailure.unavailable
     case .installed: break
     case .supported, .downloading:
-      if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-        try await request.downloadAndInstall()
+      do {
+        if let request = try await AssetInventory.assetInstallationRequest(
+          supporting: [transcriber])
+        {
+          try await request.downloadAndInstall()
+        }
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        // The download is the only network this needs: a failure here means no internet (or no
+        // room), which a grown-up can fix.
+        Logger(subsystem: "MagicWoods", category: "speech").error(
+          "language data download failed: \(error)")
+        throw SpeechFailure.offline
       }
     @unknown default: throw SpeechFailure.unavailable
     }
@@ -193,7 +202,7 @@ import os
     }
 
     private var transcript: String {
-      [committed, volatile].filter { !$0.isEmpty }.joined(separator: " ")
+      volatile.isEmpty ? committed : committed.isEmpty ? volatile : committed + " " + volatile
     }
 
     /// Stops the microphone and lets the analyzer finish: the last words then arrive, the results

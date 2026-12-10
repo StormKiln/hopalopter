@@ -19,6 +19,8 @@ public enum SpeechFailure: Error, Sendable, Equatable {
   case access(SpeechAccess)
   /// No on-device recogniser to use, or its language data could not be installed.
   case unavailable
+  /// Its language data is a one-time download, and it couldn't be fetched (no internet).
+  case offline
   /// The microphone or the recogniser stopped working part-way.
   case failed
 }

@@ -9,11 +9,12 @@ public enum StorySearchMatch: Int, Sendable, Comparable, CaseIterable {
   case titleWord
   /// Every query word appears somewhere in the title.
   case titleSubstring
+  /// Every query word matches exactly or is a near miss of a title word: a letter missing,
+  /// wrong or swapped, or another ending ("doggy" for "Doggie"). Only found when no title
+  /// matches the query exactly; ranks above a mention in a description.
+  case spelling
   /// Every query word appears in the title or the description, and not all in the title.
   case description
-  /// Every query word matches exactly or is a near miss of a title word: a letter missing,
-  /// wrong or swapped, or another ending ("doggy" for "Doggie").
-  case spelling
 
   public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 }
@@ -39,14 +40,16 @@ public struct StorySearchResult: Sendable, Equatable, Identifiable {
 /// A query with several words matches when every word matches, in any order. Results are
 /// ranked by `StorySearchMatch`, ties in library order (collection, season, episode).
 ///
-/// Last, a spelling-tolerant tier for children (and speech recognition) who get a word nearly
-/// right, used only when no story matches the query exactly: a query word of 4 or more letters
+/// Then a spelling-tolerant tier for children (and speech recognition) who get a word nearly
+/// right, used only when no title matches the query exactly (a story that only mentions the
+/// word in its description doesn't count, and ranks below the near misses): a query word of 4 or more letters
 /// may be one edit away from a title word (two edits from 7 letters), where an edit is a letter
 /// added, dropped, changed or swapped with its neighbour. Endings are folded too, so "doggy",
 /// "doggie", "doggey" and "doggie’s" are the same word. Query words of 3 letters or fewer, and
 /// title words of 3 letters or fewer, only ever match exactly. Every word of the query must
 /// still match, exactly or by spelling. A query that matches anything exactly never also
-/// returns near misses: "moon" does not bring "Noon at the Pond".
+/// returns near misses: "moon" does not bring "Noon at the Pond". A title word’s trailing s (plural or
+/// possessive) may be left out of a near miss, so "bager" finds "Badger’s".
 ///
 /// Build one per catalog (it normalises the library once); `results(for:)` is then cheap
 /// enough to run on every keystroke for a few hundred stories.
@@ -73,10 +76,13 @@ public struct StorySearch: Sendable {
   private struct Spelled: Sendable {
     let letters: [Unicode.Scalar]
     let folded: [Unicode.Scalar]
+    /// The letters without a plural or possessive s ("badgers" is "badger").
+    let stem: [Unicode.Scalar]
 
     init(_ word: String) {
       letters = Array(word.unicodeScalars)
       folded = Array(StorySearch.foldEnding(word).unicodeScalars)
+      stem = word.count > 3 && word.hasSuffix("s") ? Array(letters.dropLast()) : letters
     }
 
     /// 1 edit from 4 letters, 2 from 7.
@@ -85,6 +91,8 @@ public struct StorySearch: Sendable {
     func isNearMiss(of title: Spelled) -> Bool {
       if folded.count >= 3, folded == title.folded { return true }
       return StorySearch.isWithin(allowedEdits, letters, title.letters)
+        || (title.stem.count != title.letters.count
+          && StorySearch.isWithin(allowedEdits, letters, title.stem))
     }
   }
 
@@ -122,8 +130,8 @@ public struct StorySearch: Sendable {
     // Each distinct word once, for the spelling tier: the long query of a thousand "doggy".
     let distinct = Array(Set(words)).map { (word: $0, spelled: Spelled($0)) }
     var hits: [(offset: Int, result: StorySearchResult)] = []
-    func collect(_ match: (Entry) -> StorySearchMatch?) {
-      for (offset, entry) in entries.enumerated() {
+    func collect(skipping skipped: Set<Int> = [], _ match: (Entry) -> StorySearchMatch?) {
+      for (offset, entry) in entries.enumerated() where !skipped.contains(offset) {
         guard let match = match(entry) else { continue }
         hits.append(
           (
@@ -135,8 +143,12 @@ public struct StorySearch: Sendable {
       }
     }
     collect { Self.exactMatch($0, phrase: phrase, words: words) }
-    // Only when nothing is exact: near misses would be noise beside real matches.
-    if hits.isEmpty { collect { Self.spellingMatch($0, distinct: distinct) } }
+    // Near misses would be noise beside a title that matches exactly, but not beside stories
+    // that only mention the word in a description: those stay, below them.
+    if !hits.contains(where: { $0.result.match <= .titleSubstring }) {
+      let exact = Set(hits.map(\.offset))
+      collect(skipping: exact) { Self.spellingMatch($0, distinct: distinct) }
+    }
     // `sorted` isn't guaranteed stable: the offset (library order) is the tie-break.
     hits.sort { ($0.result.match, $0.offset) < ($1.result.match, $1.offset) }
     return hits.map(\.result)

@@ -15,6 +15,8 @@ public enum VoiceSearchState: Sendable, Equatable {
   case deniedSpeech
   case restricted
   case unavailable
+  /// The recogniser's language data has to be downloaded once, and couldn't be.
+  case offline
   /// The microphone or the recogniser stopped working.
   case failed
 
@@ -32,6 +34,7 @@ public enum VoiceSearchState: Sendable, Equatable {
     case .deniedSpeech: "Ask a grown-up to turn on speech recognition in Settings."
     case .restricted: "Voice search is turned off on this device. Ask a grown-up."
     case .unavailable: "Voice search isn\u{2019}t available right now. You can type instead."
+    case .offline: "Voice search needs the internet once to get ready. Ask a grown-up."
     case .failed: "Something went wrong. Tap the microphone to try again."
     }
   }
@@ -53,6 +56,7 @@ public enum VoiceSearchState: Sendable, Equatable {
     switch failure {
     case .access(let access): self.init(access: access)
     case .unavailable: self = .unavailable
+    case .offline: self = .offline
     case .failed: self = .failed
     }
   }
@@ -89,6 +93,8 @@ extension AudioSessionController: ListeningAudio {}
     public var maximum = Duration.seconds(8)
     /// How long to wait for the recogniser's last words once it was told to stop.
     public var grace = Duration.seconds(2)
+    /// The longest to wait for the recogniser to get ready (its language data may download).
+    public var preparing = Duration.seconds(30)
     public init() {}
   }
 
@@ -117,17 +123,16 @@ extension AudioSessionController: ListeningAudio {}
     var maximum: Task<Void, Never>?
     var silence: Task<Void, Never>?
     var grace: Task<Void, Never>?
+    var preparing: Task<Void, Never>?
 
     func cancelTimers() {
+      preparing?.cancel()
       maximum?.cancel()
       silence?.cancel()
       grace?.cancel()
     }
   }
   @ObservationIgnored private var starting: UUID?
-  /// The system's permission alert is up (it makes the app inactive: that is not a reason to
-  /// cancel).
-  @ObservationIgnored private var isRequestingAccess = false
 
   public init(
     search: SearchModel, engine: PlaybackEngine, catalog: CatalogStore,
@@ -159,7 +164,6 @@ extension AudioSessionController: ListeningAudio {}
 
   /// Stops at once and drops the run (the app went to the background, CarPlay connected).
   public func cancel() async {
-    guard !isRequestingAccess else { return }
     starting = nil
     if let session { await finish(session, outcome: .cancelled) }
     if state == .preparing { state = .idle }
@@ -167,18 +171,24 @@ extension AudioSessionController: ListeningAudio {}
 
   // MARK: Starting
 
+  /// True when `attempt` should go no further, after any wait: it was cancelled or replaced, or
+  /// voice search got switched off meanwhile (CarPlay connected), which ends it too.
+  private func abandoned(_ attempt: UUID) -> Bool {
+    if starting == attempt, !isEnabled {
+      starting = nil
+      state = .idle
+    }
+    return starting != attempt
+  }
+
   private func startListening() async {
     guard isEnabled, !state.isActive else { return }
     let attempt = UUID()
     starting = attempt
     state = .preparing
     var access = recognizer.access
-    if access == .notDetermined {
-      isRequestingAccess = true
-      access = await recognizer.requestAccess()
-      isRequestingAccess = false
-    }
-    guard starting == attempt else { return }
+    if access == .notDetermined { access = await recognizer.requestAccess() }
+    guard !abandoned(attempt) else { return }
     guard access == .authorized else {
       starting = nil
       state = VoiceSearchState(access: access)
@@ -187,13 +197,15 @@ extension AudioSessionController: ListeningAudio {}
     // Pause through the engine's own command: the place is saved like any pause. A speaker on
     // Cast pauses too (the room's microphone would hear it).
     if engine.isPlaying { await engine.pause() }
-    guard starting == attempt else { return }
+    guard !abandoned(attempt) else { return }
     guard await audio.beginListening() else {
-      starting = nil
-      state = .failed
+      if !abandoned(attempt) {
+        starting = nil
+        state = .failed
+      }
       return
     }
-    guard starting == attempt else {
+    guard !abandoned(attempt) else {
       await audio.endListening()
       return
     }
@@ -203,7 +215,11 @@ extension AudioSessionController: ListeningAudio {}
     let phrases = catalog.index.map { SpeechVocabulary.phrases(for: $0) } ?? []
     let events = recognizer.start(vocabulary: phrases)
     // Still `.preparing`: the recogniser may need its language data first. The waits start when
-    // it says it is `ready` (the microphone really is on).
+    // it says it is `ready` (the microphone really is on); if it never does, give up.
+    session.preparing = Task { [weak self, sleep, timing] in
+      guard (try? await sleep(timing.preparing)) != nil else { return }
+      await self?.finish(session, outcome: .failure(.failed))
+    }
     session.consumer = Task { [weak self] in
       for await event in events {
         guard let self, self.session === session else { return }
@@ -227,6 +243,7 @@ extension AudioSessionController: ListeningAudio {}
   /// The microphone is running: show it, and start the waits.
   private func becomeReady(_ session: Session) {
     guard self.session === session, !session.stopRequested, state == .preparing else { return }
+    session.preparing?.cancel()
     state = .listening
     armSilenceTimer(session)
     session.maximum = Task { [weak self, sleep, timing] in
@@ -265,10 +282,10 @@ extension AudioSessionController: ListeningAudio {}
   }
 
   private func stopListening() async {
-    if let session {
+    if let session, state == .listening {
       await requestStop(session)
     } else {
-      // Still getting ready: forget the start.
+      // Still getting ready (nothing can have been heard): forget the start.
       await cancel()
     }
   }

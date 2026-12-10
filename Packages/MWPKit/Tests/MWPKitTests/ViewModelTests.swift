@@ -590,6 +590,33 @@ private actor HeldListenStore: FamilyStore {
     }
   }
 
+  @Test func aSpokenTitleThatHasFillerWordsIsSearchedWhole() async throws {
+    let h = try await VMHarness()
+    var next = testCatalog()
+    next.version = 2
+    for (n, title) in ["Rain Dance", "Listen to the Rain"].enumerated() {
+      next.episodes.append(
+        Episode(
+          id: "r\(n + 1)", seasonId: "l2", number: 3 + n, title: title, durationSec: 900,
+          audioPath: "r\(n + 1).m4a", format: .m4a, sizeBytes: 1, sha256: "x", order: 3 + n))
+    }
+    try JSONEncoder().encode(next).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    let m = h.search()
+    // Stripped, "listen to the rain" would be "rain", and "Rain Dance" would come first.
+    m.setVoiceQuery("listen to the rain")
+    #expect(m.rows.map(\.id) == ["r2"])
+    m.query = "rain"
+    #expect(m.rows.map(\.id) == ["r1", "r2"])
+    // Nothing matches the whole phrase: now the words around the name go ("im" among them).
+    m.setVoiceQuery("im looking for rain")
+    #expect(m.rows.isEmpty)
+    m.setVoiceQuery("im rain")
+    #expect(m.rows.map(\.id) == ["r1", "r2"])
+    m.setVoiceQuery("play me the rain please")
+    #expect(m.rows.map(\.id) == ["r1", "r2"])
+  }
+
   @Test func aSpokenQueryOfOnlyFillerWordsIsKeptAsItIs() async throws {
     let h = try await VMHarness()
     let m = h.search()
@@ -1327,40 +1354,105 @@ extension VMHarness {
     await r.model.toggle()
     await eventually { r.speech.starts.count == 1 }
     #expect(r.model.state == .preparing)  // "Getting ready": language data may still load
-    // No wait has started, so a slow download can't end the search before it began.
-    await Task.yield()
-    #expect(r.sleeper.pending.isEmpty)
+    // Only the give-up wait runs: a slow download can't end the search by silence before it began.
+    await eventually { r.sleeper.pending == [.seconds(30)] }
+    #expect(r.sleeper.pending == [.seconds(30)])
     r.speech.emit(.ready)
     await eventually { r.model.state == .listening }
-    await eventually { r.sleeper.pending.contains(.seconds(5)) }
+    await eventually {
+      r.sleeper.pending.contains(.seconds(5)) && r.sleeper.pending.contains(.seconds(8))
+    }
     #expect(r.sleeper.pending.contains(.seconds(8)))
+    #expect(!r.sleeper.pending.contains(.seconds(30)))  // ready: no more giving up
   }
 
-  @Test func tappingWhileGettingReadyStopsWithNothingHeard() async throws {
+  @Test func aRecogniserThatNeverGetsReadyIsGivenUpOn() async throws {
+    let r = try await Rig()
+    r.speech.readyOnStart = false
+    await r.model.toggle()
+    await eventually { r.sleeper.pending == [.seconds(30)] }
+    r.sleeper.fire(.seconds(30))
+    await r.settle()
+    #expect(r.model.state == .failed)
+    #expect(r.audio.calls == ["begin", "end"])  // the session is given back
+    #expect(r.speech.cancels >= 1)
+    // And a late `ready` from it changes nothing.
+    r.speech.emit(.ready)
+    await Task.yield()
+    #expect(r.model.state == .failed)
+  }
+
+  @Test func aFailedLanguageDownloadSaysTheInternetIsNeeded() async throws {
+    let r = try await Rig()
+    r.speech.readyOnStart = false
+    await r.model.toggle()
+    await eventually { r.speech.starts.count == 1 }
+    r.speech.emit(.failed(.offline))
+    await eventually { r.model.state == .offline }
+    #expect(r.model.state == .offline)
+    #expect(r.model.state.message?.contains("internet") == true)
+    #expect(r.audio.calls == ["begin", "end"])
+  }
+
+  @Test func tappingWhileGettingReadyCancelsTheSearch() async throws {
     let r = try await Rig()
     r.speech.readyOnStart = false
     await r.model.toggle()
     await eventually { r.speech.starts.count == 1 }
     await r.model.toggle()
-    await r.settle()
-    #expect(r.model.state == .heardNothing)
+    #expect(r.model.state == .idle)  // nothing was heard: no "I didn't hear anything"
     #expect(r.audio.calls == ["begin", "end"])
+    #expect(r.speech.cancels >= 1)
+    r.speech.emit(.ready)  // a late ready from the cancelled run does nothing
+    await Task.yield()
+    #expect(r.model.state == .idle)
   }
 
-  @Test func theSystemPermissionAlertDoesNotCancelTheFirstSearch() async throws {
+  @Test func aCancelDuringTheAccessRequestEndsTheAttemptAndTheMicNeverStarts() async throws {
     let r = try await Rig()
     r.speech.access = .notDetermined
     r.speech.holdsAccessRequest = true
     let tap = Task { await r.model.toggle() }
     await eventually { r.speech.isAskingForAccess }
-    // The alert makes the app inactive: Home asks to cancel, which must not end the search.
-    await r.model.cancel()
     #expect(r.model.state == .preparing)
+    // Stop, the background, CarPlay connecting, the view going away: all end up here.
+    await r.model.cancel()
+    #expect(r.model.state == .idle)
     r.speech.releaseAccessRequest()
     await tap.value
-    await eventually { r.model.state == .listening }
-    #expect(r.model.state == .listening)
-    #expect(r.audio.calls == ["begin"])
+    #expect(r.model.state == .idle)
+    #expect(r.speech.starts.isEmpty)
+    #expect(r.audio.calls.isEmpty)  // the story was not paused, the session not touched
+  }
+
+  @Test func tappingStopDuringTheAccessRequestEndsTheAttempt() async throws {
+    let r = try await Rig()
+    r.speech.access = .notDetermined
+    r.speech.holdsAccessRequest = true
+    let tap = Task { await r.model.toggle() }
+    await eventually { r.speech.isAskingForAccess }
+    await r.model.toggle()
+    r.speech.releaseAccessRequest()
+    await tap.value
+    #expect(r.model.state == .idle)
+    #expect(r.speech.starts.isEmpty)
+  }
+
+  @Test func carPlayConnectingDuringTheAccessRequestEndsTheAttempt() async throws {
+    let r = try await Rig()
+    final class Flag { var on = false }
+    let carPlay = Flag()
+    r.model.isCarPlayActive = { carPlay.on }
+    r.speech.access = .notDetermined
+    r.speech.holdsAccessRequest = true
+    let tap = Task { await r.model.toggle() }
+    await eventually { r.speech.isAskingForAccess }
+    carPlay.on = true  // connected, and nothing cancelled yet: the attempt still must not go on
+    r.speech.releaseAccessRequest()
+    await tap.value
+    #expect(r.model.state == .idle)
+    #expect(r.speech.starts.isEmpty)
+    #expect(r.audio.calls.isEmpty)
   }
 
   @Test func aMessageCanBeDismissedButListeningCannot() async throws {

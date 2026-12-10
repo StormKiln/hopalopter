@@ -266,8 +266,8 @@ import Testing
   }
 
   @Test func theSpellingTierIsLastAndOnlyForWhenNothingMatchesExactly() {
-    #expect(StorySearchMatch.allCases.last == .spelling)
-    #expect(StorySearchMatch.spelling > StorySearchMatch.description)
+    #expect(StorySearchMatch.spelling > StorySearchMatch.titleSubstring)
+    #expect(StorySearchMatch.spelling < StorySearchMatch.description)
     // "Pumkin Pie" matches "pumkin" exactly (a title prefix): the near miss "Pumpkin" is left out.
     let hits = makeSearch(titles: ["The Pumpkin Patch", "Pumkin Pie"]).results(for: "pumkin")
     #expect(hits.map(\.episode.id) == ["e2"])
@@ -276,6 +276,39 @@ import Testing
     let near = makeSearch(titles: ["The Pumpkin Patch", "Pumpkin Galore", "Unrelated"])
     #expect(near.results(for: "pumkin").map(\.episode.id) == ["e1", "e2"])
     #expect(near.results(for: "pumkin").map(\.match) == [.spelling, .spelling])
+  }
+
+  @Test func aDescriptionMentionDoesNotHideTheSpellingNeighbours() {
+    // "doggy" is only in the third story's description: the Doggie titles still come first.
+    let episodes = [
+      ("Doggie Falls in Love", nil),
+      ("Doggie’s Magic Wand", nil),
+      ("The Quiet Pond", "Where the doggy drinks at dusk."),
+    ].enumerated().map { i, entry in
+      Episode(
+        id: "e\(i + 1)", seasonId: "s", number: i + 1, title: entry.0, description: entry.1,
+        durationSec: 60, audioPath: "a.m4a", format: .m4a, sizeBytes: 1, sha256: "x",
+        order: i + 1)
+    }
+    let search = StorySearch(
+      CatalogIndex(
+        Catalog(
+          version: 1, collections: [StoryCollection(id: "c", title: "C", order: 1)],
+          seasons: [
+            Season(id: "s", collectionId: "c", number: 1, title: "S", order: 1, sizeBytes: 1)
+          ],
+          episodes: episodes)))
+    let hits = search.results(for: "doggy")
+    #expect(hits.map(\.episode.id) == ["e1", "e2", "e3"])
+    #expect(hits.map(\.match) == [.spelling, .spelling, .description])
+    // A title that matches exactly still keeps the near misses out.
+    #expect(search.results(for: "doggie").map(\.episode.id) == ["e1", "e2"])
+  }
+
+  @Test func aTrailingSIsSetAsideForNearMisses() {
+    let search = makeSearch(titles: ["The Badger’s Hat", "Rabbit Hole"])
+    #expect(search.results(for: "bager").map(\.episode.id) == ["e1"])
+    #expect(search.results(for: "badgrs").map(\.episode.id) == ["e1"])
   }
 
   @Test func aWordThatMatchesExactlyBringsNoNeighbours() {
