@@ -11,6 +11,8 @@ import Testing
   let e01 = "legends-s1-e01"
   let e02 = "legends-s1-e02"
   let s2e01 = "legends-s2-e01"
+  /// The library's last story: the only one of the second (last) collection.
+  let t01 = "tales-s1-e01"
 
   func listenOps(_ h: Harness) async throws -> Int {
     try await h.outbox.pending(limit: .max).filter {
@@ -33,7 +35,7 @@ import Testing
 
   // MARK: What is loaded
 
-  @Test func theLocalPlayerGetsNoQueueTheRemoteOneGetsTheRestOfTheCollection() async throws {
+  @Test func theLocalPlayerGetsNoQueueTheRemoteOneGetsTheRestOfTheLibrary() async throws {
     let h = try await Harness()
     let remote = await casting(h)
     #expect(h.player.metadatas.last??.upcoming.isEmpty == true)
@@ -41,17 +43,36 @@ import Testing
 
     let meta = try #require(remote.metadatas.last ?? nil)
     #expect(meta.episodeId == e01)
-    #expect(meta.upcoming.map(\.episodeId) == [e02, s2e01])  // crosses seasons, stops at the end
+    // Crosses seasons, then into the next collection; stops after the library's last story.
+    #expect(meta.upcoming.map(\.episodeId) == [e02, s2e01, t01])
     #expect(
       meta.upcoming.map(\.url) == [
         audioCDN.url(for: "legends/s1/e02.m4a"), audioCDN.url(for: "legends/s2/e01.mp3"),
+        audioCDN.url(for: "tales/s1/e01.m4a"),
       ])
     #expect(
       meta.upcoming.map(\.title) == [
-        "The Pumpkin of Magic Woods (Part II)", "Return",
+        "The Pumpkin of Magic Woods (Part II)", "Return", "A Tale",
       ])
-    #expect(meta.upcoming.last?.subtitle == "Legends of Magic Woods, season 2")
-    #expect(meta.upcoming.last?.artworkURL == audioCDN.url(for: "art/s2e01.jpg"))
+    #expect(meta.upcoming[1].subtitle == "Legends of Magic Woods, season 2")
+    #expect(meta.upcoming[1].artworkURL == audioCDN.url(for: "art/s2e01.jpg"))
+  }
+
+  /// The story in the next collection is shown as its own: its collection's name and artwork,
+  /// not the legends it follows.
+  @Test func theQueueIntoTheNextCollectionCarriesThatCollectionsSubtitleAndArtwork() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: s2e01, listeners: [a], reason: .userSelected)
+    let remote = FakeAudioPlayer()
+    await h.engine.switchPlayer(to: remote, kind: .remote)
+    let meta = try #require(remote.metadatas.last ?? nil)
+    #expect(meta.subtitle == "Legends of Magic Woods, season 2")
+    let next = try #require(meta.upcoming.first)
+    #expect(meta.upcoming.map(\.episodeId) == [t01])
+    #expect(next.title == "A Tale")
+    #expect(next.subtitle == "Tales, season 1")
+    // Tales has no artwork, and the story has none: nothing, not the legends' picture.
+    #expect(next.artworkURL == nil)
   }
 
   @Test func everyRemoteStartCarriesAQueueFromThatStory() async throws {
@@ -59,9 +80,12 @@ import Testing
     let remote = await casting(h)
     await h.engine.next()
     #expect(remote.metadatas.last??.episodeId == e02)
-    #expect(remote.metadatas.last??.upcoming.map(\.episodeId) == [s2e01])
+    #expect(remote.metadatas.last??.upcoming.map(\.episodeId) == [s2e01, t01])
     await h.engine.play(episodeId: s2e01, listeners: [a], reason: .startOver)
     #expect(remote.metadatas.last??.episodeId == s2e01)
+    #expect(remote.metadatas.last??.upcoming.map(\.episodeId) == [t01])
+    await h.engine.play(episodeId: t01, listeners: [a], reason: .startOver)
+    #expect(remote.metadatas.last??.episodeId == t01)
     #expect(remote.metadatas.last??.upcoming.isEmpty == true)
   }
 
@@ -135,7 +159,23 @@ import Testing
     #expect(try await h.listens(a, e02) == 1)
     #expect(try await h.listens(a, s2e01) == 0)
     #expect(h.engine.current?.id == s2e01)
+    #expect(h.engine.hasNext)  // the next collection's first story
+  }
+
+  @Test func theReceiverCarriesOnFromACollectionsLastStoryIntoTheNextCollection() async throws {
+    let h = try await Harness()
+    let remote = await casting(h)
+    await send(
+      remote, .itemChanged(episodeId: e02, finished: true),
+      .itemChanged(episodeId: s2e01, finished: true), .itemChanged(episodeId: t01, finished: true)
+    )
+    #expect(try await h.listens(a, e01) == 1)
+    #expect(try await h.listens(a, e02) == 1)
+    #expect(try await h.listens(a, s2e01) == 1)
+    #expect(try await h.listens(a, t01) == 0)
+    #expect(h.engine.current?.id == t01)
     #expect(!h.engine.hasNext)
+    #expect(remote.loads.count == 1)  // the receiver's own queue, no new load
   }
 
   @Test func theLastStoryEndingStillCreditsOnceAndStops() async throws {
@@ -143,12 +183,25 @@ import Testing
     let remote = await casting(h)
     await send(
       remote, .itemChanged(episodeId: e02, finished: true),
-      .itemChanged(episodeId: s2e01, finished: true))
+      .itemChanged(episodeId: s2e01, finished: true), .itemChanged(episodeId: t01, finished: true)
+    )
+    await send(remote, .time(290), .ended)
+    #expect(try await h.listens(a, t01) == 1)
+    #expect(!h.engine.isLoaded)
+    #expect(remote.loads.count == 1)  // the end of the library: nothing to load
+    #expect(try await listenOps(h) == 4)
+  }
+
+  @Test func theLastStoryOfACollectionEndingOnTheReceiverLoadsTheNextCollection() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: s2e01, listeners: [a], reason: .userSelected)
+    let remote = FakeAudioPlayer()
+    await h.engine.switchPlayer(to: remote, kind: .remote)
     await send(remote, .time(590), .ended)
     #expect(try await h.listens(a, s2e01) == 1)
-    #expect(!h.engine.isLoaded)
-    #expect(remote.loads.count == 1)  // the end of the collection: nothing to load
-    #expect(try await listenOps(h) == 3)
+    #expect(h.engine.current?.id == t01)
+    #expect(remote.loads.last == .init(url: audioCDN.url(for: "tales/s1/e01.m4a"), startAt: 0))
+    #expect(remote.metadatas.last??.subtitle == "Tales, season 1")
   }
 
   @Test func aSkippedOverStoryIsCreditedForEveryListener() async throws {
@@ -229,7 +282,7 @@ import Testing
     await send(remote, .time(100), .ended)
     #expect(h.engine.current?.id == e02)
     #expect(remote.loads.last == .init(url: audioCDN.url(for: "legends/s1/e02.m4a"), startAt: 0))
-    #expect(remote.metadatas.last??.upcoming.map(\.episodeId) == [s2e01])
+    #expect(remote.metadatas.last??.upcoming.map(\.episodeId) == [s2e01, t01])
     #expect(try await h.listens(a, e01) == 1)
   }
 
@@ -247,7 +300,7 @@ import Testing
     #expect(h.engine.position == 120)
     #expect(h.engine.isPlaying)
     #expect(remote.loads == [.init(url: audioCDN.url(for: "legends/s1/e02.m4a"), startAt: 120)])
-    #expect(remote.metadatas.last??.upcoming.map(\.episodeId) == [s2e01])
+    #expect(remote.metadatas.last??.upcoming.map(\.episodeId) == [s2e01, t01])
     #expect(try await h.saved(a, e02) == 120)
     #expect(try await listenOps(h) == 0)
   }
@@ -361,7 +414,7 @@ import Testing
     h.engine.sleepTimer.set(.endOfStory)
     let remote = FakeAudioPlayer()
     await h.engine.switchPlayer(to: remote, kind: .remote)
-    #expect(remote.metadatas.last??.upcoming.map(\.autoplay) == [false, true])
+    #expect(remote.metadatas.last??.upcoming.map(\.autoplay) == [false, true, true])
     #expect(h.player.upcomingUpdates.isEmpty)
 
     h.engine.sleepTimer.set(.minutes(15))
@@ -376,8 +429,8 @@ import Testing
 
     h.engine.sleepTimer.set(.endOfStory)
     await h.engine.flush()
-    #expect(remote.upcomingUpdates.last?.map(\.autoplay) == [false, true])
-    #expect(remote.upcomingUpdates.last?.map(\.episodeId) == [e02, s2e01])
+    #expect(remote.upcomingUpdates.last?.map(\.autoplay) == [false, true, true])
+    #expect(remote.upcomingUpdates.last?.map(\.episodeId) == [e02, s2e01, t01])
 
     h.engine.sleepTimer.set(.minutes(30))
     await h.engine.flush()
@@ -385,7 +438,7 @@ import Testing
 
     h.engine.sleepTimer.set(.off)
     await h.engine.flush()
-    #expect(remote.upcomingUpdates.last?.map(\.autoplay) == [true, true])
+    #expect(remote.upcomingUpdates.last?.map(\.autoplay) == [true, true, true])
     #expect(remote.upcomingUpdates.count == 3)
   }
 
@@ -398,7 +451,7 @@ import Testing
     await h.engine.flush()
     #expect(!h.engine.isPlaying)
     #expect(remote.pauseCount >= 1)
-    #expect(remote.upcomingUpdates.last?.map(\.episodeId) == [e02, s2e01])
+    #expect(remote.upcomingUpdates.last?.map(\.episodeId) == [e02, s2e01, t01])
     // Paused before the queue was updated: the update can't start playback.
     #expect(remote.playingAtUpdates.last == false)
   }

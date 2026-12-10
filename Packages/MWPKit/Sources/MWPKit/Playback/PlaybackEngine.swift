@@ -136,11 +136,12 @@ import os
     await enqueue { await self.doPlay(episodeId, ids, reason) }.value
   }
 
-  /// Next story from 0:00 (crossing seasons); does nothing at the collection's end.
+  /// Next story from 0:00 (crossing seasons and collections); does nothing after the library's
+  /// last story.
   public func next() async { await enqueue { await self.doNext() }.value }
 
   /// Restarts the current story when more than 5 s in; otherwise the previous story from 0:00.
-  /// At the first story of a collection, restarts it.
+  /// Before the library's first story, restarts it.
   public func previous() async { await enqueue { await self.doPrevious() }.value }
 
   public func togglePlayPause() async {
@@ -290,7 +291,8 @@ import os
 
   /// The story the current listeners were most recently on, at the place a list tap would
   /// resume. If everyone finished it (saved place 0 and someone has a listen), the next story
-  /// from 0:00 instead, or nil at the end of its collection.
+  /// from 0:00 instead (the first story of the next collection, if that was its last), or nil
+  /// after the library's last story.
   public func continueTarget() async -> (episode: Episode, position: Double)? {
     await enqueue { await self.computeContinueTarget() }.value.map { ($0.episode, $0.position) }
   }
@@ -891,12 +893,12 @@ import os
 
   /// What a remote receiver shows: the story title, "Collection, season N" and artwork (the
   /// episode's, else its season's, else its collection's) via the content endpoint, plus, for a
-  /// remote player, the story's id and the rest of its collection (`RemoteQueue`).
+  /// remote player, the story's id and the stories after it (`RemoteQueue`).
   private func metadata(for episode: Episode, kind: PlayerKind) async -> AudioItemMetadata {
     let current = await endpoint.current()
     var meta = Self.itemMetadata(for: episode, index: catalog.index, endpoint: current)
     guard kind == .remote else { return meta }
-    // A receiver plays on through the rest of the collection by itself (it has no queue of its
+    // A receiver plays on through the stories after this one by itself (it has no queue of its
     // own), and names each item in its statuses.
     meta.episodeId = episode.id
     if let index = catalog.index, let current {

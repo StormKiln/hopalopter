@@ -432,15 +432,21 @@ import Testing
 
   let e02CDN = audioCDN.url(for: "legends/s1/e02.m4a")
   let s2e01CDN = audioCDN.url(for: "legends/s2/e01.mp3")
+  let t01CDN = audioCDN.url(for: "tales/s1/e01.m4a")
   func item(_ id: String, _ itemId: Int) -> RemoteItem { RemoteItem(episodeId: id, itemId: itemId) }
 
-  @Test func handoverLoadsAQueueOfTheRestOfTheCollection() async throws {
+  @Test func handoverLoadsAQueueOfTheRestOfTheLibrary() async throws {
     let rig = try await Rig()
     await rig.playLocally(at: 300)
     await rig.send(.started(deviceName: "Living Room"))
     let queue = try #require(rig.remote.queues.last)
-    #expect(queue.map(\.episodeId) == ["legends-s1-e01", "legends-s1-e02", "legends-s2-e01"])
-    #expect(queue.map(\.url) == [e01CDN, e02CDN, s2e01CDN])
+    // Crosses the season, then the collection (Tales is the last story of the library).
+    #expect(
+      queue.map(\.episodeId) == [
+        "legends-s1-e01", "legends-s1-e02", "legends-s2-e01", "tales-s1-e01",
+      ])
+    #expect(queue.map(\.url) == [e01CDN, e02CDN, s2e01CDN, t01CDN])
+    #expect(queue.last?.subtitle == "Tales, season 1")
     #expect(rig.remote.loads.last?.startAt == 300)
     #expect(rig.remote.loads.count == 1)
   }
@@ -450,10 +456,13 @@ import Testing
     await rig.playLocally(at: 300)
     await rig.send(.started(deviceName: "Living Room"))
     await rig.h.engine.next()
-    #expect(rig.remote.queues.last?.map(\.episodeId) == ["legends-s1-e02", "legends-s2-e01"])
+    #expect(
+      rig.remote.queues.last?.map(\.episodeId) == [
+        "legends-s1-e02", "legends-s2-e01", "tales-s1-e01",
+      ])
     await rig.h.engine.play(
       episodeId: "legends-s1-e01", listeners: [a], reason: .startOver)
-    #expect(rig.remote.queues.last?.count == 3)
+    #expect(rig.remote.queues.last?.count == 4)
     #expect(rig.remote.loads.last?.startAt == 0)
   }
 
@@ -483,13 +492,26 @@ import Testing
 
   @Test func theLastStoryEndingOnTheSpeakerIsCreditedOnce() async throws {
     let rig = try await Rig()
+    await rig.h.engine.play(episodeId: "tales-s1-e01", listeners: [a], reason: .startOver)
+    await rig.send(.started(deviceName: "Living Room"))
+    await rig.report(.playing(100), item: item("tales-s1-e01", 1))
+    await rig.report(.ended, item: item("tales-s1-e01", 1))
+    await rig.report(.ended, item: item("tales-s1-e01", 1))
+    #expect(try await rig.h.listens(a, "tales-s1-e01") == 1)
+    #expect(rig.remote.loads.count == 1)
+  }
+
+  @Test func aCollectionsLastStoryEndingOnTheSpeakerCarriesOnIntoTheNextCollection() async throws {
+    let rig = try await Rig()
     await rig.h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .startOver)
     await rig.send(.started(deviceName: "Living Room"))
-    await rig.report(.playing(100), item: item("legends-s2-e01", 1))
-    await rig.report(.ended, item: item("legends-s2-e01", 1))
-    await rig.report(.ended, item: item("legends-s2-e01", 1))
+    #expect(rig.remote.queues.last?.map(\.episodeId) == ["legends-s2-e01", "tales-s1-e01"])
+    // The receiver moves on to the next collection's story by itself.
+    await rig.report(.playing(590), item: item("legends-s2-e01", 1))
+    await rig.report(.playing(0), item: item("tales-s1-e01", 2))
+    #expect(rig.h.engine.current?.id == "tales-s1-e01")
     #expect(try await rig.h.listens(a, "legends-s2-e01") == 1)
-    #expect(rig.remote.loads.count == 1)
+    #expect(rig.remote.loads.count == 1)  // the queue did it, no new load
   }
 
   @Test func resumeAdoptsTheItemTheSpeakerMovedTo() async throws {
@@ -580,7 +602,10 @@ import Testing
     #expect(rig.h.engine.isPlaying)
     #expect(rig.remote.loads.last?.startAt == 120)
     #expect(rig.remote.isPlaying)
-    #expect(rig.remote.queues.last?.map(\.episodeId) == ["legends-s1-e02", "legends-s2-e01"])
+    #expect(
+      rig.remote.queues.last?.map(\.episodeId) == [
+        "legends-s1-e02", "legends-s2-e01", "tales-s1-e01",
+      ])
     #expect(try await rig.h.saved(a, "legends-s1-e02") == 120)  // the place is saved on adopt
     #expect(try await rig.h.listens(a, "legends-s1-e01") == 0)
     #expect(rig.h.player.loads.isEmpty)
@@ -725,7 +750,7 @@ import Testing
     rig.provider.set(rotated)
     await rig.send(.audioKeyChanged)
     let queue = try #require(rig.remote.queues.last)
-    #expect(queue.map(\.episodeId) == ["legends-s1-e02", "legends-s2-e01"])
+    #expect(queue.map(\.episodeId) == ["legends-s1-e02", "legends-s2-e01", "tales-s1-e01"])
     #expect(queue.allSatisfy { $0.url.query == "k=k2" })
     #expect(rig.remote.loads.last?.startAt == 60)
   }
@@ -784,7 +809,10 @@ import Testing
     await rig.send(.audioKeyChanged)
     let queue = try #require(rig.remote.queues.last)
     #expect(queue.map(\.autoplay).dropFirst().first == false)
-    #expect(queue.map(\.episodeId) == ["legends-s1-e01", "legends-s1-e02", "legends-s2-e01"])
+    #expect(
+      queue.map(\.episodeId) == [
+        "legends-s1-e01", "legends-s1-e02", "legends-s2-e01", "tales-s1-e01",
+      ])
   }
 
   @Test func resumeWithAnotherSendersQueueOfTheSameStoriesIsNotFollowed() async throws {
@@ -812,10 +840,10 @@ import Testing
     // The speaker played through the whole queue meanwhile: its first status is FINISHED on the
     // last item.
     let media = ReceiverMedia(
-      url: s2e01CDN, status: .ended, item: rig.own("legends-s2-e01", 3))
+      url: t01CDN, status: .ended, item: rig.own("tales-s1-e01", 4))
     await rig.send(.receiverReported(media))
     await rig.h.engine.flush()
-    for story in ["legends-s1-e01", "legends-s1-e02", "legends-s2-e01"] {
+    for story in ["legends-s1-e01", "legends-s1-e02", "legends-s2-e01", "tales-s1-e01"] {
       #expect(try await rig.h.listens(a, story) == 1)
     }
     #expect(rig.remote.loads.count == 1)  // no stale reload

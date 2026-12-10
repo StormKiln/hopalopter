@@ -246,7 +246,7 @@ func testImage() -> PlatformImage {
 
   @Test func commandsReportWhenTheEngineWouldDoNothing() async throws {
     let rig = try await Rig()
-    await rig.play("tales-s1-e01")  // the only story of its collection
+    await rig.play("tales-s1-e01")  // the last story of the library
     #expect(rig.commands.fire(.nextTrack) == .noSuchContent)
     await rig.h.send(.ended)
     #expect(!rig.h.engine.isLoaded)
@@ -307,7 +307,10 @@ func testImage() -> PlatformImage {
     await rig.play("legends-s1-e02")
     #expect(rig.commands.enabled[.nextTrack] == true)
     #expect(rig.commands.enabled[.previousTrack] == true)
-    await rig.play("legends-s2-e01")  // last story of the collection
+    await rig.play("legends-s2-e01")  // last story of its collection: the next one follows
+    #expect(rig.commands.enabled[.nextTrack] == true)
+    #expect(rig.commands.enabled[.previousTrack] == true)
+    await rig.play("tales-s1-e01")  // the library's last story; the previous collection's before it
     #expect(rig.commands.enabled[.nextTrack] == false)
     #expect(rig.commands.enabled[.previousTrack] == true)
   }

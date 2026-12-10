@@ -95,8 +95,8 @@ import UIKit
 
   private var lastSleepMode: SleepTimerMode = .off
 
-  /// Deactivates the session when playback stopped by itself: the collection ended (nothing
-  /// left loaded) or the sleep timer fired. A user pause keeps it, so resuming is instant.
+  /// Deactivates the session when playback stopped by itself: the library's last story ended
+  /// (nothing left loaded) or the sleep timer fired. A user pause keeps it, so resuming is instant.
   private func observeStops() {
     withObservationTracking {
       _ = engine.isPlaying

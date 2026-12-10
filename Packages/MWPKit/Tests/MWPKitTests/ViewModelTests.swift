@@ -342,14 +342,33 @@ private actor HeldListenStore: FamilyStore {
     #expect(m.upNextCaption == "Season 1")
   }
 
-  @Test func upNextCrossesSeasonsAndEnds() async throws {
+  @Test func upNextCrossesSeasonsAndCollectionsAndEndsAfterTheLastStory() async throws {
     let h = try await VMHarness()
     await h.select(ivy)
     try await h.setState(ivy, "l1-17")
     let m = h.home()
     await m.refresh()
-    #expect(m.upNext.map(\.id) == ["l1-18", "l2-1", "l2-2"])
+    #expect(m.upNext.map(\.id) == ["l1-18", "l2-1", "l2-2", "d1"])
     #expect(m.upNext[1].detail == "Story 1")
+    #expect(m.upNext[3].detail == "Story 1")  // Tales' first story
+    try await h.setState(ivy, "d1", t0.addingTimeInterval(1))  // the library's last story
+    await m.refresh()
+    #expect(m.upNext.isEmpty)
+    #expect(m.upNextCaption == nil)
+  }
+
+  /// Tiles from the next collection are pictured by that collection, not the story's own.
+  @Test func upNextTilesIntoTheNextCollectionUseThatCollectionsArtwork() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l2-1")
+    let m = h.home()
+    await m.refresh()
+    #expect(m.upNext.map(\.id) == ["l2-2", "d1"])
+    // Legends has artwork ("a.jpg"); Tales has none, and its story has none of its own.
+    #expect(m.upNext[0].artworkURL == h.catalog.artworkURL("a.jpg"))
+    #expect(m.upNext[0].artworkURL != nil)
+    #expect(m.upNext[1].artworkURL == nil)
   }
 
   @Test func continueCardFallsBackToCollectionTitleWithoutSubtitle() async throws {
@@ -407,12 +426,26 @@ private actor HeldListenStore: FamilyStore {
     try await h.setState(ivy, "l1-17")
     let m = h.home()
     await m.refresh()
-    #expect(m.upNext.map(\.id) == ["l1-18", "l2-1", "l2-2"])
-    #expect(m.upNextCaption == nil)
+    #expect(m.upNext.map(\.id) == ["l1-18", "l2-1", "l2-2", "d1"])
+    #expect(m.upNextCaption == nil)  // two seasons, two collections
     try await h.setState(ivy, "l2-1", t0.addingTimeInterval(1))
     await m.refresh()
-    #expect(m.upNext.map(\.id) == ["l2-2"])
-    #expect(m.upNextCaption == "Season 2")
+    #expect(m.upNext.map(\.id) == ["l2-2", "d1"])
+    #expect(m.upNextCaption == nil)  // season 2 of Legends, then Tales: no one season to name
+    try await h.setState(ivy, "l1-12", t0.addingTimeInterval(2))
+    await m.refresh()
+    #expect(m.upNextCaption == "Season 1")  // all six tiles are from the story's own season
+  }
+
+  /// Tiles that are all in one season of the next collection say which collection it is.
+  @Test func upNextCaptionNamesTheCollectionWhenTheTilesAreInAnotherOne() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l2-2")
+    let m = h.home()
+    await m.refresh()
+    #expect(m.upNext.map(\.id) == ["d1"])
+    #expect(m.upNextCaption == "Tales, season 1")
   }
 
   @Test func overlappingRefreshesKeepTheLatest() async throws {
@@ -1008,10 +1041,12 @@ extension VMHarness {
     #expect(story.artworkURL != nil)
     #expect(!story.isPlaying)
     let upNext = m.continueSections[1].items
-    #expect(upNext.map(\.id) == ["l1-18", "l2-1", "l2-2"])
+    // Runs on into the next collection, each row naming its own.
+    #expect(upNext.map(\.id) == ["l1-18", "l2-1", "l2-2", "d1"])
     #expect(
       upNext.map(\.detail) == [
         "Legends, season 1, story 18", "Legends, season 2, story 1", "Legends, season 2, story 2",
+        "Tales, season 1, story 1",
       ])
   }
 

@@ -320,13 +320,52 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     #expect(try await h.saved(a, "legends-s1-e01") == 0)
   }
 
-  @Test func collectionEndStops() async throws {
+  /// The last story of a collection carries on into the first story of the next one.
+  @Test func collectionEndCarriesOnIntoTheNextCollection() async throws {
     let h = try await Harness()
+    try await h.seed(a, "tales-s1-e01", 200)  // a saved place there: auto-advance starts at 0
     await h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
     await h.send(.ended)
     #expect(try await h.listens(a, "legends-s2-e01") == 1)
-    #expect(h.player.loads.count == 1)
+    #expect(h.player.loads.count == 2)
+    #expect(h.player.loads.last?.url == audioCDN.url(for: "tales/s1/e01.m4a"))
+    #expect(h.player.loads.last?.startAt == 0)
+    #expect(h.engine.current?.id == "tales-s1-e01")
+    #expect(h.engine.isPlaying)
+    #expect(h.engine.hasNext == false)
+    #expect(try await h.store.state(profileId: a)?.lastEpisodeId == "tales-s1-e01")
+    // The new collection is asked for (downloads) as the advance reaches it.
+    #expect(h.prefetcher.calls == ["legends", "tales"])
+    // The receiver-facing subtitle is the new collection's, not the old one's.
+    #expect(h.player.metadatas.last??.subtitle == "Tales, season 1")
+  }
+
+  @Test func nextAtTheLastStoryOfACollectionStartsTheNextCollection() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
+    #expect(h.engine.hasNext)
+    await h.engine.next()
+    #expect(h.engine.current?.id == "tales-s1-e01")
+    #expect(h.player.loads.last?.startAt == 0)
+  }
+
+  @Test func previousAtTheFirstStoryOfACollectionGoesBackIntoThePreviousOne() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: "tales-s1-e01", listeners: [a], reason: .userSelected)
+    await h.engine.previous()
     #expect(h.engine.current?.id == "legends-s2-e01")
+    #expect(h.player.loads.last?.startAt == 0)
+  }
+
+  /// The library's very last story: ending it credits once and stops.
+  @Test func libraryEndStops() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: "tales-s1-e01", listeners: [a], reason: .userSelected)
+    #expect(!h.engine.hasNext)
+    await h.send(.ended)
+    #expect(try await h.listens(a, "tales-s1-e01") == 1)
+    #expect(h.player.loads.count == 1)
+    #expect(h.engine.current?.id == "tales-s1-e01")
     #expect(!h.engine.isPlaying)
 
     await h.engine.next()
@@ -496,7 +535,7 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
   }
 
   /// Choosing a story asks for its collection again (it may have been removed meanwhile);
-  /// Next within the collection doesn't.
+  /// Next within the collection doesn't (one that reaches a new collection asks for it once).
   @Test func choosingAStoryEnsuresItsCollectionEachTime() async throws {
     let h = try await Harness()
     await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
@@ -545,7 +584,7 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     #expect(target.position == 0)
   }
 
-  @Test func continueTargetIsNilAfterFinishingCollection() async throws {
+  @Test func continueTargetCarriesOnIntoTheNextCollectionAfterFinishingOne() async throws {
     let h = try await Harness()
     try await h.store.upsert(
       ProfileState(
@@ -553,6 +592,20 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     try await h.store.insert(
       ListenEvent(
         id: UUID(), profileId: a, episodeId: "legends-s2-e01", completedAt: old, deviceId: "x"))
+    await h.engine.changeListeners([a])
+    let target = try #require(await h.engine.continueTarget())
+    #expect(target.episode.id == "tales-s1-e01")
+    #expect(target.position == 0)
+  }
+
+  @Test func continueTargetIsNilAfterFinishingTheLibrary() async throws {
+    let h = try await Harness()
+    try await h.store.upsert(
+      ProfileState(
+        profileId: a, lastEpisodeId: "tales-s1-e01", updatedAt: old, deviceId: "x"))
+    try await h.store.insert(
+      ListenEvent(
+        id: UUID(), profileId: a, episodeId: "tales-s1-e01", completedAt: old, deviceId: "x"))
     await h.engine.changeListeners([a])
     #expect(await h.engine.continueTarget() == nil)
   }
