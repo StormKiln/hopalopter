@@ -106,7 +106,11 @@ private struct SearchResultRow: View {
   var body: some View {
     Button {
       dismissKeyboard()
-      Task { await app.play(row.id) }
+      // Playing takes the audio session: the microphone must be put away first.
+      Task {
+        await app.voice.cancel()
+        await app.play(row.id)
+      }
     } label: {
       // At accessibility sizes the text needs the full width: the cover sits above it.
       let layout =

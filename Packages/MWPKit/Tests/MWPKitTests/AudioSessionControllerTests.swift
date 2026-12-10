@@ -48,6 +48,8 @@ import Testing
   private(set) var calls: [String] = []
   var failure: (any Error)?
   var activeResult = true
+  /// Only deactivating fails.
+  var deactivationFailure: (any Error)?
   func setCategory() throws {
     if let failure { throw failure }
     calls.append("category")
@@ -58,6 +60,7 @@ import Testing
   }
   func setActive(_ active: Bool) async throws -> Bool {
     if let failure { throw failure }
+    if !active, let deactivationFailure { throw deactivationFailure }
     await Task.yield()
     calls.append("active:\(active)")
     return active ? activeResult : true
@@ -466,6 +469,18 @@ import Testing
     rig.session.failure = nil
     #expect(await rig.controller.activate())  // playback still works
     #expect(rig.session.calls == ["category", "active:true"])
+  }
+
+  @Test func playbackIsRestoredEvenWhenTheRecordSessionWontDeactivate() async throws {
+    let rig = try await Rig()
+    #expect(await rig.controller.beginListening())
+    rig.session.deactivationFailure = NSError(domain: "x", code: 1)  // e.g. still busy
+    await rig.controller.endListening()
+    // The category goes back anyway, so the next story plays; the session counts as inactive.
+    #expect(rig.session.calls.suffix(1) == ["category"])
+    rig.session.deactivationFailure = nil
+    await rig.controller.activate()
+    #expect(rig.session.calls.suffix(2) == ["category", "active:true"])
   }
 
   @Test func beginningTwiceAndEndingTwiceAreHarmless() async throws {

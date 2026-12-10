@@ -12,6 +12,15 @@ struct MicButton: View {
 
   static let size: CGFloat = 52
 
+  /// "Listening" only once the microphone is really live: the UI tests and VoiceOver rely on it.
+  private var voiceValue: String {
+    switch app.voice.state {
+    case .listening: "Listening"
+    case .preparing: "Getting ready"
+    default: ""
+    }
+  }
+
   var body: some View {
     let voice = app.voice
     let active = voice.state.isActive
@@ -34,7 +43,7 @@ struct MicButton: View {
     .buttonStyle(SquishButtonStyle(scale: 0.9))
     .disabled(!voice.isEnabled)
     .accessibilityLabel("Search by voice")
-    .accessibilityValue(active ? "Listening" : "")
+    .accessibilityValue(voiceValue)
     .accessibilityHint(
       !voice.isEnabled
         ? "Not available while CarPlay is connected"
@@ -217,7 +226,11 @@ private struct VoiceResultTile: View {
   var body: some View {
     Button {
       dismissKeyboard()
-      Task { await app.play(row.id) }
+      // Playing takes the audio session: the microphone must be put away first.
+      Task {
+        await app.voice.cancel()
+        await app.play(row.id)
+      }
     } label: {
       VStack(alignment: .leading, spacing: 8) {
         CoverArtView(url: row.artworkURL, accentHex: row.accentHex)

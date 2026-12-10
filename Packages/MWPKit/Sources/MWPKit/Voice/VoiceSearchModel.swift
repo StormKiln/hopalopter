@@ -125,6 +125,9 @@ extension AudioSessionController: ListeningAudio {}
     }
   }
   @ObservationIgnored private var starting: UUID?
+  /// The system's permission alert is up (it makes the app inactive: that is not a reason to
+  /// cancel).
+  @ObservationIgnored private var isRequestingAccess = false
 
   public init(
     search: SearchModel, engine: PlaybackEngine, catalog: CatalogStore,
@@ -156,6 +159,7 @@ extension AudioSessionController: ListeningAudio {}
 
   /// Stops at once and drops the run (the app went to the background, CarPlay connected).
   public func cancel() async {
+    guard !isRequestingAccess else { return }
     starting = nil
     if let session { await finish(session, outcome: .cancelled) }
     if state == .preparing { state = .idle }
@@ -169,7 +173,11 @@ extension AudioSessionController: ListeningAudio {}
     starting = attempt
     state = .preparing
     var access = recognizer.access
-    if access == .notDetermined { access = await recognizer.requestAccess() }
+    if access == .notDetermined {
+      isRequestingAccess = true
+      access = await recognizer.requestAccess()
+      isRequestingAccess = false
+    }
     guard starting == attempt else { return }
     guard access == .authorized else {
       starting = nil
@@ -194,16 +202,13 @@ extension AudioSessionController: ListeningAudio {}
     self.session = session
     let phrases = catalog.index.map { SpeechVocabulary.phrases(for: $0) } ?? []
     let events = recognizer.start(vocabulary: phrases)
-    state = .listening
-    armSilenceTimer(session)
-    session.maximum = Task { [weak self, sleep, timing] in
-      guard (try? await sleep(timing.maximum)) != nil else { return }
-      await self?.requestStop(session)
-    }
+    // Still `.preparing`: the recogniser may need its language data first. The waits start when
+    // it says it is `ready` (the microphone really is on).
     session.consumer = Task { [weak self] in
       for await event in events {
         guard let self, self.session === session else { return }
         switch event {
+        case .ready: self.becomeReady(session)
         case .partial(let text): self.hear(text, in: session)
         case .final(let text):
           self.hear(text, in: session)
@@ -219,14 +224,27 @@ extension AudioSessionController: ListeningAudio {}
     }
   }
 
+  /// The microphone is running: show it, and start the waits.
+  private func becomeReady(_ session: Session) {
+    guard self.session === session, !session.stopRequested, state == .preparing else { return }
+    state = .listening
+    armSilenceTimer(session)
+    session.maximum = Task { [weak self, sleep, timing] in
+      guard (try? await sleep(timing.maximum)) != nil else { return }
+      await self?.requestStop(session)
+    }
+  }
+
   // MARK: While listening
 
   private func hear(_ text: String, in session: Session) {
     let words = Self.clean(text)
-    guard !words.isEmpty, words != session.heard else { return }
+    // Case is no news: recognisers re-capitalise a phrase as they firm it up.
+    guard !words.isEmpty, words.caseInsensitiveCompare(session.heard) != .orderedSame
+    else { return }
     session.heard = words
     search.setVoiceQuery(words)
-    if !session.stopRequested { armSilenceTimer(session) }
+    if !session.stopRequested, state == .listening { armSilenceTimer(session) }
   }
 
   /// Sentence punctuation the recogniser adds ("Doggy.") doesn't belong in the field.

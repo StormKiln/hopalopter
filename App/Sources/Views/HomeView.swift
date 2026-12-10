@@ -50,7 +50,12 @@ struct HomeView: View {
       await app.refreshModels()
     }
     .onChange(of: scenePhase) { _, phase in
-      if phase == .active { greetingTick += 1 } else { Task { await app.voice.cancel() } }
+      switch phase {
+      case .active: greetingTick += 1
+      // Only a real background: the permission alerts make the scene inactive while asking.
+      case .background: Task { await app.voice.cancel() }
+      default: break
+      }
     }
     // Leaving Home (another tab, a pushed screen) puts the microphone away.
     .onDisappear { Task { await app.voice.cancel() } }

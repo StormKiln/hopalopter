@@ -5,9 +5,11 @@ import MWPCore
 /// say "Doggie" and "Roo-Roo" the way they hear them, and a general model hears "doggy" and
 /// "rue rue" unless it is told what the library holds.
 ///
-/// The recogniser's documentation asks for at most 100 phrases, each one or two words. So:
-/// short titles (up to 3 words, in library order, at most `titleSlots`), then the distinctive
-/// words of every title, most often used first, until the limit.
+/// The recogniser's documentation asks for at most 100 phrases, each ideally one or two words
+/// (longer ones are less likely to be recognised). So: titles of up to `longestTitle` (3) words,
+/// a little over that advice because a child says a whole short title in one breath, in library
+/// order and at most `titleSlots` of them; then the distinctive words of every title, most
+/// often used first, until the limit.
 public enum SpeechVocabulary {
   /// The recogniser's documented limit for contextual phrases.
   public static let maximumPhrases = 100

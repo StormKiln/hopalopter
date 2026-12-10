@@ -21,6 +21,7 @@
       let (stream, continuation) = AsyncStream<SpeechEvent>.makeStream()
       self.continuation = continuation
       let words = words
+      continuation.yield(.ready)
       task = Task {
         // Letter by letter, like a recogniser working out a word.
         var heard = ""

@@ -17,13 +17,26 @@ import Testing
   private(set) var cancels = 0
   /// `stop()` delivers the last partial as the final result, as a real recogniser does.
   var finalizesOnStop = true
+  /// `start` reports `ready` at once, as a recogniser with its language data installed does.
+  var readyOnStart = true
+  /// `requestAccess` waits for `releaseAccessRequest` (the system's permission alert is up).
+  var holdsAccessRequest = false
+  private var heldRequest: CheckedContinuation<Void, Never>?
   private var lastPartial = ""
   private var continuation: AsyncStream<SpeechEvent>.Continuation?
 
   func requestAccess() async -> SpeechAccess {
     requests += 1
+    if holdsAccessRequest { await withCheckedContinuation { heldRequest = $0 } }
     access = accessAfterAsking
     return access
+  }
+
+  var isAskingForAccess: Bool { heldRequest != nil }
+
+  func releaseAccessRequest() {
+    heldRequest?.resume()
+    heldRequest = nil
   }
 
   func start(vocabulary: [String]) -> AsyncStream<SpeechEvent> {
@@ -31,6 +44,7 @@ import Testing
     lastPartial = ""
     let (stream, continuation) = AsyncStream<SpeechEvent>.makeStream()
     self.continuation = continuation
+    if readyOnStart { continuation.yield(.ready) }
     return stream
   }
 
@@ -52,7 +66,7 @@ import Testing
     case .final, .failed:
       continuation?.finish()
       continuation = nil
-    case .partial: break
+    case .partial, .ready: break
     }
   }
 

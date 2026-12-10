@@ -149,8 +149,12 @@ import os
     _ = await runSessionOp { [self] in
       guard isListening else { return false }
       isListening = false
+      // Each step on its own: a record session that won't deactivate must not leave the
+      // category on record.
+      do { _ = try await session.setActive(false) } catch {
+        log.error("audio session deactivation after listening failed: \(error)")
+      }
       do {
-        _ = try await session.setActive(false)
         try session.setCategory()
         if reactivateAfterListening, engine.activePlayerKind == .local {
           isActive = try await session.setActive(true)

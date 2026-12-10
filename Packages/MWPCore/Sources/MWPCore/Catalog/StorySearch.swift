@@ -40,12 +40,13 @@ public struct StorySearchResult: Sendable, Equatable, Identifiable {
 /// ranked by `StorySearchMatch`, ties in library order (collection, season, episode).
 ///
 /// Last, a spelling-tolerant tier for children (and speech recognition) who get a word nearly
-/// right: a query word of 4 or more letters may be one edit away from a title word (two edits
-/// from 7 letters), where an edit is a letter added, dropped, changed or swapped with its
-/// neighbour. Endings are folded too, so "doggy", "doggie", "doggey" and "doggie’s" are the
-/// same word. Query words of 3 letters or fewer, and title words of 3 letters or fewer, only
-/// ever match exactly. Every word of the query must still match, exactly or by spelling, and
-/// the tier adds results only after every exact tier: exact queries gain no noise.
+/// right, used only when no story matches the query exactly: a query word of 4 or more letters
+/// may be one edit away from a title word (two edits from 7 letters), where an edit is a letter
+/// added, dropped, changed or swapped with its neighbour. Endings are folded too, so "doggy",
+/// "doggie", "doggey" and "doggie’s" are the same word. Query words of 3 letters or fewer, and
+/// title words of 3 letters or fewer, only ever match exactly. Every word of the query must
+/// still match, exactly or by spelling. A query that matches anything exactly never also
+/// returns near misses: "moon" does not bring "Noon at the Pond".
 ///
 /// Build one per catalog (it normalises the library once); `results(for:)` is then cheap
 /// enough to run on every keystroke for a few hundred stories.
@@ -121,26 +122,29 @@ public struct StorySearch: Sendable {
     // Each distinct word once, for the spelling tier: the long query of a thousand "doggy".
     let distinct = Array(Set(words)).map { (word: $0, spelled: Spelled($0)) }
     var hits: [(offset: Int, result: StorySearchResult)] = []
-    for (offset, entry) in entries.enumerated() {
-      guard let match = Self.match(entry, phrase: phrase, words: words, distinct: distinct)
-      else { continue }
-      hits.append(
-        (
-          offset,
-          StorySearchResult(
-            episode: entry.episode, season: entry.season, collection: entry.collection,
-            match: match)
-        ))
+    func collect(_ match: (Entry) -> StorySearchMatch?) {
+      for (offset, entry) in entries.enumerated() {
+        guard let match = match(entry) else { continue }
+        hits.append(
+          (
+            offset,
+            StorySearchResult(
+              episode: entry.episode, season: entry.season, collection: entry.collection,
+              match: match)
+          ))
+      }
     }
+    collect { Self.exactMatch($0, phrase: phrase, words: words) }
+    // Only when nothing is exact: near misses would be noise beside real matches.
+    if hits.isEmpty { collect { Self.spellingMatch($0, distinct: distinct) } }
     // `sorted` isn't guaranteed stable: the offset (library order) is the tie-break.
     hits.sort { ($0.result.match, $0.offset) < ($1.result.match, $1.offset) }
     return hits.map(\.result)
   }
 
-  private static func match(
-    _ entry: Entry, phrase: String, words: [String],
-    distinct: [(word: String, spelled: Spelled)]
-  ) -> StorySearchMatch? {
+  private static func exactMatch(_ entry: Entry, phrase: String, words: [String])
+    -> StorySearchMatch?
+  {
     if entry.title.hasPrefix(phrase) || entry.leadingJoined?.hasPrefix(phrase) == true {
       return .titlePrefix
     }
@@ -151,7 +155,13 @@ public struct StorySearch: Sendable {
     if words.allSatisfy({ entry.haystack.contains($0) || entry.description.contains($0) }) {
       return .description
     }
-    // Every word is there exactly (anywhere in the title or description) or nearly (a title word).
+    return nil
+  }
+
+  /// Every word is there exactly (anywhere in the title or description) or nearly (a title word).
+  private static func spellingMatch(_ entry: Entry, distinct: [(word: String, spelled: Spelled)])
+    -> StorySearchMatch?
+  {
     let everyWordMatches = distinct.allSatisfy { query in
       entry.haystack.contains(query.word) || entry.description.contains(query.word)
         || (query.spelled.letters.count >= 4

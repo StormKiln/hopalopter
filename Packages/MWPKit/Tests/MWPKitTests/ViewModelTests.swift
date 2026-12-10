@@ -577,6 +577,45 @@ private actor HeldListenStore: FamilyStore {
     #expect(tales.durationText == "1 min")
   }
 
+  @Test func aSpokenQueryDropsTheWordsAroundTheName() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    for spoken in [
+      "find me the story l2 please", "play l2", "I want to listen to l2 story",
+      "can you put on the l2 one", "Play l2!",
+    ] {
+      m.setVoiceQuery(spoken)
+      #expect(m.rows.map(\.id) == ["l2-1", "l2-2"], "\(spoken)")
+      #expect(m.query == spoken)  // the field keeps what was heard
+    }
+  }
+
+  @Test func aSpokenQueryOfOnlyFillerWordsIsKeptAsItIs() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    m.setVoiceQuery("story")  // filler too, but then it is all there is: searched as spoken
+    #expect(m.rows.count == 12)
+    m.setVoiceQuery("play me the story please")
+    #expect(m.rows.isEmpty)  // searched as spoken: no title has all of these words
+    m.setVoiceQuery("play")
+    #expect(m.rows.isEmpty)
+    #expect(m.isSearching)
+    m.setVoiceQuery("play story l2")  // one name word left: that is searched
+    #expect(m.rows.map(\.id) == ["l2-1", "l2-2"])
+  }
+
+  @Test func aTypedQueryIsNeverStripped() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    m.query = "find me l2"
+    #expect(m.rows.isEmpty)
+    m.setVoiceQuery("find me l2")
+    #expect(m.rows.map(\.id) == ["l2-1", "l2-2"])
+    m.query = "find me l2 now"  // edited by hand: typed from then on
+    #expect(!m.isVoiceQuery)
+    #expect(m.rows.isEmpty)
+  }
+
   @Test func noMatchesIsEmptyWhileStillSearching() async throws {
     let h = try await VMHarness()
     let m = h.search()
@@ -1000,6 +1039,7 @@ extension VMHarness {
     /// Taps the microphone and waits until it listens.
     func start() async {
       await model.toggle()
+      await eventually { model.state == .listening }
       #expect(model.state == .listening)
     }
 
@@ -1025,7 +1065,7 @@ extension VMHarness {
 
     r.speech.emit(.final("Story l2."))
     await r.settle()
-    #expect(r.search.query == "Story l2")  // the sentence's full stop doesn't belong
+    #expect(r.search.query == "story l2")  // the sentence's full stop (and capital) change nothing
     #expect(r.search.isVoiceQuery)
     #expect(r.model.state == .idle)
     #expect(r.audio.calls == ["begin", "end"])
@@ -1057,10 +1097,15 @@ extension VMHarness {
     let r = try await Rig()
     await r.start()
     await r.hear("story")
+    await eventually { r.sleeper.pending.contains(.milliseconds(1_500)) }
     r.speech.emit(.partial("story"))
-    r.speech.emit(.partial("Story,"))  // cleaned: the same words
-    await Task.yield()
-    #expect(r.search.query == "story")
+    r.speech.emit(.partial("Story,"))  // the same words (case and the comma don't count)
+    r.speech.emit(.partial("story l2"))
+    await eventually { r.search.query == "story l2" }
+    #expect(r.search.query == "story l2")
+    // Only the new words restarted the silence wait: one wait is pending, not three.
+    await eventually { r.sleeper.pending.filter { $0 == .milliseconds(1_500) }.count == 1 }
+    #expect(r.sleeper.pending.filter { $0 == .milliseconds(1_500) }.count == 1)
   }
 
   // MARK: Playback
@@ -1221,6 +1266,7 @@ extension VMHarness {
     r.speech.emit(.final("story"))
     await r.settle()
     await r.model.toggle()  // asked already: no second question
+    await eventually { r.model.state == .listening }
     #expect(r.speech.requests == 1)
     #expect(r.model.state == .listening)
   }
@@ -1253,6 +1299,7 @@ extension VMHarness {
     // The grown-up fixes it in Settings; the next tap works.
     r.speech.access = .authorized
     await r.model.toggle()
+    await eventually { r.model.state == .listening }
     #expect(r.model.state == .listening)
   }
 
@@ -1270,6 +1317,50 @@ extension VMHarness {
       #expect(r.model.state == expected, "\(failure)")
       #expect(r.audio.calls == ["begin", "end"])
     }
+  }
+
+  // MARK: Getting ready
+
+  @Test func theMicrophoneIsNotListeningUntilTheRecogniserSaysItIsReady() async throws {
+    let r = try await Rig()
+    r.speech.readyOnStart = false
+    await r.model.toggle()
+    await eventually { r.speech.starts.count == 1 }
+    #expect(r.model.state == .preparing)  // "Getting ready": language data may still load
+    // No wait has started, so a slow download can't end the search before it began.
+    await Task.yield()
+    #expect(r.sleeper.pending.isEmpty)
+    r.speech.emit(.ready)
+    await eventually { r.model.state == .listening }
+    await eventually { r.sleeper.pending.contains(.seconds(5)) }
+    #expect(r.sleeper.pending.contains(.seconds(8)))
+  }
+
+  @Test func tappingWhileGettingReadyStopsWithNothingHeard() async throws {
+    let r = try await Rig()
+    r.speech.readyOnStart = false
+    await r.model.toggle()
+    await eventually { r.speech.starts.count == 1 }
+    await r.model.toggle()
+    await r.settle()
+    #expect(r.model.state == .heardNothing)
+    #expect(r.audio.calls == ["begin", "end"])
+  }
+
+  @Test func theSystemPermissionAlertDoesNotCancelTheFirstSearch() async throws {
+    let r = try await Rig()
+    r.speech.access = .notDetermined
+    r.speech.holdsAccessRequest = true
+    let tap = Task { await r.model.toggle() }
+    await eventually { r.speech.isAskingForAccess }
+    // The alert makes the app inactive: Home asks to cancel, which must not end the search.
+    await r.model.cancel()
+    #expect(r.model.state == .preparing)
+    r.speech.releaseAccessRequest()
+    await tap.value
+    await eventually { r.model.state == .listening }
+    #expect(r.model.state == .listening)
+    #expect(r.audio.calls == ["begin"])
   }
 
   @Test func aMessageCanBeDismissedButListeningCannot() async throws {
@@ -1306,6 +1397,7 @@ extension VMHarness {
     carPlay.on = false
     #expect(r.model.isEnabled)
     await r.model.toggle()
+    await eventually { r.model.state == .listening }
     #expect(r.model.state == .listening)
   }
 

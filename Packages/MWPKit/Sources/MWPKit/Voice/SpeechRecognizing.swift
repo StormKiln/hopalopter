@@ -23,9 +23,12 @@ public enum SpeechFailure: Error, Sendable, Equatable {
   case failed
 }
 
-/// What a listening run reports, in order: any number of `partial`s (the words heard so far,
-/// replacing the last partial), then the run ends with exactly one `final` or `failed`.
+/// What a listening run reports, in order: `ready` once the microphone is really running (the
+/// recogniser may first need its language data, which can take a while), then any number of
+/// `partial`s (the words heard so far, replacing the last partial), and the run ends with
+/// exactly one `final` or `failed`.
 public enum SpeechEvent: Sendable, Equatable {
+  case ready
   case partial(String)
   case final(String)
   case failed(SpeechFailure)

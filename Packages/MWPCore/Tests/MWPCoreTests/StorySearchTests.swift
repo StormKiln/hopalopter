@@ -188,6 +188,11 @@ import Testing
     #expect(ids("big dig") == ["l1-e2"])
     #expect(ids("dig big") == ["l1-e2"])
     #expect(ids("doggy fox").isEmpty)
+    // "Noon at the Pond" and "A Good Mood" are one edit from "moon": they stay out when
+    // "The Moon Pie" matches it exactly.
+    let neighbours = makeSearch(titles: ["Noon at the Pond", "The Moon Pie", "A Good Mood"])
+    #expect(neighbours.results(for: "moon").map(\.episode.id) == ["e2"])
+    #expect(neighbours.results(for: "noon").map(\.episode.id) == ["e1"])
   }
 
   @Test func multiWordPhrasePrefixOutranksScatteredWords() {
@@ -254,38 +259,36 @@ import Testing
     // ("Doggie’s" normalises to "doggies").
     #expect(tolerantIds("doggy") == ["e1", "e2"])
     #expect(tolerantIds("doggey") == ["e1", "e2"])
-    #expect(tolerantIds("doggies") == ["e2", "e1"])  // e2 exactly, e1 by spelling
+    // "doggies" is exactly in e2 ("Doggie’s"), so the spelling tier stays out of it: no e1.
+    #expect(tolerantIds("doggies") == ["e2"])
     // "doggie" is the start of both titles' words: those are exact matches, not tolerant ones.
     #expect(tolerantIds("doggie") == ["e1", "e2"])
   }
 
-  @Test func theTolerantTierIsTheLowestRank() {
+  @Test func theSpellingTierIsLastAndOnlyForWhenNothingMatchesExactly() {
     #expect(StorySearchMatch.allCases.last == .spelling)
     #expect(StorySearchMatch.spelling > StorySearchMatch.description)
-    let titles = ["The Pumpkin Patch", "Pumkin Pie"]
-    // "Pumkin Pie" matches "pumkin" exactly (a title prefix); the other title only by spelling,
-    // although it comes first in the library.
-    let hits = makeSearch(titles: titles).results(for: "pumkin")
-    #expect(hits.map(\.episode.id) == ["e2", "e1"])
-    #expect(hits.map(\.match) == [.titlePrefix, .spelling])
-    // The tolerant tier also comes after a description match.
-    let withDescription = StorySearch(
-      CatalogIndex(
-        Catalog(
-          version: 1, collections: [StoryCollection(id: "c", title: "C", order: 1)],
-          seasons: [
-            Season(id: "s", collectionId: "c", number: 1, title: "S", order: 1, sizeBytes: 1)
-          ],
-          episodes: [
-            .init(
-              id: "typo", seasonId: "s", number: 1, title: "The Pumpkin Patch", durationSec: 1,
-              audioPath: "a", format: .m4a, sizeBytes: 1, sha256: "x", order: 1),
-            .init(
-              id: "desc", seasonId: "s", number: 2, title: "Unrelated",
-              description: "A pumkin grows.", durationSec: 1, audioPath: "a", format: .m4a,
-              sizeBytes: 1, sha256: "x", order: 2),
-          ])))
-    #expect(withDescription.results(for: "pumkin").map(\.episode.id) == ["desc", "typo"])
+    // "Pumkin Pie" matches "pumkin" exactly (a title prefix): the near miss "Pumpkin" is left out.
+    let hits = makeSearch(titles: ["The Pumpkin Patch", "Pumkin Pie"]).results(for: "pumkin")
+    #expect(hits.map(\.episode.id) == ["e2"])
+    #expect(hits.map(\.match) == [.titlePrefix])
+    // With nothing exact, every near miss is a spelling hit, in library order.
+    let near = makeSearch(titles: ["The Pumpkin Patch", "Pumpkin Galore", "Unrelated"])
+    #expect(near.results(for: "pumkin").map(\.episode.id) == ["e1", "e2"])
+    #expect(near.results(for: "pumkin").map(\.match) == [.spelling, .spelling])
+  }
+
+  @Test func aWordThatMatchesExactlyBringsNoNeighbours() {
+    // Each of these has one-edit neighbours in the library: "Noon", "Mood", "Lake", "Bake".
+    let search = makeSearch(titles: [
+      "Noon at the Pond", "The Moon Pie", "A Good Mood", "Cake for Tea", "The Lake", "Bake Day",
+    ])
+    #expect(search.results(for: "moon").map(\.episode.id) == ["e2"])
+    #expect(search.results(for: "cake").map(\.episode.id) == ["e4"])
+    // Nothing is exactly "moom": now the near misses appear (nothing exact to prefer).
+    #expect(search.results(for: "moom").map(\.episode.id) == ["e2", "e3"])
+    #expect(search.results(for: "mood").map(\.episode.id) == ["e3"])
+    #expect(search.results(for: "bakes").map(\.episode.id) == ["e6"])
   }
 
   @Test func aMissingWrongOrSwappedLetterIsForgiven() {
@@ -352,6 +355,11 @@ import Testing
     #expect(ids("dont") == ["l1-e3"])
     #expect(ids("trex") == ["l1-e4"])
     #expect(ids("doggy fox").isEmpty)
+    // "Noon at the Pond" and "A Good Mood" are one edit from "moon": they stay out when
+    // "The Moon Pie" matches it exactly.
+    let neighbours = makeSearch(titles: ["Noon at the Pond", "The Moon Pie", "A Good Mood"])
+    #expect(neighbours.results(for: "moon").map(\.episode.id) == ["e2"])
+    #expect(neighbours.results(for: "noon").map(\.episode.id) == ["e1"])
   }
 
   @Test func aTolerantQueryAgainstTheWholeLibraryIsFast() {
