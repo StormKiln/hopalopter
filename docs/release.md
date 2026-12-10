@@ -122,8 +122,14 @@ Before the first upload also run `make app-build-release RELEASE_REQUIRE_HOSTS=1
 Release configuration built for the simulator, which fails if the host list is empty.
 
 `make testflight-test` and `make testflight-lint` run the offline tests (recorded responses, no
-network; also the content importer's) and ruff for `scripts/asc.py` and `scripts/import-content.py`, in the backend's locked environment (it provides
-`cryptography` for the ES256 token).
+network; also the content importers') and ruff for `scripts/asc.py`, `scripts/import-content.py` and
+`scripts/patreon-import.py`, in the backend's locked environment (it provides `cryptography` for the
+ES256 token).
+
+The library itself (audio, descriptions, artwork) is built before a release with the content
+tools: `make content-import` for the first import from zips, `make content-patreon` to add
+descriptions, artwork and new stories from the Patreon feeds (see "Patreon import" in
+[content/README.md](../content/README.md)), then `make content-build` and `make content-sync`.
 
 ### Create the App Store Connect app record
 

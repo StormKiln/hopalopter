@@ -273,6 +273,20 @@ content-import:
 	@test -n "$(SRC)" || { echo "usage: make content-import SRC=<download folder> [CONTENT_DIR=content]"; exit 2; }
 	python3 -I scripts/import-content.py "$(SRC)" "$(CONTENT_DIR)"
 
+.PHONY: content-patreon content-patreon-test
+
+# Descriptions, artwork and missing stories from the patron's Patreon feeds (content/README.md,
+# "Patreon import"). A dry run by default: it reads the feeds, caches cover images outside
+# $(CONTENT_DIR) and prints the plan. `make content-patreon APPLY=1` writes. FORCE=1 also replaces
+# hand-written metadata. PATREON_OVERRIDES and PATREON_CACHE override the default paths.
+PATREON_FEEDS ?= ~/.config/hopalopter/patreon-feed.url
+content-patreon:
+	uv run --quiet --project backend --locked python -I scripts/patreon-import.py "$(CONTENT_DIR)" --feeds "$(PATREON_FEEDS)" $(if $(APPLY),--apply) $(if $(FORCE),--force) $(if $(PATREON_OVERRIDES),--overrides "$(PATREON_OVERRIDES)") $(if $(PATREON_CACHE),--cache-dir "$(PATREON_CACHE)")
+
+# Offline tests of scripts/patreon-import.py (fixture feeds, fake downloads).
+content-patreon-test:
+	uv run --quiet --project backend --locked pytest -q scripts/tests/test_patreon_import.py
+
 .PHONY: app-testflight-check app-testflight-preflight app-archive app-testflight-upload app-testflight app-testflight-status testflight-test testflight-lint
 
 # TestFlight (docs/release.md). Team, bundle id and API host come from App/Config/*.xcconfig; the
@@ -347,5 +361,5 @@ testflight-test:
 	uv run --quiet --project backend --locked pytest -q scripts/tests
 
 testflight-lint:
-	uv run --quiet --project backend --locked ruff check --config backend/pyproject.toml scripts/asc.py scripts/import-content.py scripts/tests
-	uv run --quiet --project backend --locked ruff format --check --config backend/pyproject.toml scripts/asc.py scripts/import-content.py scripts/tests
+	uv run --quiet --project backend --locked ruff check --config backend/pyproject.toml scripts/asc.py scripts/import-content.py scripts/patreon-import.py scripts/tests
+	uv run --quiet --project backend --locked ruff format --check --config backend/pyproject.toml scripts/asc.py scripts/import-content.py scripts/patreon-import.py scripts/tests

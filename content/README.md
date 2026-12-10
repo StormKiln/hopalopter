@@ -29,7 +29,17 @@ fails the build and lists every problem.
 Per collection: `id`, `title`, optional `subtitle`, `description`, `artwork`, `accentColor`.
 Per season: `number`, optional `title` (default `Season N`), `description`, `artwork`.
 Per episode (optional, under a season's `episodes:` keyed by number): `title`, `description`,
-`artwork`. See `metadata.example.yaml`.
+`artwork`, `after`. See `metadata.example.yaml`.
+
+### Placing an episode in the middle of a season (`after`)
+
+An episode's id (`<collection>-s<season>-e<NN>`), its audio key and its listen/progress history
+all come from its file number, so a story added later cannot take a number in the middle.
+Give it the next free file number and place it with `after: <file number>` (`0` = first): it
+then sits directly after that episode (several after one anchor keep number order; an anchor may
+itself be placed). In a season that uses `after`, the catalog's `number` and `order` are the
+story's position (1, 2, 3 ...) so "Story N" in the app reads in order; ids and audio keys never
+change. Seasons without `after` are unchanged.
 
 ## Make targets
 
@@ -44,3 +54,89 @@ Per episode (optional, under a season's `episodes:` keyed by number): `title`, `
 `content-sync` builds the catalog itself, so it always matches the media uploaded. It never
 deletes: renaming an episode title (which changes its audio key) or removing an episode leaves
 the old object orphaned in the bucket; remove those by hand if you care about the storage.
+
+## Patreon import
+
+`make content-patreon` fills `content/` from the patron's private Patreon RSS feeds: story
+descriptions, artwork and the stories the library does not have yet. It is a dry run unless you
+add `APPLY=1`. The importer is `scripts/patreon-import.py`; its tests are
+`make content-patreon-test`.
+
+```
+make content-patreon                    # dry run: print the plan, write nothing under content/
+make content-patreon APPLY=1            # download, write metadata.yaml, art/ and the new audio
+make content-patreon APPLY=1 FORCE=1    # also replace hand-written descriptions and artwork
+```
+
+Variables: `CONTENT_DIR` (default `content`), `PATREON_FEEDS` (default
+`~/.config/hopalopter/patreon-feed.url`: one feed URL per line; the URLs are secrets, so the file
+stays outside the repo), `PATREON_OVERRIDES` (default `<CONTENT_DIR>/patreon-overrides.yaml`),
+`PATREON_CACHE` (default `~/.cache/hopalopter/patreon`).
+
+**Feeds to collections.** A feed's channel title picks the collection (the table `COLLECTIONS` at
+the top of the script): "Legends of Magic Woods" is `legends`, "The Worlds Beyond Magic Woods" is
+`worlds-beyond`, "MORE Magic Woods!" is `magic-woods`, "Magic Woods Questions" is `questions`.
+`questions` is created if it is not in `metadata.yaml` (title "Magic Woods Questions", subtitle
+"Author Q&A", one season "Questions", episodes numbered by their "Questions #N" title, the
+channel image as collection artwork) and goes after the other collections. An unknown channel
+title is an error.
+
+**Matching.** Each feed item is matched to a library story of the same collection only: the
+title without its "Chapter N:" / "Bonus ...:" prefix is normalised (ASCII, lowercase, no
+apostrophes, punctuation as a space) and compared. What is left is matched fuzzily, but only
+against library stories that sit between the stories of the nearest exactly matched chapters
+before and after it, and only if the titles are alike (a title that is the other plus whole
+words counts; so does one part of an "A / B" title, and one feed item can then cover two library
+stories). Every fuzzy match is listed in the report. A pair that is not clearly the best for
+both sides, or a normalised title that is not unique, is **ambiguous**: the run exits non-zero
+and nothing is written until you resolve it in the overrides file.
+
+**What it writes.**
+
+- *Descriptions.* HTML to plain text (entities decoded, whitespace collapsed, paragraphs kept)
+  into each matched or new episode's `description`. A non-empty description that differs is kept
+  unless `FORCE=1`.
+- *Artwork.* Each season's most common cover image (by content hash) becomes the season
+  `artwork`; a story whose image differs gets its own episode `artwork`. Files are
+  `art/<collection>/s<NN>.jpg`, `art/<collection>/s<NN>-e<NN>.jpg` and
+  `art/<collection>/collection.jpg` (the channel image, if the collection has none), re-encoded
+  as JPEG with `sips` (macOS), at most 1400 px, normally well under 1 MB. Existing `artwork`
+  entries are kept unless `FORCE=1`.
+- *Missing stories.* Chapters between two library stories go into that season with the next
+  free file number and an `after:` that places them in chapter order (see above); a chapter
+  between two seasons goes to the season the feed says (`itunes:season`), else it is ambiguous.
+  Existing files are never renamed or renumbered, so existing ids and audio keys stay. Chapters
+  past the last library chapter form new seasons numbered after the existing ones, titled
+  "Season N", split where the feed's season number changes (without feed season numbers: where
+  the cover image changes); chapters of the feed season the last library season belongs to are
+  appended to it. Bonus stories/episodes go to a season titled "Bonus Stories" after the others,
+  ordered by publication date. Files are named `<N> <Title>.<ext>`, the title with `/ \ : | * ? < >`
+  replaced or removed and apostrophes and quotes curled like the rest of the library.
+
+**Downloads.** Done with `curl` (redirects followed, retried, an honest user agent
+`hopalopter-content-import/1.0`, https only), never executed. Cover images go to the cache
+directory outside `content/` (a dry run downloads them too, to hash them; about 1 GB for the
+current feeds, once). Audio is downloaded only on apply, into `content/.patreon-staging/`,
+checked (MP3 or M4A by its first bytes, size against the feed's length, readable by mutagen) and
+only then moved into the season folder. The new audio is not touched until `metadata.yaml` has
+been written, so a story is never in place without its `after:`. `metadata.yaml.bak` is the
+previous file. The feed URLs never appear in output or errors (they are replaced by `<url>`).
+
+**Idempotent.** A second apply finds every story already matched, writes nothing and downloads
+no audio or images (only the feeds are fetched again). If `metadata.yaml` contains YAML comments
+the apply refuses, since rewriting it would drop them.
+
+**Overrides.** `content/patreon-overrides.yaml` (gitignored with the rest of `content/`) resolves
+what the importer will not guess. Keys are collection ids; a feed item is named by the key the
+report prints (`ch<N>` for chapter N or a "Questions #N", `bonus-<slug>` for a bonus):
+
+```yaml
+magic-woods:
+  match:                        # feed item -> existing episode id (settles an ambiguity)
+    ch128: magic-woods-s3-e25
+  ignore: [ch129]               # leave a feed item out altogether
+  place:                        # where a new story goes (season, optionally `after` file number)
+    ch147: {season: 9, after: 9}
+```
+
+After an apply run `make content-build` to check the catalog, then `make content-sync`.

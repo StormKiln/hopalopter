@@ -426,3 +426,66 @@ def test_sync_reuploads_and_invalidates_object_without_sha_metadata(content: Pat
         head = s3.head_object(Bucket=BUCKET, Key=ep["audioPath"])
         assert head["Metadata"]["sha256"] == ep["sha256"]
     assert f"/{ep['audioPath']}" in calls[0]["InvalidationBatch"]["Paths"]["Items"]
+
+
+def _season_with_inserts(content: Path, episodes: str) -> None:
+    """Season 1 holds files 1 and 6; copy them to 2 and 3, then declare `episodes` overrides."""
+    season = content / "legends/season-01"
+    shutil.copy(season / "6 Cookie KItten.mp3", season / "2 Second.mp3")
+    shutil.copy(season / "6 Cookie KItten.mp3", season / "3 Third.mp3")
+    (content / "metadata.yaml").write_text(
+        f"""
+collections:
+  - id: legends
+    title: L
+    seasons:
+      - number: 1
+        episodes:
+{episodes}
+"""
+    )
+
+
+def test_after_places_an_episode_without_changing_ids_or_audio(content: Path) -> None:
+    before = {e["id"]: e for e in build_catalog(content, version=1)["episodes"]}
+    _season_with_inserts(content, "          3: {after: 1}\n          2: {after: 1}")
+    eps = build_catalog(content, version=1)["episodes"]
+    # Files 2 and 3 follow file 1 (in number order), then file 6.
+    assert [e["id"] for e in eps] == [
+        "legends-s1-e01",
+        "legends-s1-e02",
+        "legends-s1-e03",
+        "legends-s1-e06",
+    ]
+    assert [(e["number"], e["order"]) for e in eps] == [(1, 1), (2, 2), (3, 3), (4, 4)]
+    for ep in eps:
+        if ep["id"] in before:
+            assert ep["audioPath"] == before[ep["id"]]["audioPath"]
+            assert ep["sha256"] == before[ep["id"]]["sha256"]
+
+
+def test_after_zero_is_first_and_anchors_may_chain(content: Path) -> None:
+    _season_with_inserts(content, "          2: {after: 0}\n          3: {after: 2}")
+    eps = build_catalog(content, version=1)["episodes"]
+    assert [e["id"][-3:] for e in eps] == ["e02", "e03", "e01", "e06"]
+
+
+def test_seasons_without_after_keep_their_numbers(content: Path) -> None:
+    _season_with_inserts(content, "          3: {description: d}")
+    eps = build_catalog(content, version=1)["episodes"]
+    assert [(e["number"], e["order"]) for e in eps] == [(1, 1), (2, 2), (3, 3), (6, 6)]
+
+
+@pytest.mark.parametrize(
+    ("episodes", "needle"),
+    [
+        ("          3: {after: 9}", "after 9"),
+        ("          3: {after: 3}", "after itself"),
+        ("          3: {after: x}", "after must be"),
+        ("          2: {after: 3}\n          3: {after: 2}", "cycle"),
+    ],
+)
+def test_bad_after_is_a_content_error(content: Path, episodes: str, needle: str) -> None:
+    _season_with_inserts(content, episodes)
+    with pytest.raises(ContentError, match=needle):
+        build_catalog(content, version=1)

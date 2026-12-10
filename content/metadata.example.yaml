@@ -13,3 +13,4 @@ collections:
         artwork: art/legends-s1.jpg     # optional
         episodes:                       # optional per-episode overrides, keyed by number
           1: { title: The Pumpkin of Magic Woods (Part I), description: …, artwork: art/e1.jpg }
+          7: { after: 3 }               # file 7 is placed directly after file 3 (0 = first)

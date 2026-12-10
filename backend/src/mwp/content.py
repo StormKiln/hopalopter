@@ -11,6 +11,7 @@ import re
 import sys
 import time
 import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -80,6 +81,40 @@ def _text(
         problems.append(f"{where}: {key} must be {'a non-empty ' if required else 'a '}string")
         return None
     return v
+
+
+def episode_sequence(numbers: Iterable[int], after: dict[int, int]) -> list[int]:
+    """Story order of a season, as file numbers.
+
+    Files run in number order, except each number in `after` (number -> anchor) sits directly
+    after its anchor (0 = first); several after one anchor keep number order, and an anchor may
+    itself be placed. Raises `ContentError` for an unknown anchor or a cycle.
+    """
+    numbers = set(numbers)
+    problems = [
+        f"episode {n}: after {a}, no such episode"
+        for n, a in sorted(after.items())
+        if a != 0 and a not in numbers
+    ] + [f"episode {n}: cannot be placed after itself" for n, a in sorted(after.items()) if n == a]
+    if problems:
+        raise ContentError(problems)
+    children: dict[int, list[int]] = {}
+    for n in sorted(after):
+        children.setdefault(after[n], []).append(n)
+    out: list[int] = []
+
+    def emit(n: int) -> None:
+        out.append(n)
+        for c in children.get(n, []):
+            emit(c)
+
+    for n in [*children.get(0, []), *sorted(numbers - set(after))]:
+        emit(n)
+    if len(out) != len(numbers):
+        raise ContentError(
+            f"episodes placed with 'after' form a cycle: {sorted(numbers - set(out))}"
+        )
+    return out
 
 
 def _season_dir(collection_dir: Path, n: int, problems: list[str]) -> Path:
@@ -273,8 +308,29 @@ def _build_episodes(
         found.append((number, title, f, fmt))
     for number in sorted(set(overrides) - set(seen)):
         problems.append(f"{cid}/{s_dir.name}: metadata overrides episode {number}, no such file")
+    afters: dict[int, int] = {}
+    for number, o in sorted(overrides.items()):
+        a = o.get("after")
+        if a is None:
+            continue
+        if not isinstance(a, int) or isinstance(a, bool) or a < 0:
+            problems.append(
+                f"{cid}/{s_dir.name}: episode {number}: after must be 0 or an episode number"
+            )
+        elif number in seen:
+            afters[number] = a
+    try:
+        sequence = episode_sequence(seen, afters)
+    except ContentError as e:
+        problems.extend(f"{cid}/{s_dir.name}: {p}" for p in e.problems)
+        return []
+    # Ids and audio keys come from the file number and never move. Only when a season places
+    # episodes with `after` do `number` and `order` become the story's position.
+    position = {n: i for i, n in enumerate(sequence, start=1)} if afters else {}
+    by_number = {n: (t, f, fmt) for n, t, f, fmt in found}
     out: list[dict[str, Any]] = []
-    for number, parsed_title, f, fmt in sorted(found):
+    for number in sequence:
+        parsed_title, f, fmt = by_number[number]
         o = overrides.get(number, {})
         try:
             duration = _duration(f, fmt)
@@ -286,12 +342,13 @@ def _build_episodes(
         ep_desc = _text(o, "description", f"episode {eid}", problems)
         audio_path = f"audio/{cid}/s{season}/{number:02d}-{slugify(title)}.{fmt}"
         sources[audio_path] = f
+        shown = position.get(number, number)
         out.append(
             _compact(
                 {
                     "id": eid,
                     "seasonId": f"{cid}-s{season}",
-                    "number": number,
+                    "number": shown,
                     "title": title,
                     "description": ep_desc,
                     "durationSec": duration,
@@ -300,7 +357,7 @@ def _build_episodes(
                     "sizeBytes": f.stat().st_size,
                     "sha256": _sha256(f),
                     "artwork": check_art(o.get("artwork"), f"episode {eid}"),
-                    "order": number,
+                    "order": shown,
                 }
             )
         )
