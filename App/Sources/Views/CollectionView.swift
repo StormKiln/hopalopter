@@ -194,14 +194,7 @@ private struct StoryRowView: View {
 
   private var accessibilityText: String {
     var parts = ["Story \(row.number), \(row.title)", row.remainingText ?? row.durationText]
-    let byId = Dictionary(
-      app.profiles.profiles.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-    for dots in row.dots where dots.count > 0 {
-      if let name = byId[dots.profileId] {
-        parts.append(
-          dots.count == 1 ? "\(name) heard it once" : "\(name) heard it \(dots.count) times")
-      }
-    }
+    parts += app.heardPhrases(for: row.dots)
     switch row.download {
     case .done: parts.append("Downloaded")
     case .downloading, .queued: parts.append("Downloading")
@@ -228,7 +221,7 @@ struct ProgressTrack: View {
   }
 }
 
-private struct ListenDotsView: View {
+struct ListenDotsView: View {
   let dots: [ListenDots]
 
   var body: some View {

@@ -177,6 +177,87 @@ final class SmokeTests: XCTestCase {
     try audit(app, "Now Playing")
   }
 
+  /// Types `text` into Home's search field.
+  private func search(_ app: XCUIApplication, _ text: String) {
+    let field = element(app, "search.field")
+    XCTAssertTrue(field.waitForExistence(timeout: 10), "Home has no search field")
+    field.tap()
+    field.typeText(text)
+  }
+
+  /// Typing finds a story whatever the case, order or punctuation; tapping it plays it, like
+  /// tapping it in its season.
+  func testSearchFindsStoryAndPlaysIt() throws {
+    let app = launch()
+    chooseListeners(app)
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
+
+    search(app, "POND, the quiet")  // other order, other case, punctuation
+    let result = element(app, "search.result.tests-s1-e02")
+    XCTAssertTrue(result.waitForExistence(timeout: 5), "no result for the quiet pond")
+    XCTAssertTrue(result.label.contains("The Quiet Pond"), result.label)
+    XCTAssertTrue(result.label.contains("Tests, season 1, story 2"), result.label)
+    XCTAssertFalse(element(app, "search.result.tests-s1-e01").exists, "Lantern Path matched")
+    XCTAssertFalse(app.buttons["home.continue.play"].exists, "Home is still showing")
+    // The audit also reads the system keyboard (its predictions bar has unlabelled buttons).
+    app.keyboards.buttons.matching(NSPredicate(format: "label ==[c] 'search'")).firstMatch.tap()
+    waitForDisappearance(app.keyboards.firstMatch)
+    try audit(app, "Search")
+
+    result.tap()
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 10))
+    XCTAssertTrue(mini.label.contains("The Quiet Pond"), "mini player: \(mini.label)")
+  }
+
+  /// A result resumes from the story's saved place, and tapping it with the keyboard up puts
+  /// the keyboard away.
+  func testSearchResultResumesFromSavedPlace() {
+    let app = launch(["-SeedPlace"])
+    let ivy = app.buttons["who.tile.Ivy"]
+    XCTAssertTrue(ivy.waitForExistence(timeout: 15))
+    ivy.tap()  // Ivy alone: her place is the place
+    app.buttons["who.listen"].tap()
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
+
+    search(app, "pond")
+    let result = element(app, "search.result.tests-s1-e02")
+    XCTAssertTrue(result.waitForExistence(timeout: 5), "no result for pond")
+    XCTAssertTrue(
+      NSPredicate(format: "label CONTAINS 'min left'").evaluate(with: result),
+      "no progress on the row: \(result.label)")
+    XCTAssertTrue(app.keyboards.firstMatch.exists)
+    result.tap()
+    waitForDisappearance(app.keyboards.firstMatch)
+
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 10))
+    // Pause at once, so the clock read below is where the story started, not where it got to.
+    app.buttons["Pause"].tap()
+    mini.tap()
+    let elapsed = element(app, "nowplaying.elapsed")
+    XCTAssertTrue(elapsed.waitForExistence(timeout: 5))
+    let place = seconds(of: elapsed)
+    XCTAssertTrue((12...20).contains(place), "did not resume at 0:12: \(elapsed.label)")
+  }
+
+  /// A query nothing matches says so kindly; clearing the field brings Home back.
+  func testSearchWithNoMatchesThenClearReturnsHome() {
+    let app = launch()
+    chooseListeners(app)
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
+
+    search(app, "zebra")
+    XCTAssertTrue(element(app, "search.empty").waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["home.continue.play"].exists)
+
+    let clear = app.buttons["search.clear"]
+    XCTAssertTrue(clear.waitForExistence(timeout: 5))
+    clear.tap()
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 5))
+    XCTAssertFalse(element(app, "search.empty").exists)
+  }
+
   func testLargeDynamicTypeKeepsButtonsHittable() {
     let app = launch([
       "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",

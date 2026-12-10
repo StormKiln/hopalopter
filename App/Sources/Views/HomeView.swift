@@ -15,39 +15,25 @@ struct HomeView: View {
   @State private var greetingTick = 0
   @State private var choosingListeners = false
 
+  @FocusState private var searchFocused: Bool
+
   var body: some View {
+    @Bindable var search = app.search
     let home = app.home
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         header(home)
           .padding(.top, 6)
-          .padding(.bottom, 14)
+          .padding(.bottom, 12)
 
-        if let card = home.continueCard {
-          ContinueCardView(card: card, accentHex: accent(forEpisode: card.episodeId))
-        } else if let first = firstStory {
-          ContinueCardView(card: first, accentHex: accent(forEpisode: first.episodeId))
-        }
+        // In the page, under the greeting: the field stays put while the sections below it
+        // give way to the results (so typing never loses focus).
+        StorySearchField(text: $search.query, focused: $searchFocused)
 
-        if !home.upNext.isEmpty {
-          SectionHeader(title: "Up next", caption: home.upNextCaption)
-          StoryRowScroller(tiles: home.upNext)
-        }
-
-        if !home.collections.isEmpty {
-          SectionHeader(title: "Collections", caption: "\(home.collections.count)")
-          CollectionGrid(tiles: home.collections)
-        }
-
-        if !home.heardMost.isEmpty {
-          SectionHeader(title: "Heard the most", caption: "by \(home.listenerNames)")
-          StoryRowScroller(tiles: home.heardMost)
-        }
-
-        if let error = app.catalog.lastError, home.collections.isEmpty {
-          NoticeBanner(text: error)
-            .padding(.top, 40)
-            .frame(maxWidth: .infinity)
+        if search.isSearching {
+          SearchResults(dismissKeyboard: { searchFocused = false })
+        } else {
+          library(home)
         }
       }
       .padding(.horizontal, 20)
@@ -55,6 +41,7 @@ struct HomeView: View {
       .frame(maxWidth: 720)
       .frame(maxWidth: .infinity)
     }
+    .scrollDismissesKeyboard(.interactively)
     .background(palette.bg.ignoresSafeArea())
     .toolbar(.hidden, for: .navigationBar)
     .refreshable {
@@ -67,6 +54,39 @@ struct HomeView: View {
     .sheet(isPresented: $choosingListeners) {
       WhoListeningView { choosingListeners = false }
         .presentationDragIndicator(.visible)
+    }
+  }
+
+  /// The normal screen below the field: Continue, Up next, Collections, Heard the most.
+  @ViewBuilder private func library(_ home: HomeModel) -> some View {
+    Group {
+      if let card = home.continueCard {
+        ContinueCardView(card: card, accentHex: accent(forEpisode: card.episodeId))
+      } else if let first = firstStory {
+        ContinueCardView(card: first, accentHex: accent(forEpisode: first.episodeId))
+      }
+    }
+    .padding(.top, 16)
+
+    if !home.upNext.isEmpty {
+      SectionHeader(title: "Up next", caption: home.upNextCaption)
+      StoryRowScroller(tiles: home.upNext)
+    }
+
+    if !home.collections.isEmpty {
+      SectionHeader(title: "Collections", caption: "\(home.collections.count)")
+      CollectionGrid(tiles: home.collections)
+    }
+
+    if !home.heardMost.isEmpty {
+      SectionHeader(title: "Heard the most", caption: "by \(home.listenerNames)")
+      StoryRowScroller(tiles: home.heardMost)
+    }
+
+    if let error = app.catalog.lastError, home.collections.isEmpty {
+      NoticeBanner(text: error)
+        .padding(.top, 40)
+        .frame(maxWidth: .infinity)
     }
   }
 

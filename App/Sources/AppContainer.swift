@@ -53,6 +53,8 @@ import os
   let selection: ListenerSelection
   let who: WhoListeningModel
   let home: HomeModel
+  /// Search over the whole library (Home's search field).
+  let search: SearchModel
   let nowPlaying: NowPlayingModel
   /// The CarPlay lists (Continue, Stories, Listeners); `CarPlayTemplates` shows them.
   let carPlay: CarPlayModel
@@ -200,6 +202,8 @@ import os
     selection.reconcile(with: [], loaded: false)
     who = WhoListeningModel(profiles: profiles, selection: selection)
     home = HomeModel(
+      catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
+    search = SearchModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
     nowPlaying = NowPlayingModel(engine: engine, catalog: catalog, profiles: profiles)
     carPlay = CarPlayModel(home: home, who: who, catalog: catalog, engine: engine, store: store)

@@ -35,6 +35,37 @@ public struct StoryRow: Sendable, Equatable, Identifiable {
   public var isNowPlaying: Bool
 }
 
+/// One story's saved place and listen counts for the current listeners: what a list row shows.
+struct StoryProgress: Sendable, Equatable {
+  var progress: Double
+  var remainingText: String?
+  var dots: [ListenDots]
+
+  /// `progress` is the furthest saved place among `listeners` (the bar shows "where you
+  /// are", not the earliest place a tap would resume at); `dots` has one entry per listener.
+  static func load(_ episode: Episode, listeners: [Profile], store: any FamilyStore) async
+    -> StoryProgress
+  {
+    var furthest = 0.0
+    var dots: [ListenDots] = []
+    for p in listeners {
+      if let pos = await FamilyReads.position(store, p.id, episode.id) {
+        furthest = max(furthest, pos)
+      }
+      let n = await FamilyReads.listenCount(store, p.id, episode.id)
+      dots.append(
+        ListenDots(
+          profileId: p.id, colorHex: p.avatar.colorHex, count: min(max(0, n), ListenDots.maxDots)))
+    }
+    let duration = episode.durationSec
+    let progress = duration > 0 ? min(1, max(0, furthest / duration)) : 0
+    return StoryProgress(
+      progress: progress,
+      remainingText: progress > 0 && progress < 1 ? StoryText.shortLeft(duration - furthest) : nil,
+      dots: dots)
+  }
+}
+
 /// A collection's screen: season chips and the selected season's stories.
 @MainActor @Observable public final class CollectionModel {
   public let collectionId: String
@@ -114,27 +145,13 @@ public struct StoryRow: Sendable, Equatable, Identifiable {
     for season in seasonList {
       var rows: [StoryRow] = []
       for episode in index.episodes(inSeason: season.id) {
-        var furthest = 0.0
-        var dots: [ListenDots] = []
-        for p in listeners {
-          if let pos = await FamilyReads.position(store, p.id, episode.id) {
-            furthest = max(furthest, pos)
-          }
-          let n = await FamilyReads.listenCount(store, p.id, episode.id)
-          dots.append(
-            ListenDots(
-              profileId: p.id, colorHex: p.avatar.colorHex,
-              count: min(max(0, n), ListenDots.maxDots)))
-        }
-        let duration = episode.durationSec
-        let progress = duration > 0 ? min(1, max(0, furthest / duration)) : 0
+        let place = await StoryProgress.load(episode, listeners: listeners, store: store)
         rows.append(
           StoryRow(
             id: episode.id, number: episode.number, title: episode.title,
-            durationText: StoryText.shortDuration(duration), progress: progress,
-            remainingText: progress > 0 && progress < 1
-              ? StoryText.shortLeft(duration - furthest) : nil,
-            dots: dots, download: nil, isNowPlaying: false))
+            durationText: StoryText.shortDuration(episode.durationSec),
+            progress: place.progress, remainingText: place.remainingText,
+            dots: place.dots, download: nil, isNowPlaying: false))
       }
       result[season.id] = rows
     }
