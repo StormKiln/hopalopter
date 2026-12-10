@@ -371,6 +371,17 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     #expect(h.prefetcher.calls == ["legends", "tales"])
   }
 
+  @Test func adoptingTheSpeakersStoryNeverBringsBackACollectionTheUserRemoved() async throws {
+    let h = try await Harness()
+    await h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)  // relaunch while casting
+    // The speaker's queue ran on into Tales; adopting it is not the user choosing Tales.
+    let adopted = await h.engine.adoptRemote(
+      episodeId: "tales-s1-e01", listeners: [a], position: 30, playing: true)
+    #expect(adopted)
+    #expect(h.prefetcher.calls.isEmpty)
+    #expect(h.prefetcher.softCalls == ["tales"])
+  }
+
   // MARK: Offline
 
   /// Only the Legends stories are downloaded (a collection fetched for a car or a plane).

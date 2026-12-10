@@ -517,7 +517,10 @@ import os
     // `.startOver` saves the receiver's place right away (a paused story ticks no more).
     await start(
       episode, at: max(0, position), reason: .startOver, listeners: ids, index: index,
-      alreadyCredited: credited, autoplay: playing)
+      alreadyCredited: credited, autoplay: playing,
+      // The speaker's queue may have run on into a collection the user removed: adopting it
+      // must not bring that collection back.
+      userChose: false)
     return isLoaded
   }
 
@@ -626,7 +629,8 @@ import os
 
   private func start(
     _ episode: Episode, at startAt: Double, reason: StartReason, listeners ids: [String],
-    index: CatalogIndex, alreadyCredited: Set<String> = [], autoplay: Bool = true
+    index: CatalogIndex, alreadyCredited: Set<String> = [], autoplay: Bool = true,
+    userChose: Bool? = nil
   ) async {
     // Resolve first: if there's nothing to play, the current story is left exactly as it is.
     // Offline, a story that isn't downloaded can't be played: say so, rather than loading a
@@ -690,7 +694,7 @@ import os
     // bring back a collection the user removed (the advance may have run on into it).
     if let collectionId = index.collection(forEpisode: episode.id)?.id {
       let first = prefetchedCollections.insert(collectionId).inserted
-      if reason != .sequentialAdvance {
+      if userChose ?? (reason != .sequentialAdvance) {
         prefetcher?.ensureCollection(collectionId, index: index)
       } else if first {
         prefetcher?.prefetchUnlessRemoved(collectionId, index: index)
