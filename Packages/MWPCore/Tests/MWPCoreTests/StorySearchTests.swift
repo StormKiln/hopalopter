@@ -116,7 +116,9 @@ import Testing
     #expect(ids("arab").isEmpty)  // "A Rabid, ..."
     #expect(ids("theo").isEmpty)  // "The Owl’s Hat"
     #expect(ids("thero").isEmpty)
-    #expect(ids("sleepylittle").isEmpty)  // spaced words stay apart too
+    #expect(ids("sleepylittledog").isEmpty)  // spaced words stay apart too
+    // Only one missing space is forgiven, and as a close title, not a word match.
+    #expect(makeSearch().results(for: "sleepylittle").map(\.match) == [.closeTitle])
     // Only a title's own joined words count.
     #expect(ids("rexteaparty").isEmpty)
     #expect(ids("trex") == ["l1-e4"])
@@ -409,7 +411,7 @@ import Testing
 
   @Test func exactQueriesGainNoNoise() {
     // The negative cases from above, with the tolerant tier on: still nothing.
-    for query in ["theo", "hero", "arab", "thero", "zebra", "sleepylittle", "rexteaparty"] {
+    for query in ["theo", "hero", "arab", "thero", "zebra", "sleepylittledog", "rexteaparty"] {
       #expect(ids(query).isEmpty, "\(query)")
     }
     // And exact queries return what they did, in the same order.
