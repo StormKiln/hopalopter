@@ -16,7 +16,30 @@ struct HomeView: View {
   @State private var choosingListeners = false
 
   var body: some View {
-    let home = app.home
+    @Bindable var search = app.search
+    Group {
+      if search.isSearching {
+        SearchResultsView()
+      } else {
+        library(app.home)
+      }
+    }
+    .background(palette.bg.ignoresSafeArea())
+    // The field lives in the navigation bar, kept clear of the page so the greeting is the title.
+    .toolbarBackground(.hidden, for: .navigationBar)
+    .navigationBarTitleDisplayMode(.inline)
+    .searchable(text: $search.query, prompt: "Search stories")
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active { greetingTick += 1 }
+    }
+    .sheet(isPresented: $choosingListeners) {
+      WhoListeningView { choosingListeners = false }
+        .presentationDragIndicator(.visible)
+    }
+  }
+
+  /// The normal screen: greeting, Continue, Up next, Collections, Heard the most.
+  private func library(_ home: HomeModel) -> some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         header(home)
@@ -55,18 +78,9 @@ struct HomeView: View {
       .frame(maxWidth: 720)
       .frame(maxWidth: .infinity)
     }
-    .background(palette.bg.ignoresSafeArea())
-    .toolbar(.hidden, for: .navigationBar)
     .refreshable {
       await app.catalog.load()
       await app.refreshModels()
-    }
-    .onChange(of: scenePhase) { _, phase in
-      if phase == .active { greetingTick += 1 }
-    }
-    .sheet(isPresented: $choosingListeners) {
-      WhoListeningView { choosingListeners = false }
-        .presentationDragIndicator(.visible)
     }
   }
 

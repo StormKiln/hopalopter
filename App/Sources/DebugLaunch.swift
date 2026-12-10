@@ -19,6 +19,7 @@
   /// - `-SeedListen`: with `-UITestFixture`, Ivy has already heard story 3 ("The Sleepy Fox") on
   ///   this device (end-to-end sync: an existing listen must reach the server on pairing).
   /// - `-NoProfiles`: with `-UITestFixture`, skips Ivy and Theo (first-run onboarding).
+  /// - `-SearchQuery <text>`: starts with Home's search field holding `text` (screenshots).
   /// - `-OpenConnect`: opens "Connect this device" (screenshots).
   /// - `-GrownUp`: starts with the grown-up check passed (screenshots).
   /// - `-ShowAddDevice`: opens "Add a device" once this device is paired (screenshots).
@@ -82,6 +83,9 @@
       }
       if let i = args.firstIndex(of: "-StartScreen"), i + 1 < args.count {
         app.startScreen = StartScreen(rawValue: args[i + 1])
+      }
+      if let i = args.firstIndex(of: "-SearchQuery"), i + 1 < args.count {
+        app.search.query = args[i + 1]
       }
       if args.contains("-GrownUp") || (isUITestFixture && pairLink != nil) { app.debugUnlock() }
       if let pairLink {

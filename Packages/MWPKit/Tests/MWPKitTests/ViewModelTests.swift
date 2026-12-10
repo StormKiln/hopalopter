@@ -116,6 +116,11 @@ private func testCatalog() -> Catalog {
       selection: selection, downloadState: { downloads[$0] })
   }
 
+  func search() -> SearchModel {
+    SearchModel(
+      catalog: catalog, engine: engine, store: store, profiles: service, selection: selection)
+  }
+
   func nowPlaying() -> NowPlayingModel {
     NowPlayingModel(engine: engine, catalog: catalog, profiles: service)
   }
@@ -529,6 +534,98 @@ private actor HeldListenStore: FamilyStore {
     #expect(m.rows.allSatisfy { !$0.isNowPlaying })
     await h.engine.play(episodeId: "l1-11", listeners: [ivy], reason: .userSelected)
     #expect(m.rows.map(\.isNowPlaying) == [false, true] + Array(repeating: false, count: 7))
+  }
+}
+
+// MARK: - Search
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct SearchModelTests {
+  @Test func noRowsUntilThereIsSomethingToSearchFor() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    #expect(!m.isSearching)
+    #expect(m.rows.isEmpty)
+    for blank in ["", "   ", "-", "\u{2019}"] {
+      m.query = blank
+      #expect(!m.isSearching, "\(blank)")
+      #expect(m.rows.isEmpty, "\(blank)")
+    }
+    m.query = "story"
+    #expect(m.isSearching)
+    #expect(m.rows.count == 12)
+  }
+
+  @Test func rowsCarryTitlePlaceAndArtwork() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    m.query = "STORY l2"
+    #expect(m.rows.map(\.id) == ["l2-1", "l2-2"])
+    let row = try #require(m.rows.first)
+    #expect(row.title == "Story l2-1")
+    #expect(row.place == "Legends \u{00B7} Season 2 \u{00B7} Story 1")
+    #expect(row.durationText == "15 min")
+    #expect(row.artworkURL == h.catalog.artworkURL("a.jpg"))
+    #expect(row.artworkURL != nil)
+
+    m.query = "d1"
+    let tales = try #require(m.rows.first)
+    #expect(tales.place == "Tales \u{00B7} Season 1 \u{00B7} Story 1")  // no subtitle: the title
+    #expect(tales.artworkURL == nil)
+    #expect(tales.durationText == "1 min")
+  }
+
+  @Test func noMatchesIsEmptyWhileStillSearching() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    m.query = "zebra"
+    #expect(m.isSearching)
+    #expect(m.rows.isEmpty)
+  }
+
+  @Test func placesLoadPerRowAndFollowTheListeners() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    try await h.seed(ivy, "l1-10", position: 100)
+    try await h.seed(theo, "l1-10", position: 360)
+    try await h.listen(theo, "l1-10", times: 9)
+    let m = h.search()
+    m.query = "l1 10"
+    #expect(m.rows.map(\.id) == ["l1-10"])
+    #expect(m.rows[0].progress == 0)  // not loaded yet
+    #expect(m.rows[0].dots.isEmpty)
+
+    await m.loadPlace(for: "l1-10")
+    let row = try #require(m.rows.first)
+    #expect(row.progress == 0.4)
+    #expect(row.remainingText == "9 min left")
+    #expect(
+      row.dots == [
+        ListenDots(profileId: ivy, colorHex: "#F6D6E1", count: 0),
+        ListenDots(profileId: theo, colorHex: "#D5E6F7", count: 4),
+      ])
+
+    await h.select(theo)  // Theo off: only Ivy listens now
+    await m.loadPlace(for: "l1-10")
+    #expect(m.rows[0].progress == 100.0 / 900)
+    #expect(m.rows[0].dots.map(\.profileId) == [ivy])
+  }
+
+  @Test func loadingAnUnknownStoryIsIgnored() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    await m.loadPlace(for: "gone")
+    m.query = "story"
+    #expect(m.rows.allSatisfy { $0.progress == 0 && $0.dots.isEmpty })
+  }
+
+  @Test func nowPlayingIsLive() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.search()
+    m.query = "l2"
+    #expect(m.rows.allSatisfy { !$0.isNowPlaying })
+    await h.engine.play(episodeId: "l2-2", listeners: [ivy], reason: .userSelected)
+    #expect(m.rows.map(\.isNowPlaying) == [false, true])
   }
 }
 

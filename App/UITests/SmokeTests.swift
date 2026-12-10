@@ -43,6 +43,7 @@ final class SmokeTests: XCTestCase {
   ///   by the profile beside them: contrast, clipping and Dynamic Type don't apply to them.
   /// - Disabled controls (Listen with nobody picked) are exempt from contrast (WCAG).
   /// - The labels in `contrastFalsePositives`, contrast only.
+  /// - Home's search field placeholder, text clipping only.
   /// - The Listen button's Dynamic Type: its text deliberately stops growing at accessibility1
   ///   so the tiles above stay visible (see WhoListeningView); the Dynamic Type test below
   ///   checks it is still whole and hittable at the largest size.
@@ -65,6 +66,9 @@ final class SmokeTests: XCTestCase {
           return true
         }
         if type == .dynamicType, element?.identifier == "who.listen" { return true }
+        // The system search field's placeholder: whole in the screenshots, but the audit
+        // measures its text against the field's inset and calls it clipped.
+        if type == .textClipped, screen == "Home", label == "Search stories" { return true }
         if type == .dynamicType, screen == "Now Playing", let frame = element?.frame,
           ["nowplaying.cast", "nowplaying.airplay"].contains(where: {
             self.element(app, $0).frame.contains(frame)
@@ -175,6 +179,56 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(app.buttons["nowplaying.next"].waitForExistence(timeout: 5))
     XCTAssertTrue(element(app, "nowplaying.elapsed").exists)
     try audit(app, "Now Playing")
+  }
+
+  /// Types `text` into Home's search field.
+  private func search(_ app: XCUIApplication, _ text: String) {
+    let field = app.searchFields["Search stories"]
+    XCTAssertTrue(field.waitForExistence(timeout: 10), "Home has no search field")
+    field.tap()
+    field.typeText(text)
+  }
+
+  /// Typing finds a story whatever the case, order or punctuation; tapping it plays it, like
+  /// tapping it in its season.
+  func testSearchFindsStoryAndPlaysIt() throws {
+    let app = launch()
+    chooseListeners(app)
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
+
+    search(app, "POND, the quiet")  // other order, other case, punctuation
+    let result = element(app, "search.result.tests-s1-e02")
+    XCTAssertTrue(result.waitForExistence(timeout: 5), "no result for the quiet pond")
+    XCTAssertTrue(result.label.contains("The Quiet Pond"), result.label)
+    XCTAssertTrue(result.label.contains("Tests \u{00B7} Season 1 \u{00B7} Story 2"), result.label)
+    XCTAssertFalse(element(app, "search.result.tests-s1-e01").exists, "Lantern Path matched")
+    XCTAssertFalse(app.buttons["home.continue.play"].exists, "Home is still showing")
+    // The audit also reads the system keyboard (its predictions bar has unlabelled buttons).
+    app.keyboards.buttons.matching(NSPredicate(format: "label ==[c] 'search'")).firstMatch.tap()
+    waitForDisappearance(app.keyboards.firstMatch)
+    try audit(app, "Search")
+
+    result.tap()
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 10))
+    XCTAssertTrue(mini.label.contains("The Quiet Pond"), "mini player: \(mini.label)")
+  }
+
+  /// A query nothing matches says so kindly; clearing the field brings Home back.
+  func testSearchWithNoMatchesThenClearReturnsHome() {
+    let app = launch()
+    chooseListeners(app)
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
+
+    search(app, "zebra")
+    XCTAssertTrue(element(app, "search.empty").waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["home.continue.play"].exists)
+
+    let clear = app.searchFields["Search stories"].buttons["Clear text"]
+    XCTAssertTrue(clear.waitForExistence(timeout: 5))
+    clear.tap()
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 5))
+    XCTAssertFalse(element(app, "search.empty").exists)
   }
 
   func testLargeDynamicTypeKeepsButtonsHittable() {

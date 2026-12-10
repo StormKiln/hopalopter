@@ -53,10 +53,19 @@ public enum StoryText {
   /// "Season 1, story 12" style tail shared by the Home and Now Playing subtitles.
   static func place(season: Int, story: Int) -> String { "season \(season), story \(story)" }
 
-  /// "Legends, season 1, story 12": the collection's `subtitle` (else its title) and place.
+  /// The collection's `subtitle` (else its title): its short name in a line of text.
+  static func shortName(_ collection: StoryCollection) -> String {
+    collection.subtitle.flatMap { $0.isEmpty ? nil : $0 } ?? collection.title
+  }
+
+  /// "Legends, season 1, story 12": the collection's short name and place.
   static func storyLine(collection: StoryCollection, season: Int, story: Int) -> String {
-    let name = collection.subtitle.flatMap { $0.isEmpty ? nil : $0 } ?? collection.title
-    return "\(name), \(place(season: season, story: story))"
+    "\(shortName(collection)), \(place(season: season, story: story))"
+  }
+
+  /// "Legends · Season 1 · Story 12": a search result's place in the library.
+  static func libraryPlace(collection: StoryCollection, season: Int, story: Int) -> String {
+    "\(shortName(collection)) \u{00B7} Season \(season) \u{00B7} Story \(story)"
   }
 
   private static func clock(wholeSeconds total: Int) -> String {
