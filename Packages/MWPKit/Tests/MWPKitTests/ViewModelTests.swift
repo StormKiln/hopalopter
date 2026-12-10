@@ -349,8 +349,8 @@ private actor HeldListenStore: FamilyStore {
     let m = h.home()
     await m.refresh()
     #expect(m.upNext.map(\.id) == ["l1-18", "l2-1", "l2-2", "d1"])
-    #expect(m.upNext[1].detail == "Story 1")
-    #expect(m.upNext[3].detail == "Story 1")  // Tales' first story
+    #expect(m.upNext[1].detail == "Story 1")  // Legends season 2: same collection
+    #expect(m.upNext[3].detail == "Tales, story 1")  // another collection says which
     try await h.setState(ivy, "d1", t0.addingTimeInterval(1))  // the library's last story
     await m.refresh()
     #expect(m.upNext.isEmpty)

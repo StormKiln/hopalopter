@@ -214,6 +214,39 @@ func freshDefaults() -> UserDefaults {
     #expect(RemovedCollections(defaults: defaults).ids.isEmpty)
   }
 
+  /// Playback running on into a removed collection by itself must not re-download it or bring
+  /// it back; choosing one of its stories does both.
+  @Test func autoAdvanceIntoARemovedCollectionLeavesItRemovedButChoosingAStoryBringsItBack()
+    async throws
+  {
+    let data = body("x")
+    let e = episode("e1", order: 1, body: data)
+    let index = makeIndex([e])
+    let defaults = freshDefaults()
+    DownloadStub.reset(["/audio/e1.m4a": [data]])
+    let (m, _, _) = make(defaults: defaults)
+    await m.remove(collectionId: "c1", index: index)
+
+    m.prefetchUnlessRemoved("c1", index: index)  // the engine's prefetch on auto-advance
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(DownloadStub.snapshot().hits.isEmpty)
+    #expect(m.state["e1"] == nil)
+    #expect(RemovedCollections(defaults: defaults).ids == ["c1"])
+
+    m.ensureCollection("c1", index: index)  // the user chose a story in it
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(RemovedCollections(defaults: defaults).ids.isEmpty)
+  }
+
+  @Test func autoAdvanceIntoACollectionThatWasNeverRemovedDownloadsIt() async throws {
+    let data = body("x")
+    let e = episode("e1", order: 1, body: data)
+    DownloadStub.reset(["/audio/e1.m4a": [data]])
+    let (m, _, _) = make()
+    m.prefetchUnlessRemoved("c1", index: makeIndex([e]))
+    try await waitFor("done") { m.state["e1"] == .done }
+  }
+
   @Test func downloadEverythingUnRemovesEveryCollection() async throws {
     let data = body("x")
     let e = episode("e1", order: 1, body: data)

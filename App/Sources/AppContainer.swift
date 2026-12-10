@@ -196,9 +196,11 @@ import os
     downloads.allowCellular = defaults.bool(forKey: Self.allowCellularKey)
     resumer = DownloadResumer(downloads: downloads)
     let localPlayer = AVQueueAudioPlayer()
+    let reachability = NetworkReachability()  // kept alive by the engine's closure
     engine = PlaybackEngine(
       player: localPlayer, catalog: catalog, endpoint: provider, files: files,
-      prefetcher: downloads, store: store, outbox: outbox, deviceId: deviceId, clock: clock)
+      prefetcher: downloads, store: store, outbox: outbox, deviceId: deviceId, clock: clock,
+      isOnline: { reachability.isOnline })
     audio = AppAudio(engine: engine, catalog: catalog)
     profiles = ProfileService(store: store, outbox: outbox, deviceId: deviceId, clock: clock)
     selection = ListenerSelection(defaults: defaults)

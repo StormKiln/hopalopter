@@ -172,9 +172,14 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
       let nextSeason = index.season(next.seasonId)
       if let nextSeason { tileSeasons.append(nextSeason) }
       let nextCollection = nextSeason.flatMap { index.collection($0.collectionId) }
+      // A story in another collection says which ("Tales, story 1").
+      var detail = "Story \(next.number)"
+      if let nextCollection, nextCollection.id != collection.id {
+        detail = "\(StoryText.shortName(nextCollection)), story \(next.number)"
+      }
       tiles.append(
         StoryTile(
-          id: next.id, title: next.title, detail: "Story \(next.number)",
+          id: next.id, title: next.title, detail: detail,
           artworkURL: catalog.artworkURL(Self.artworkPath(next, nextSeason, nextCollection))))
       cursor = next.id
     }

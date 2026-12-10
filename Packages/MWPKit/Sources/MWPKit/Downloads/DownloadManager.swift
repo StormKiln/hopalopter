@@ -207,6 +207,13 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
     enqueue(Self.storyOrder(collectionId, index), prioritize: true)
   }
 
+  /// Like `ensureCollection`, for playback that ran on into the collection by itself: a
+  /// collection the user removed is left alone, and stays removed.
+  public func prefetchUnlessRemoved(_ collectionId: String, index: CatalogIndex) {
+    guard !removedCollections.contains(collectionId) else { return }
+    enqueue(Self.storyOrder(collectionId, index), prioritize: true)
+  }
+
   public func downloadEverything(index: CatalogIndex) {
     removedCollections.removeAll()
     enqueue(index.collections.flatMap { Self.storyOrder($0.id, index) }, prioritize: false)

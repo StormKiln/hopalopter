@@ -75,6 +75,9 @@ import os
   @ObservationIgnored private let outbox: any Outbox
   @ObservationIgnored private let deviceId: @MainActor () -> String
   @ObservationIgnored private let clock: any WallClock
+  /// Whether the device can reach the internet right now. An undownloaded story can't be
+  /// played while it can't.
+  @ObservationIgnored private let isOnline: @MainActor () -> Bool
   @ObservationIgnored private let log = Logger(subsystem: "MWPKit", category: "playback")
 
   /// Last command in the serial queue.
@@ -98,7 +101,8 @@ import os
     player: any AudioPlayer, catalog: CatalogStore, endpoint: any ContentEndpointProvider,
     files: any LocalFileResolving, prefetcher: (any CollectionPrefetcher)?,
     store: any FamilyStore, outbox: any Outbox, deviceId: @escaping @MainActor () -> String,
-    clock: any WallClock, sleepTimer: SleepTimer = SleepTimer()
+    clock: any WallClock, sleepTimer: SleepTimer = SleepTimer(),
+    isOnline: @escaping @MainActor () -> Bool = { true }
   ) {
     self.player = player
     self.localPlayer = player
@@ -111,6 +115,7 @@ import os
     self.deviceId = deviceId
     self.clock = clock
     self.sleepTimer = sleepTimer
+    self.isOnline = isOnline
     player.rate = rate
     sleepTimer.onFire = { [weak self] in await self?.pause() }
     sleepTimer.onChange = { [weak self] in self?.sleepTimerChanged() }
@@ -121,11 +126,12 @@ import os
     player: any AudioPlayer, catalog: CatalogStore, endpoint: any ContentEndpointProvider,
     files: any LocalFileResolving, prefetcher: (any CollectionPrefetcher)?,
     store: any FamilyStore, outbox: any Outbox, deviceId: String, clock: any WallClock,
-    sleepTimer: SleepTimer = SleepTimer()
+    sleepTimer: SleepTimer = SleepTimer(), isOnline: @escaping @MainActor () -> Bool = { true }
   ) {
     self.init(
       player: player, catalog: catalog, endpoint: endpoint, files: files, prefetcher: prefetcher,
-      store: store, outbox: outbox, deviceId: { deviceId }, clock: clock, sleepTimer: sleepTimer)
+      store: store, outbox: outbox, deviceId: { deviceId }, clock: clock, sleepTimer: sleepTimer,
+      isOnline: isOnline)
   }
 
   // MARK: - Public commands (each queued behind the previous one)
@@ -623,6 +629,12 @@ import os
     index: CatalogIndex, alreadyCredited: Set<String> = [], autoplay: Bool = true
   ) async {
     // Resolve first: if there's nothing to play, the current story is left exactly as it is.
+    // Offline, a story that isn't downloaded can't be played: say so, rather than loading a
+    // stream that fails (and saving place 0 for a story that never played).
+    if await cannotPlayOffline(episode) {
+      fail(Self.notDownloadedMessage)
+      return
+    }
     guard let url = await resolveURL(for: episode, kind: activePlayerKind) else {
       fail(activePlayerKind == .remote ? Self.castNeedsInternetMessage : Self.notDownloadedMessage)
       return
@@ -673,12 +685,16 @@ import os
       isPlaying = true
     }
 
-    // Choosing a story always asks for its collection (it may have been removed since);
-    // Next / auto-advance only the first time.
-    if let collectionId = index.collection(forEpisode: episode.id)?.id,
-      prefetchedCollections.insert(collectionId).inserted || reason != .sequentialAdvance
-    {
-      prefetcher?.ensureCollection(collectionId, index: index)
+    // Choosing a story always asks for its collection (it may have been removed since, and
+    // choosing a story brings it back). Next / auto-advance only ask the first time, and never
+    // bring back a collection the user removed (the advance may have run on into it).
+    if let collectionId = index.collection(forEpisode: episode.id)?.id {
+      let first = prefetchedCollections.insert(collectionId).inserted
+      if reason != .sequentialAdvance {
+        prefetcher?.ensureCollection(collectionId, index: index)
+      } else if first {
+        prefetcher?.prefetchUnlessRemoved(collectionId, index: index)
+      }
     }
   }
 
@@ -745,6 +761,14 @@ import os
         await moveToItem(next)
         playerLost = true  // the speaker's position is the finished story's
       }
+      return
+    }
+    // Offline, the next story may not be downloaded (the story that just ended was the last of
+    // a downloaded collection): stop quietly, as at the library's end. Nothing is started, so no
+    // recorder is made and no place is saved for a story that never played.
+    if let current, let next = catalog.index?.nextEpisode(after: current.id),
+      await cannotPlayOffline(next)
+    {
       return
     }
     await doNext()
@@ -882,6 +906,12 @@ import os
     try await PlaybackRecorder(
       episode: episode, listeners: ids, deviceId: deviceId(), store: store, outbox: outbox,
       clock: clock, alreadyCredited: alreadyCredited)
+  }
+
+  /// This device is offline and `episode` has no downloaded file, so a local player can't play it.
+  private func cannotPlayOffline(_ episode: Episode) async -> Bool {
+    guard activePlayerKind == .local, !isOnline() else { return false }
+    return await files.localURL(for: episode) == nil
   }
 
   /// `.local` prefers a downloaded file; `.remote` always streams from the CDN (a receiver
