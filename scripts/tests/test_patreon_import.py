@@ -843,3 +843,39 @@ def test_sips_downscales_and_reencodes_as_jpeg(tmp_path: Path) -> None:
     assert pi.sniff_image(dst) == "jpeg" and dst.stat().st_size < 1_000_000
     info = subprocess.run(["sips", "-g", "pixelWidth", dst], capture_output=True, text=True).stdout
     assert int(info.split("pixelWidth:")[1]) == 1400
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://h.invalid/a\noutput = /tmp/pwned",
+        "https://h.invalid/a\r\nurl = https://evil.invalid/",
+        "https://h.invalid/a b",
+        "https://h.invalid/a\x00b",
+        "https://h.invalid/a\x7fb",
+        "https://h.invalid/a\tb",
+        "http://h.invalid/a",
+        "ftp://h.invalid/a",
+        "file:///etc/passwd",
+        "https:///nohost",
+        "//h.invalid/a",
+        "",
+    ],
+)
+def test_curl_fetch_refuses_injection_and_non_https_urls(
+    url: str, tmp_path: Path, monkeypatch
+) -> None:
+    def no_curl(*args, **kwargs):
+        raise AssertionError("curl must not run for a refused URL")
+
+    monkeypatch.setattr(pi.subprocess, "run", no_curl)
+    with pytest.raises(pi.PatreonError, match="refusing") as exc:
+        pi.curl_fetch(url, tmp_path / "out", 10)
+    assert "h.invalid" not in str(exc.value) and "pwned" not in str(exc.value)
+    assert not (tmp_path / "out").exists()
+
+
+def test_safe_url_percent_encodes_what_would_break_the_config_line() -> None:
+    assert pi.safe_url("https://h.invalid/p?a=1&b=%20") == "https://h.invalid/p?a=1&b=%20"
+    assert pi.safe_url('https://h.invalid/a"b\\c') == "https://h.invalid/a%22b%5Cc"
+    assert pi.safe_url("https://h.invalid/café") == "https://h.invalid/caf%C3%A9"

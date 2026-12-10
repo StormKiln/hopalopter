@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import yaml
 from mutagen.mp3 import MP3
@@ -969,9 +969,28 @@ def _episode(season: dict, number: int) -> dict:
 Fetch = Callable[[str, Path, int], None]
 
 
+def safe_url(url: str) -> str:
+    """The URL as it may go into curl's config: https with a host, printable ASCII only.
+
+    URLs come from the feed, and a curl config line ends at a newline, so a URL carrying
+    whitespace or a control character could add options (`output = ...`). Those are refused;
+    other non-ASCII characters, quotes and backslashes are percent-encoded. The message never
+    carries the URL.
+    """
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+        raise PatreonError("refusing a URL with whitespace or control characters")
+    url = quote(url, safe="".join(chr(c) for c in range(0x21, 0x7F) if chr(c) not in '"\\'))
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise PatreonError("refusing a URL that is not https with a host")
+    if not all(0x21 <= ord(c) <= 0x7E for c in url):  # unreachable after quote(); belt and braces
+        raise PatreonError("refusing a URL with characters outside printable ASCII")
+    return url
+
+
 def curl_fetch(url: str, dest: Path, max_bytes: int) -> None:
     """Download with curl (redirects followed, retried). The URL goes in on stdin, not argv."""
-    cfg = 'url = "' + url.replace("\\", "\\\\").replace('"', '\\"') + '"\n'
+    cfg = f'url = "{safe_url(url)}"\n'
     cmd = [
         "curl",
         "--silent",
