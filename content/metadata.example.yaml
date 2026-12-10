@@ -11,5 +11,7 @@ collections:
         title: Season 1                 # optional, defaults to "Season N"
         description: …                  # optional
         artwork: art/legends-s1.jpg     # optional
+        order: 1                        # optional, default: the number (sorts seasons; ids unchanged)
         episodes:                       # optional per-episode overrides, keyed by number
           1: { title: The Pumpkin of Magic Woods (Part I), description: …, artwork: art/e1.jpg }
+          7: { after: 3 }               # file 7 is placed directly after file 3 (0 = first)
