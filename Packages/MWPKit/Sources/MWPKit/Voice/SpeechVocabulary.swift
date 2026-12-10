@@ -5,28 +5,34 @@ import MWPCore
 /// say "Doggie" and "Roo-Roo" the way they hear them, and a general model hears "doggy" and
 /// "rue rue" unless it is told what the library holds.
 ///
-/// The recogniser's documentation asks for at most 100 phrases, each ideally one or two words
-/// (longer ones are less likely to be recognised). So: titles of up to `longestTitle` (3) words,
-/// a little over that advice because a child says a whole short title in one breath, in library
-/// order and at most `titleSlots` of them; then the distinctive words of every title, most
-/// often used first, until the limit.
-///
-/// A few slots (`nameSlots`) go to the invented names the descriptions use but no title does
-/// ("Shmedley", "Jerome"): the words a child asks for that a general model hears as something
-/// else. A name is a capitalised word that does not start a sentence and is used by at least
-/// `minimumNameUses` descriptions and by no more than a fifth of them (once there are
-/// `boilerplateFloor` descriptions to judge by: a name in every description is boilerplate, not
-/// a story); the most used come first. A word that the descriptions also write in lower case
-/// ("house", "word") is an everyday word that happens to be capitalised in a phrase, not a
-/// name, and is left out.
+/// How many phrases the recogniser takes is not documented for `AnalysisContext.contextualStrings`
+/// (the iOS 27 Speech swiftinterface says nothing, and no limit is enforced that anyone has
+/// reported). The only number Apple gives is for the older `SFSpeechRecognitionRequest
+/// .contextualStrings`: "no more than 100", each phrase "one or two words whenever possible". So
+/// the list is ordered by how much each phrase needs the help, in case it is ever cut short:
+/// 1. titles of up to `longestTitle` (3) words, a little over that advice because a child says a
+///    whole short title in one breath, in library order and at most `titleSlots` of them;
+/// 2. the invented names the descriptions use and no title does ("Shmedley", "Jerome"): the words
+///    a child asks for that a general model hears as something else ("to rome"). A name is a
+///    capitalised single word of 4 letters or more that does not start a sentence. All of them are
+///    included (up to `nameSlots`), most used first, except a name that is in more than a fifth of
+///    the descriptions (once there are `boilerplateFloor` of them to judge by: a name in every
+///    description is boilerplate, not a story) and a word that the descriptions also write in
+///    lower case ("house", "word"), which is an everyday word that happens to be capitalised in
+///    a phrase, not a name. A name that is a title word is already in the list;
+/// 3. the distinctive words of every title, most often used first, until titles and words together
+///    make `titleAndWordBudget` (100): everyday words a general model mostly knows already.
 public enum SpeechVocabulary {
-  /// The recogniser's documented limit for contextual phrases.
-  public static let maximumPhrases = 100
+  /// The most phrases sent: the documented budget for titles and title words, and room for every
+  /// name on top.
+  public static let maximumPhrases = titleAndWordBudget + nameSlots
+  /// The documented advice: titles and title words together.
+  public static let titleAndWordBudget = 100
   /// How many of them may be whole titles.
   public static let titleSlots = 30
-  /// How many of them may be names from descriptions.
-  public static let nameSlots = 15
-  static let minimumNameUses = 2
+  /// How many names from descriptions may follow them. The real library has about 220.
+  public static let nameSlots = 400
+  static let minimumNameUses = 1
   static let boilerplateFloor = 10
   static let longestTitle = 3
 
@@ -68,6 +74,7 @@ public enum SpeechVocabulary {
       }
     }
     var phrases = Array(titles.prefix(min(titleSlots, limit)))
+    let titleCount = phrases.count
     var have = Set(phrases.map { $0.lowercased() })
     let checksBoilerplate = describedStories >= boilerplateFloor
     let nameList = nameUses.keys
@@ -90,9 +97,12 @@ public enum SpeechVocabulary {
       let (x, y) = (uses[a] ?? 0, uses[b] ?? 0)
       return x != y ? x > y : a < b
     }
-    for word in words where phrases.count < limit {
+    // Titles and their words keep to the documented budget, whatever the names took.
+    var titleAndWordCount = titleCount
+    for word in words where phrases.count < limit && titleAndWordCount < titleAndWordBudget {
       guard have.insert(word).inserted, let spelt = spelling[word] else { continue }
       phrases.append(spelt)
+      titleAndWordCount += 1
     }
     return phrases
   }

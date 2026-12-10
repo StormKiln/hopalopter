@@ -14,9 +14,14 @@ this manual run on real hardware before each release that touches Cast or playba
 
 ## Steps and expected results
 
-1. **Local network permission.** Open Now Playing and tap **Cast**. The SDK's explainer appears,
-   then iOS asks for local network access ("Find speakers and TVs on your Wi-Fi so stories can
-   play on them."). Allow it. The device chooser then lists the speaker.
+1. **Local network permission.** Open Now Playing and tap **Cast**. The tile is a real button:
+   it starts device discovery and opens the SDK's chooser ("Cast to"), so iOS asks for local
+   network access ("Find speakers and TVs on your Wi-Fi so stories can play on them."). Allow
+   it. The chooser then lists the speaker. (The SDK's own first-tap explainer is skipped: the
+   tile calls `presentCastDialog` itself, not the SDK's button.) Check it on a network with no
+   speaker too: the chooser must still open (the UI test only sees it open; what it says without
+   devices is the SDK's).
+   Tap **AirPlay** too: the system route picker opens (it cannot be seen on the Simulator).
 2. **Hand over mid-story.** Play a story on the phone for about a minute. Tap Cast and pick the
    speaker. The story carries on from the same place on the speaker, and the phone goes quiet.
    Under the title, Now Playing shows "Playing on <device>", and the Cast tile is filled in. The

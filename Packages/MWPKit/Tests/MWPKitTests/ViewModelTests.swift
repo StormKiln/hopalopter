@@ -542,7 +542,30 @@ private actor HeldListenStore: FamilyStore {
 
 // MARK: - Search
 
+/// Writes the test catalog plus three stories to the harness's catalog directory and reloads it:
+/// "Tomorrow, Or Today" (its description names Jerome), and two titles near "rome" in sound.
+/// What a speech recogniser's "to rome" is meant to find is the first.
+private func addJeromeLibrary(_ h: VMHarness) async throws {
+  var next = testCatalog()
+  next.version = 2
+  let extra: [(String, String, String?)] = [
+    ("j1", "Tomorrow, Or Today", "Jerome the vampire bat brings enemies back to life."),
+    ("j2", "Some Things Are Better Left Untold", nil),
+    ("j3", "Delirium, Come Forth Today", nil),
+  ]
+  for (n, story) in extra.enumerated() {
+    next.episodes.append(
+      Episode(
+        id: story.0, seasonId: "l2", number: 3 + n, title: story.1, description: story.2,
+        durationSec: 900, audioPath: "\(story.0).m4a", format: .m4a, sizeBytes: 1, sha256: "x",
+        order: 3 + n))
+  }
+  try JSONEncoder().encode(next).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+  await h.catalog.load()
+}
+
 @Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct SearchModelTests {
+
   @Test func noRowsUntilThereIsSomethingToSearchFor() async throws {
     let h = try await VMHarness()
     let m = h.search()
@@ -638,6 +661,57 @@ private actor HeldListenStore: FamilyStore {
     #expect(m.rows.map(\.id) == ["c3", "c1", "c2"])
     m.setVoiceQuery("cake")
     #expect(m.rows.map(\.id) == ["c1", "c2", "c3"])
+  }
+
+  @Test func aSpokenToRomeFindsTheJeromeStoryFirstAndATypedOneIsSearchedAsTyped() async throws {
+    let h = try await VMHarness()
+    try await addJeromeLibrary(h)
+    let m = h.search()
+    // Typed: "to rome" is words in descriptions and titles, and that is all it is.
+    m.query = "to rome"
+    let typed = m.rows.map(\.id)
+    #expect(typed == ["j1", "j2", "j3"])
+    // Spoken: heard as two words, a story named only in a description is what was meant.
+    m.setVoiceQuery("to rome")
+    #expect(m.rows.map(\.id) == ["j1"])
+    // The matched word is marked in the description, as for "jerome".
+    let description = try #require(m.rows.first?.description)
+    #expect(description.collapsed.filter(\.isMatch).map(\.text) == ["Jerome"])
+    // Back to typing: as typed again.
+    m.query = "to rome "
+    #expect(m.rows.map(\.id) == typed)
+  }
+
+  @Test func theRecognisersOtherReadingsAreTriedWhenTheFirstNamesNoStory() async throws {
+    let h = try await VMHarness()
+    try await addJeromeLibrary(h)
+    let m = h.search()
+    m.setVoiceQuery("quiet nights")
+    #expect(m.rows.isEmpty)
+    m.setVoiceAlternatives(["jerome", "tomorrow"])
+    #expect(m.rows.map(\.id) == ["j1"])
+    #expect(m.voiceAlternatives == ["jerome", "tomorrow"])
+    // A new spoken query forgets them, and so does typing.
+    m.setVoiceQuery("quiet nights")
+    #expect(m.voiceAlternatives.isEmpty)
+    #expect(m.rows.isEmpty)
+    m.setVoiceAlternatives(["jerome"])
+    m.query = "quiet nights now"
+    #expect(m.voiceAlternatives.isEmpty)
+    // Readings offered for a typed query are ignored.
+    m.setVoiceAlternatives(["jerome"])
+    #expect(m.rows.isEmpty)
+  }
+
+  @Test func aReadingThatNamesNoBetterStoryChangesNothing() async throws {
+    let h = try await VMHarness()
+    try await addJeromeLibrary(h)
+    let m = h.search()
+    m.setVoiceQuery("tomorrow or today")
+    let before = m.rows.map(\.id)
+    #expect(before.first == "j1")
+    m.setVoiceAlternatives(["some things"])
+    #expect(m.rows.map(\.id) == before)
   }
 
   @Test func aSpokenQueryOfOnlyFillerWordsIsKeptAsItIs() async throws {
@@ -836,6 +910,24 @@ private actor HeldListenStore: FamilyStore {
     #expect(m.elapsed == "5:48")
     #expect(m.remaining == "\u{2212}9:12")
     #expect(abs(m.progress - 348.0 / 900) < 1e-9)
+  }
+
+  @Test func theCurrentStorysDescriptionFollowsTheStoryAndIsNilWithoutOne() async throws {
+    let h = try await VMHarness()
+    try await addJeromeLibrary(h)
+    await h.select(ivy)
+    let m = h.nowPlaying()
+    #expect(m.storyDescription == nil)  // nothing playing
+    await h.engine.play(episodeId: "j1", listeners: [ivy], reason: .startOver)
+    let description = try #require(m.storyDescription)
+    #expect(description.text == "Jerome the vampire bat brings enemies back to life.")
+    #expect(description.collapsed.allSatisfy { !$0.isMatch })  // nothing searched, nothing marked
+    // The same value on every read (it is built once per story).
+    #expect(m.storyDescription == description)
+    await h.engine.play(episodeId: "j2", listeners: [ivy], reason: .startOver)  // no description
+    #expect(m.storyDescription == nil)
+    await h.engine.play(episodeId: "j1", listeners: [ivy], reason: .startOver)
+    #expect(m.storyDescription == description)
   }
 
   @Test func artworkFallsBackThroughSeasonToCollection() async throws {
@@ -1102,6 +1194,20 @@ extension VMHarness {
   }
 
   // MARK: Words into the field
+
+  @Test func theRecognisersOtherReadingsReachTheSearchWithTheFinalWords() async throws {
+    let r = try await Rig()
+    try await addJeromeLibrary(r.h)
+    await r.start()
+    await r.hear("quiet nights")
+    r.speech.emit(.alternatives(["Jerome.", "  "]))
+    #expect(r.search.voiceAlternatives.isEmpty)  // held until the words are final
+    await r.model.toggle()
+    await r.settle()
+    #expect(r.search.query == "quiet nights")
+    #expect(r.search.voiceAlternatives == ["Jerome"])
+    #expect(r.search.rows.map(\.id) == ["j1"])
+  }
 
   @Test func partialsFillTheFieldAndTheFinalResultSettlesIt() async throws {
     let r = try await Rig()

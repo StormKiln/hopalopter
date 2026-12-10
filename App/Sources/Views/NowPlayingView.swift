@@ -70,6 +70,15 @@ struct NowPlayingView: View {
               .padding(.top, 6)
               .accessibilityIdentifier("nowplaying.castDevice")
           }
+          // The story's own words, under its title; a new story starts folded again.
+          if let description = np.storyDescription {
+            StoryDescriptionView(
+              description: description, identifier: "nowplaying.description", alignment: .center,
+              onPlay: nil
+            )
+            .id(np.episodeId)
+            .padding(.top, 10)
+          }
 
           Button {
             choosingListeners = true
@@ -325,16 +334,11 @@ private struct ExtrasRow: View {
 
       CastTile()
 
-      ExtraLabel(title: "AirPlay", active: false) {
-        Image(systemName: "airplayaudio")
-      }
-      .overlay { AirPlayPicker().opacity(0.02) }
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel("AirPlay")
-      .accessibilityHint("Choose speakers")
-      .accessibilityIdentifier("nowplaying.airplay")
-      .accessibilityAddTraits(.isButton)
+      AirPlayTile()
     }
+    #if DEBUG
+      .overlay(alignment: .topLeading) { RouteDebugProbe() }
+    #endif
   }
 
   /// The picker's tag: -1 off, 0 end of story, else minutes.
@@ -357,27 +361,64 @@ private struct ExtrasRow: View {
   }
 }
 
-/// The Cast SDK's button as the tile's icon (the SDK shows its state and hides it when there is
-/// no Wi-Fi), plus a second, invisible one over the whole tile (like AirPlay) so the tile is one
-/// large target.
+/// The Cast tile: a real button that opens the SDK's device chooser (`CastChooser`). The SDK's own
+/// button is only the icon (it shows the connection state, and the SDK hides it when there is no
+/// Wi-Fi), and takes no touches.
 private struct CastTile: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
+  @State private var message: String?
 
   var body: some View {
     // Filled while there is a Cast session, also while it reconnects.
     let connected = app.cast.statusLine != nil
-    ExtraLabel(title: "Cast", active: connected) {
-      CastButton(tint: connected ? palette.surface : palette.ink)
-        .frame(width: 24, height: 22)
-        .allowsHitTesting(false)
+    Button {
+      RouteDebug.record("cast")
+      if !CastChooser.present() {
+        message = "Speakers and TVs can\u{2019}t be searched for right now. Try again in a moment."
+      }
+    } label: {
+      ExtraLabel(title: "Cast", active: connected) {
+        CastButton(tint: connected ? palette.surface : palette.ink)
+          .frame(width: 24, height: 22)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
     }
-    .overlay { CastButton(tint: .clear).opacity(0.02) }
-    .accessibilityElement(children: .ignore)
+    .buttonStyle(SquishButtonStyle())
     .accessibilityLabel(CastButton.accessibilityLabel)
     .accessibilityValue(app.cast.statusLine ?? "")
     .accessibilityIdentifier("nowplaying.cast")
-    .accessibilityAddTraits(.isButton)
+    .alert("Can\u{2019}t look for speakers", isPresented: .init(
+      get: { message != nil }, set: { if !$0 { message = nil } })
+    ) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(message ?? "")
+    }
+  }
+}
+
+/// The AirPlay tile: a real button that opens the system route picker.
+private struct AirPlayTile: View {
+  @State private var picker = AirPlayPicker.Handle()
+
+  var body: some View {
+    Button {
+      RouteDebug.record("airplay")
+      picker.present()
+    } label: {
+      ExtraLabel(title: "AirPlay", active: false) {
+        Image(systemName: "airplayaudio")
+      }
+    }
+    .buttonStyle(SquishButtonStyle())
+    .background {
+      AirPlayPicker(handle: picker).allowsHitTesting(false).accessibilityHidden(true)
+    }
+    .accessibilityLabel("AirPlay")
+    .accessibilityHint("Choose speakers")
+    .accessibilityIdentifier("nowplaying.airplay")
   }
 }
 
@@ -402,15 +443,41 @@ private struct ExtraLabel<Icon: View>: View {
   }
 }
 
-/// The system route picker, laid invisibly over the AirPlay button so a tap opens it.
+/// The system route picker, kept (fully opaque, laid out, on screen) behind the tile's own fill, so
+/// it is never seen and never touched. There is no public API to present the picker, so the
+/// tile's real button presses the picker's own button.
 private struct AirPlayPicker: UIViewRepresentable {
+  /// Reaches the view from the button's action.
+  @MainActor final class Handle {
+    fileprivate weak var picker: AVRoutePickerView?
+
+    /// Presses the picker's own button. False when there is none (the picker is not on screen).
+    @discardableResult func present() -> Bool {
+      guard let button = picker.flatMap(Self.button(in:)) else { return false }
+      button.sendActions(for: .touchUpInside)
+      return true
+    }
+
+    private static func button(in view: UIView) -> UIButton? {
+      if let button = view as? UIButton { return button }
+      for subview in view.subviews {
+        if let found = button(in: subview) { return found }
+      }
+      return nil
+    }
+  }
+
+  let handle: Handle
+
   func makeUIView(context: Context) -> AVRoutePickerView {
     let v = AVRoutePickerView()
     v.prioritizesVideoDevices = false
-    // Only the hit area is wanted: the tile draws the icon.
+    // The tile draws the icon; this only has to be there.
     v.tintColor = .clear
     v.activeTintColor = .clear
+    handle.picker = v
     return v
   }
-  func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+
+  func updateUIView(_ uiView: AVRoutePickerView, context: Context) { handle.picker = uiView }
 }

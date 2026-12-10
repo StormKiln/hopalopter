@@ -66,7 +66,7 @@ import Testing
     case .final, .failed:
       continuation?.finish()
       continuation = nil
-    case .partial, .ready: break
+    case .partial, .ready, .alternatives: break
     }
   }
 
@@ -174,7 +174,8 @@ import Testing
   }
 
   /// Ten stories, so that a name's share of the descriptions can be judged: Jerome is in 2 of
-  /// them, Shmedley in 2, Boilerplate in 6 (more than a fifth), Zargle in 1.
+  /// them, Shmedley in 2, Boilerplate in 6 (more than a fifth), Zargle in 1 (a name used once
+  /// still counts: Jerome is in one story and two Q&As).
   private func describedLibrary() -> CatalogIndex {
     let titles: [String] = (0..<10).map { "Story \($0)" }
     var descriptions: [String?] = Array(repeating: "Nothing here.", count: 10)
@@ -192,8 +193,9 @@ import Testing
     #expect(phrases.contains("Jerome"))
     #expect(phrases.contains("Shmedley"))
     #expect(phrases.firstIndex(of: "Jerome")! < phrases.firstIndex(of: "Shmedley")!)
-    // Used by one description only, or by too many (boilerplate), or at a sentence start.
-    #expect(!phrases.contains("Zargle"))
+    // Used once is enough, but after the names used more; too many uses (boilerplate) and a
+    // sentence start are not names.
+    #expect(phrases.firstIndex(of: "Shmedley")! < phrases.firstIndex(of: "Zargle")!)
     #expect(!phrases.contains("Boilerplate"))
     #expect(!phrases.contains("Then"))
   }
@@ -213,30 +215,70 @@ import Testing
     #expect(phrases.filter { $0.lowercased() == "pond" }.count == 1)
   }
 
-  @Test func descriptionNamesNeverTakeMoreThanTheirSlots() {
-    // 40 names, each in two of 40 stories (a twentieth of them).
+  /// `count` stories, each with two invented names of its own ("Zorkaa" ...), each name in two
+  /// descriptions.
+  private func libraryWithNames(
+    _ count: Int, extraTitles: [String] = []
+  ) -> (CatalogIndex, [String]) {
     var names: [String] = []
-    for i in 0..<40 {
-      let first = String(UnicodeScalar(97 + i % 26)!)
-      let second = String(UnicodeScalar(97 + i / 26)!)
-      names.append("Zork" + first + second)
+    for i in 0..<count {
+      let letters = "abcdefghijklmnopqrstuvwxyz"
+      let a = letters[letters.index(letters.startIndex, offsetBy: i % 26)]
+      let b = letters[letters.index(letters.startIndex, offsetBy: (i / 26) % 26)]
+      let c = letters[letters.index(letters.startIndex, offsetBy: i / 676)]
+      names.append("Zork\(a)\(b)\(c)")
     }
     var titles: [String] = []
     var descriptions: [String?] = []
-    for i in 0..<40 {
+    for i in 0..<count {
       titles.append("Story \(i)")
-      descriptions.append("See " + names[i] + " and " + names[(i + 1) % 40] + ".")
+      descriptions.append("See " + names[i] + " and " + names[(i + 1) % count] + ".")
     }
-    let phrases = SpeechVocabulary.phrases(for: index(titles, descriptions: descriptions))
-    let found = phrases.filter { $0.hasPrefix("Zork") }
-    #expect(found.count == SpeechVocabulary.nameSlots)
+    titles.append(contentsOf: extraTitles)
+    return (index(titles, descriptions: descriptions), names)
+  }
+
+  @Test func everyNameFromTheDescriptionsIsIncludedAfterTheTitlesAndBeforeTheirWords() {
+    // 220 names, about as many as the real library's descriptions have.
+    let (library, names) = libraryWithNames(220)
+    let phrases = SpeechVocabulary.phrases(for: library)
+    #expect(Set(phrases.filter { $0.hasPrefix("Zork") }) == Set(names))
+    // Titles, then the names, then the words of the titles.
+    let firstName = phrases.firstIndex { $0.hasPrefix("Zork") }!
+    let lastName = phrases.lastIndex { $0.hasPrefix("Zork") }!
+    #expect(phrases[..<firstName].allSatisfy { !$0.hasPrefix("Zork") })
+    #expect(phrases[firstName...lastName].allSatisfy { $0.hasPrefix("Zork") })
+    #expect(phrases.firstIndex(of: "Story")! > lastName)
+    #expect(phrases.first == "Story 0" || phrases.first == "Story")
     #expect(phrases.count <= SpeechVocabulary.maximumPhrases)
+    #expect(Set(phrases.map { $0.lowercased() }).count == phrases.count)
+  }
+
+  @Test func titlesAndTheirWordsKeepToTheDocumentedHundredWhateverTheNamesTake() {
+    let titles = (0..<470).map { "Tale \($0) of the Marvelous Word\($0 % 90) Gnome" }
+    let (library, _) = libraryWithNames(300, extraTitles: titles)
+    let phrases = SpeechVocabulary.phrases(for: library)
+    let names = phrases.filter { $0.hasPrefix("Zork") }
+    #expect(names.count == 300)
+    #expect(phrases.count - names.count == SpeechVocabulary.titleAndWordBudget)
+    #expect(phrases.count <= SpeechVocabulary.maximumPhrases)
+    // Titles first, whole: names never push them out.
+    #expect(phrases.prefix(SpeechVocabulary.titleSlots).allSatisfy { !$0.hasPrefix("Zork") })
+  }
+
+  @Test func theNameLimitAndTheCallerLimitAreHonoured() {
+    let (library, _) = libraryWithNames(500)
+    let phrases = SpeechVocabulary.phrases(for: library)
+    #expect(phrases.filter { $0.hasPrefix("Zork") }.count == SpeechVocabulary.nameSlots)
+    #expect(SpeechVocabulary.phrases(for: library, limit: 50).count == 50)
+    // Titles come first even under a small limit.
+    #expect(SpeechVocabulary.phrases(for: library, limit: 5).allSatisfy { $0.hasPrefix("Story") })
   }
 
   @Test func neverMoreThanTheLimitAndNoDuplicates() {
     let titles = (0..<470).map { "Story \($0) of the Marvelous Word\($0 % 90) Gnome" }
     let phrases = SpeechVocabulary.phrases(for: index(titles))
-    #expect(phrases.count == SpeechVocabulary.maximumPhrases)
+    #expect(phrases.count == SpeechVocabulary.titleAndWordBudget)
     #expect(Set(phrases.map { $0.lowercased() }).count == phrases.count)
     #expect(SpeechVocabulary.phrases(for: index(titles), limit: 10).count == 10)
     // The words every title shares come before the rare ones.

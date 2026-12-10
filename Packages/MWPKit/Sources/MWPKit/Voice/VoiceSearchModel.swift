@@ -119,6 +119,8 @@ extension AudioSessionController: ListeningAudio {}
   /// One listening run. Whoever sets `session` back to nil claims the run's end.
   private final class Session {
     var heard = ""
+    /// The recogniser's other readings of the speech, when it sent them.
+    var alternatives: [String] = []
     var stopRequested = false
     var consumer: Task<Void, Never>?
     var maximum: Task<Void, Never>?
@@ -227,8 +229,14 @@ extension AudioSessionController: ListeningAudio {}
         switch event {
         case .ready: self.becomeReady(session)
         case .partial(let text): self.hear(text, in: session)
+        case .alternatives(let readings):
+          session.alternatives = readings.map(Self.clean).filter { !$0.isEmpty }
         case .final(let text):
           self.hear(text, in: session)
+          // After the words: putting the words in the field clears the readings of older ones.
+          if !session.alternatives.isEmpty {
+            self.search.setVoiceAlternatives(session.alternatives)
+          }
           await self.finish(session, outcome: .heard)
           return
         case .failed(let failure):

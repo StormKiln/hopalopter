@@ -231,7 +231,8 @@ import os
 
   private static func makeSpeechRecognizer() -> any SpeechRecognizing {
     #if DEBUG
-      if let fake = DebugLaunch.fakeSpeech { return DebugFakeSpeechRecognizer(words: fake) }
+      if let fake = DebugLaunch.fakeSpeech { return DebugFakeSpeechRecognizer(
+          words: fake, alternatives: DebugLaunch.fakeSpeechAlternatives) }
     #endif
     return SystemSpeechRecognizer()
   }

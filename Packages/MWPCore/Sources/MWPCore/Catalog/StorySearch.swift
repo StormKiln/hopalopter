@@ -104,6 +104,7 @@ public struct StorySearch: Sendable {
   }
 
   private let entries: [Entry]
+  private let recovery: SpokenRecovery
 
   public init(_ index: CatalogIndex) {
     var entries: [Entry] = []
@@ -130,6 +131,77 @@ public struct StorySearch: Sendable {
       }
     }
     self.entries = entries
+    recovery = SpokenRecovery(
+      stories: entries.map { $0.titleWords + $0.description.split(separator: " ").map(String.init) }
+    )
+  }
+
+  /// Other readings of a spoken query, nearest first (at most 3), to search when what was heard
+  /// finds no story by title: two words run together that sound like a word of the library's
+  /// titles or descriptions ("to rome" is "jerome"). Each is a whole query, the heard words with
+  /// the misheard ones replaced. Empty when nothing sounds like them.
+  public func spokenReadings(of query: String) -> [String] {
+    let words = Self.normalize(query).split(separator: " ").map(String.init)
+    return recovery.readings(of: words).map { $0.joined(separator: " ") }
+  }
+
+  /// What a spoken search found, and the words it was found with (the heard words, or what was
+  /// left of them, or another reading): the words to mark in a description.
+  public struct SpokenResults: Sendable, Equatable {
+    public var results: [StorySearchResult]
+    public var usedQuery: String
+  }
+
+  /// Words people say around a story's name, and that no title is built from on purpose.
+  static let fillerWords: Set<String> = [
+    "play", "find", "me", "the", "a", "an", "story", "stories", "one", "please", "want", "i",
+    "can", "you", "about", "put", "on", "listen", "to", "im",
+  ]
+
+  /// `spoken` without the words around a name ("find me the doggy story please" is "doggy");
+  /// all of it when nothing else is left.
+  public static func withoutFiller(_ spoken: String) -> String {
+    let words = normalize(spoken).split(separator: " ").map(String.init)
+    let kept = words.filter { !fillerWords.contains($0) }
+    return kept.isEmpty ? spoken : kept.joined(separator: " ")
+  }
+
+  /// Searches what a child said, in this order, and stops at the first that names a story:
+  /// 1. the words as heard (it may be a whole title: "listen to the rain"), and when that finds
+  ///    nothing, without the words around a name;
+  /// 2. when that finds no story by title (only mentions in descriptions, or near misses, or
+  ///    nothing): the recogniser's other readings of the same speech, `alternatives`, best
+  ///    first; the first that names a story wins;
+  /// 3. still none: the heard words, and each alternative, with two words that run together
+  ///    into a word of the library's descriptions put right (`spokenReadings`: "to rome" is
+  ///    "jerome"). A reading that finds stories replaces what was found.
+  /// Otherwise what the heard words found stays, and when they found nothing, what the first
+  /// alternative that found anything did.
+  public func spokenResults(for heard: String, alternatives: [String] = []) -> SpokenResults {
+    func lookup(_ query: String) -> SpokenResults {
+      let found = results(for: query, spoken: true)
+      guard found.isEmpty else { return SpokenResults(results: found, usedQuery: query) }
+      let stripped = Self.withoutFiller(query)
+      return stripped == query
+        ? SpokenResults(results: found, usedQuery: query)
+        : SpokenResults(results: results(for: stripped, spoken: true), usedQuery: stripped)
+    }
+    func namesAStory(_ found: SpokenResults) -> Bool {
+      found.results.contains { $0.match <= .titleSubstring }
+    }
+    let first = lookup(heard)
+    if namesAStory(first) { return first }
+    var weakest: SpokenResults?
+    for alternative in alternatives {
+      let other = lookup(alternative)
+      if namesAStory(other) { return other }
+      if weakest == nil, !other.results.isEmpty { weakest = other }
+    }
+    for reading in ([heard] + alternatives).flatMap({ spokenReadings(of: $0) }) {
+      let recovered = lookup(reading)
+      if !recovered.results.isEmpty { return recovered }
+    }
+    return first.results.isEmpty ? (weakest ?? first) : first
   }
 
   /// Stories matching `query`, best first. Empty for a query with no letters or digits.

@@ -26,6 +26,8 @@
   /// - `-FakeSpeech <words>`: voice search hears `words` (no microphone, permission or speech
   ///   model needed: UI tests and screenshots). `-FakeSpeechHold` keeps it listening (no
   ///   auto-stop) until the microphone is tapped; `-StartVoice` taps the microphone at launch.
+  /// - `-FakeSpeechAlternatives <a|b>`: with `-FakeSpeech`, the fake recogniser also offers these
+  ///   other readings (separated by `|`) before the final words.
   /// - `-OpenConnect`: opens "Connect this device" (screenshots).
   /// - `-GrownUp`: starts with the grown-up check passed (screenshots).
   /// - `-ShowAddDevice`: opens "Add a device" once this device is paired (screenshots).
@@ -140,6 +142,15 @@
       let args = ProcessInfo.processInfo.arguments
       guard let i = args.firstIndex(of: "-FakeSpeech"), i + 1 < args.count else { return nil }
       return args[i + 1]
+    }
+
+    /// The `-FakeSpeechAlternatives` readings, if any.
+    static var fakeSpeechAlternatives: [String] {
+      let args = ProcessInfo.processInfo.arguments
+      guard let i = args.firstIndex(of: "-FakeSpeechAlternatives"), i + 1 < args.count else {
+        return []
+      }
+      return args[i + 1].split(separator: "|").map(String.init)
     }
 
     /// `-FakeSpeechHold` never times out, so a screenshot can catch the listening screen.

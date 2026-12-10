@@ -37,8 +37,16 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
   /// What the search field holds. Typing (or clearing) it makes it the child's own again: only
   /// what `setVoiceQuery` last wrote counts as a spoken query.
   public var query = "" {
-    didSet { if query != voiceText { isVoiceQuery = false } }
+    didSet {
+      if query != voiceText {
+        isVoiceQuery = false
+        voiceAlternatives = []
+      }
+    }
   }
+  /// Other readings of the speech behind a spoken query, best first (what the recogniser would
+  /// have said otherwise): searched when the words as heard name no story.
+  public private(set) var voiceAlternatives: [String] = []
   /// The query was spoken, not typed: the screen shows big covers a child who can't read can
   /// pick from.
   public private(set) var isVoiceQuery = false
@@ -89,31 +97,25 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
   /// Puts what voice search heard into the field.
   public func setVoiceQuery(_ text: String) {
     voiceText = text
+    voiceAlternatives = []
     query = text
     isVoiceQuery = true
   }
 
-  /// A spoken query is searched as said first (it may be a whole title: "listen to the rain"),
-  /// and only when that finds nothing without the words around a name ("find me the doggy story
-  /// please" is "doggy"). A typed query is searched as typed.
-  private func search(_ search: StorySearch) -> (results: [StorySearchResult], usedQuery: String) {
-    let found = search.results(for: query, spoken: isVoiceQuery)
-    guard isVoiceQuery, found.isEmpty else { return (found, query) }
-    let stripped = Self.withoutFiller(query)
-    return stripped == query
-      ? (found, query) : (search.results(for: stripped, spoken: true), stripped)
+  /// The recogniser's other readings of what `setVoiceQuery` last wrote. Ignored when the field
+  /// has been changed since (it is typed then).
+  public func setVoiceAlternatives(_ readings: [String]) {
+    guard isVoiceQuery else { return }
+    voiceAlternatives = readings
   }
 
-  /// Words people say around a story's name, and that no title is built from on purpose.
-  static let fillerWords: Set<String> = [
-    "play", "find", "me", "the", "a", "an", "story", "stories", "one", "please", "want", "i",
-    "can", "you", "about", "put", "on", "listen", "to", "im",
-  ]
-
-  static func withoutFiller(_ spoken: String) -> String {
-    let words = StorySearch.normalize(spoken).split(separator: " ").map(String.init)
-    let kept = words.filter { !fillerWords.contains($0) }
-    return kept.isEmpty ? spoken : kept.joined(separator: " ")
+  /// A typed query is searched as typed; a spoken one is `StorySearch.spokenResults`: as said
+  /// first, then the recogniser's other readings and the sounds-like fallback when that names no
+  /// story.
+  private func search(_ search: StorySearch) -> (results: [StorySearchResult], usedQuery: String) {
+    guard isVoiceQuery else { return (search.results(for: query), query) }
+    let spoken = search.spokenResults(for: query, alternatives: voiceAlternatives)
+    return (spoken.results, spoken.usedQuery)
   }
 
   /// True when the query has something to search for: the normal screen shows otherwise.
@@ -161,7 +163,9 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
     var memo =
       self.memo.flatMap { $0.version == catalog.catalogVersion ? $0 : nil }
       ?? Memo(version: catalog.catalogVersion, search: StorySearch(index))
-    let key = (isVoiceQuery ? "voice:" : "typed:") + query
+    let key =
+      (isVoiceQuery ? "voice:" : "typed:") + query
+      + (isVoiceQuery ? "\u{1F}" + voiceAlternatives.joined(separator: "\u{1F}") : "")
     if memo.query != key {
       (memo.results, memo.usedQuery) = search(memo.search)
       memo.descriptions = Dictionary(
