@@ -27,7 +27,8 @@ fails the build and lists every problem.
 ## metadata.yaml
 
 Per collection: `id`, `title`, optional `subtitle`, `description`, `artwork`, `accentColor`.
-Per season: `number`, optional `title` (default `Season N`), `description`, `artwork`.
+Per season: `number`, optional `title` (default `Season N`), `description`, `artwork`, `order`
+(default: the number; seasons are shown by `order`, so a season can be moved without changing its id).
 Per episode (optional, under a season's `episodes:` keyed by number): `title`, `description`,
 `artwork`, `after`. See `metadata.example.yaml`.
 
@@ -88,7 +89,9 @@ against library stories that sit between the stories of the nearest exactly matc
 before and after it, and only if the titles are alike (a title that is the other plus whole
 words counts; so does one part of an "A / B" title, and one feed item can then cover two library
 stories). Every fuzzy match is listed in the report. A pair that is not clearly the best for
-both sides, or a normalised title that is not unique, is **ambiguous**: the run exits non-zero
+both sides, a normalised title that is not unique, or a chapter that would be imported as new
+while unmatched library stories sit where it belongs (between the stories of its neighbouring
+chapters, or after the last one), is **ambiguous**: the run exits non-zero
 and nothing is written until you resolve it in the overrides file.
 
 **What it writes.**
@@ -101,16 +104,20 @@ and nothing is written until you resolve it in the overrides file.
   `art/<collection>/s<NN>.jpg`, `art/<collection>/s<NN>-e<NN>.jpg` and
   `art/<collection>/collection.jpg` (the channel image, if the collection has none), re-encoded
   as JPEG with `sips` (macOS), at most 1400 px, normally well under 1 MB. Existing `artwork`
-  entries are kept unless `FORCE=1`.
+  entries are kept unless `FORCE=1`, and a story's own artwork is then judged against the season
+  artwork already in use (the image its settled stories share), not the feed's newest majority.
 - *Missing stories.* Chapters between two library stories go into that season with the next
   free file number and an `after:` that places them in chapter order (see above); a chapter
   between two seasons goes to the season the feed says (`itunes:season`), else it is ambiguous.
-  Existing files are never renamed or renumbered, so existing ids and audio keys stay. Chapters
+  Existing files are never renamed or renumbered, so existing ids and audio keys stay. A new
+  story is placed after the last library story of any lower chapter, and the result must be in
+  chapter order around it (an inversion already in the files is left alone). Chapters
   past the last library chapter form new seasons numbered after the existing ones, titled
   "Season N", split where the feed's season number changes (without feed season numbers: where
   the cover image changes); chapters of the feed season the last library season belongs to are
-  appended to it. Bonus stories/episodes go to a season titled "Bonus Stories" after the others,
-  ordered by publication date. Files are named `<N> <Title>.<ext>`, the title with `/ \ : | * ? < >`
+  appended to it. Bonus stories/episodes go to a season titled "Bonus Stories", ordered by
+  publication date. Season ids never change, so when later chapter seasons get numbers above the
+  Bonus season, the importer gives Bonus an `order` above all of them (every run), keeping it last. Files are named `<N> <Title>.<ext>`, the title with `/ \ : | * ? < >`
   replaced or removed and apostrophes and quotes curled like the rest of the library.
 
 **Downloads.** Done with `curl` (redirects followed, retried, an honest user agent
@@ -118,8 +125,11 @@ and nothing is written until you resolve it in the overrides file.
 directory outside `content/` (a dry run downloads them too, to hash them; about 1 GB for the
 current feeds, once). Audio is downloaded only on apply, into `content/.patreon-staging/`,
 checked (MP3 or M4A by its first bytes, size against the feed's length, readable by mutagen) and
-only then moved into the season folder. The new audio is not touched until `metadata.yaml` has
-been written, so a story is never in place without its `after:`. `metadata.yaml.bak` is the
+only then moved into the season folder. Staged files are named for the feed item, not the number
+they are planned to get, so a re-run with a changed plan reuses them correctly. The audio is
+moved into place first and `metadata.yaml` is written last, so it never names a file that is
+not there; if anything fails the moves are undone. Metadata entries for numbers with no file are
+dropped (the build rejects them). `metadata.yaml.bak` is the
 previous file. The feed URLs never appear in output or errors (they are replaced by `<url>`).
 
 **Idempotent.** A second apply finds every story already matched, writes nothing and downloads
@@ -136,7 +146,7 @@ magic-woods:
     ch128: magic-woods-s3-e25
   ignore: [ch129]               # leave a feed item out altogether
   place:                        # where a new story goes (season, optionally `after` file number)
-    ch147: {season: 9, after: 9}
+    ch147: {season: 9, after: 9}   # after: 0, or an existing or planned file number there
 ```
 
 After an apply run `make content-build` to check the catalog, then `make content-sync`.

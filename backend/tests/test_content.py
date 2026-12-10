@@ -489,3 +489,37 @@ def test_bad_after_is_a_content_error(content: Path, episodes: str, needle: str)
     _season_with_inserts(content, episodes)
     with pytest.raises(ContentError, match=needle):
         build_catalog(content, version=1)
+
+
+def _two_seasons(content: Path, order: str) -> None:
+    season2 = content / "legends/season-02"
+    season2.mkdir()
+    shutil.copy(content / "legends/season-01/6 Cookie KItten.mp3", season2 / "1 Bonus.mp3")
+    (content / "metadata.yaml").write_text(
+        f"""
+collections:
+  - id: legends
+    title: L
+    seasons:
+      - number: 1
+        {order}
+      - number: 2
+"""
+    )
+
+
+def test_season_order_override_changes_sorting_but_not_ids(content: Path) -> None:
+    _two_seasons(content, "order: 3")
+    cat = build_catalog(content, version=1)
+    assert [(s["id"], s["number"], s["order"]) for s in cat["seasons"]] == [
+        ("legends-s1", 1, 3),
+        ("legends-s2", 2, 2),
+    ]
+    assert {e["seasonId"] for e in cat["episodes"]} == {"legends-s1", "legends-s2"}
+
+
+@pytest.mark.parametrize("order", ["order: 0", "order: x", "order: true", "order: 1.5"])
+def test_bad_season_order_is_a_content_error(content: Path, order: str) -> None:
+    _two_seasons(content, order)
+    with pytest.raises(ContentError, match="order"):
+        build_catalog(content, version=1)

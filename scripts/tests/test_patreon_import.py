@@ -4,6 +4,7 @@ The library is built in a temp dir from the backend's fixture audio; downloads a
 fake `fetch`. Nothing here touches the network, the real content or `~/.config`.
 """
 
+import hashlib
 import importlib.util
 import shutil
 import subprocess
@@ -96,11 +97,16 @@ def placed(p) -> list[tuple[str, int, int, int | None]]:
     return [(n.item.key, n.season, n.number, n.after) for n in p.new_stories]
 
 
+def audio_bytes(ctype: str, channel: str, n: int) -> bytes:
+    """Fixture audio; MP3s carry a per-item tail so a misplaced file shows up in a comparison."""
+    return MP3 + f"\x00{pi.slug(channel)}/{n}".encode() if ctype == "audio/mpeg" else M4A
+
+
 def feed_xml(channel: str, items: list[dict], image: str | None = "channel") -> str:
     rows = []
     for n, i in enumerate(items):
         ctype = i.get("type", "audio/mpeg")
-        data = MP3 if ctype == "audio/mpeg" else M4A
+        data = audio_bytes(ctype, channel, n)
         rows.append(
             f"<item><title>{escape(i['title'])}</title>"
             f"<description>{escape(i.get('desc', '<p>About it.</p>'))}</description>"
@@ -128,7 +134,7 @@ class Net:
     def feed(self, url: str, channel: str, items: list[dict]) -> None:
         self.files[url] = feed_xml(channel, items).encode()
         for n, i in enumerate(items):
-            data = MP3 if i.get("type", "audio/mpeg") == "audio/mpeg" else M4A
+            data = audio_bytes(i.get("type", "audio/mpeg"), channel, n)
             self.files[f"https://media.invalid/{pi.slug(channel)}/{n}?token=secret"] = data
             self.files[f"https://img.invalid/{i['img']}.jpg?token=secret"] = (
                 b"\xff\xd8\xff\xe0" + i["img"].encode()
@@ -281,7 +287,10 @@ def test_a_near_title_in_another_collection_is_not_a_match(tmp_path: Path) -> No
     items = [item(1, "Alpha"), item(2, "Dragon Tea Party"), item(3, "Charlie")]
     p = plan(content, items)
     assert "ch2" not in p.matching.matched_keys()
-    assert [n.item.key for n in p.new_stories] == ["ch2"]
+    assert p.new_stories == []  # not imported blindly: legends-s1-e02 sits where ch2 belongs
+    assert len(p.ambiguous) == 1 and "ch2" in p.ambiguous[0] and "legends-s1-e02" in p.ambiguous[0]
+    p = plan(content, items, ovr=pi.Overrides(place={"ch2": (1, 1)}))
+    assert [n.item.key for n in p.new_stories] == ["ch2"] and not p.ambiguous
     assert [s.id for s in p.unmatched_lib] == ["legends-s1-e02"]
 
 
@@ -295,7 +304,13 @@ def test_fuzzy_needs_the_library_position_between_the_neighbouring_chapters(
     p = plan(content, [item(1, "Alpha"), item(2, "Delta Storey"), item(3, "Charlie")])
     assert "ch2" not in p.matching.matched_keys()
     assert any("ch2" in n and "legends-s1-e02" in n for n in p.notes)
-    assert [(n.item.key, n.season, n.after) for n in p.new_stories] == [("ch2", 1, 1)]
+    assert p.new_stories == [] and "legends-s1-e02" in p.ambiguous[0]
+    p = plan(
+        content,
+        [item(1, "Alpha"), item(2, "Delta Storey"), item(3, "Charlie")],
+        ovr=pi.Overrides(ignore={"ch2"}),
+    )
+    assert not p.ambiguous and not p.new_stories
 
 
 def test_a_title_that_is_the_library_title_plus_words_is_a_fuzzy_match(tmp_path: Path) -> None:
@@ -608,11 +623,11 @@ QUESTION_ITEMS = [
 
 
 class World:
-    def __init__(self, tmp: Path) -> None:
+    def __init__(self, tmp: Path, legends_items: list[dict] = LEGENDS_ITEMS) -> None:
         self.content = make_content(tmp, {"legends": {1: ["Alpha", "Beta", "Gamma"], 2: ["Delta"]}})
         self.cache = tmp / "cache"
         self.net = Net()
-        self.net.feed(FEED_URLS[0], "Legends of Magic Woods", LEGENDS_ITEMS)
+        self.net.feed(FEED_URLS[0], "Legends of Magic Woods", legends_items)
         self.net.feed(FEED_URLS[1], "Magic Woods Questions", QUESTION_ITEMS)
         self.feeds = tmp / "feeds.url"
         self.feeds.write_text("\n".join(FEED_URLS) + "\n")
@@ -879,3 +894,246 @@ def test_safe_url_percent_encodes_what_would_break_the_config_line() -> None:
     assert pi.safe_url("https://h.invalid/p?a=1&b=%20") == "https://h.invalid/p?a=1&b=%20"
     assert pi.safe_url('https://h.invalid/a"b\\c') == "https://h.invalid/a%22b%5Cc"
     assert pi.safe_url("https://h.invalid/café") == "https://h.invalid/caf%C3%A9"
+
+
+# --- re-runs and later imports (review findings) -------------------------------------------
+
+MP3_ITEMS = [
+    {"title": "Chapter 1: Alpha", "img": "s1", "season": 1},
+    {"title": "Chapter 2: Beta", "img": "s1", "season": 1},
+    {"title": "Chapter 3: A Gap Story", "img": "s1", "season": 1},
+    {"title": "Chapter 4: Gamma", "img": "s1", "season": 1},
+    {"title": "Chapter 5: Delta", "img": "s2", "season": 2},
+    {"title": "Chapter 6: Newer", "img": "s3", "season": 3},
+    {"title": "Chapter 7: Newest", "img": "s3", "season": 3},
+]
+
+
+def audio_of(content: Path, rel: str) -> bytes:
+    return (content / rel).read_bytes()
+
+
+def test_a_failed_apply_then_a_changed_plan_never_puts_audio_under_the_wrong_story(
+    tmp_path: Path, monkeypatch
+) -> None:
+    w = World(tmp_path, MP3_ITEMS)
+    original_meta = (w.content / "metadata.yaml").read_bytes()
+    before = build_catalog(w.content, version=1)
+    real_replace = pi.os.replace
+
+    def failing_replace(src, dst, *a, **k):
+        if "season-03" in str(dst):  # the move of the first story of the new season
+            raise OSError("disk full")
+        return real_replace(src, dst, *a, **k)
+
+    monkeypatch.setattr(pi.os, "replace", failing_replace)
+    with pytest.raises(pi.PatreonError, match="disk full"):
+        w.run("--apply")
+    monkeypatch.setattr(pi.os, "replace", real_replace)
+    # Everything is back as it was (moves undone, metadata untouched), so the catalog builds;
+    # the audio already downloaded stays staged, named for its item.
+    assert (w.content / "metadata.yaml").read_bytes() == original_meta
+    assert not (w.content / "legends/season-01/4 A Gap Story.mp3").exists()
+    assert not (w.content / "legends/season-03").exists()
+    url = "https://media.invalid/legends-of-magic-woods/{}?token=secret"
+    for n in (2, 5, 6):  # the gap story, "Newer", "Newest"
+        name = pi.stage_name("legends", f"ch{n + 1}", url.format(n))
+        assert (w.content / pi.STAGING / name).is_file()
+    build_catalog(w.content, version=1)
+    w.net.calls.clear()
+
+    # The plan changes: "Newer" is now ignored, so "Newest" becomes number 1 of season 3.
+    (w.content / "patreon-overrides.yaml").write_text("legends:\n  ignore: [ch6]\n")
+    assert w.run("--apply") == 0
+    after = build_catalog(w.content, version=1)
+    by_id = {e["id"]: e for e in after["episodes"]}
+    assert by_id["legends-s3-e01"]["title"] == "Newest"
+    assert by_id["legends-s3-e01"]["sha256"] == (
+        hashlib.sha256(w.net.files[url.format(6)]).hexdigest()
+    )
+    assert "legends-s3-e02" not in by_id
+    # Audio staged by the failed run is reused by item: nothing is fetched again.
+    assert w.net.audio_calls() == []
+    # The gap story keeps its place.
+    assert [e["id"] for e in after["episodes"]][:4] == [
+        "legends-s1-e01",
+        "legends-s1-e02",
+        "legends-s1-e04",
+        "legends-s1-e03",
+    ]
+    assert {e["id"] for e in before["episodes"]} <= set(by_id)
+    assert not (w.content / pi.STAGING).exists()
+
+
+def test_staged_audio_is_keyed_by_item_not_by_number(tmp_path: Path) -> None:
+    a = pi.stage_name("legends", "ch6", "https://x.invalid/a/1?token=1")
+    assert a == pi.stage_name("legends", "ch6", "https://x.invalid/a/1?token=2")  # token rotates
+    assert a != pi.stage_name("legends", "ch7", "https://x.invalid/a/1")
+    assert a != pi.stage_name("magic-woods", "ch6", "https://x.invalid/a/1")
+    assert a != pi.stage_name("legends", "ch6", "https://x.invalid/a/2")
+
+
+def test_metadata_entries_for_numbers_without_a_file_are_dropped_on_apply(world: World) -> None:
+    meta = yaml.safe_load((world.content / "metadata.yaml").read_text())
+    meta["collections"][0]["seasons"][0]["episodes"] = {9: {"after": 1, "description": "stale"}}
+    (world.content / "metadata.yaml").write_text(pi.dump_metadata(meta))
+    assert world.run("--apply") == 0
+    eps = yaml.safe_load((world.content / "metadata.yaml").read_text())["collections"][0][
+        "seasons"
+    ][0]["episodes"]
+    assert 9 not in eps
+    build_catalog(world.content, version=1)
+
+
+def test_bonus_season_is_kept_last_by_an_order_override(tmp_path: Path) -> None:
+    content = make_content(tmp_path, {"legends": {1: ["Alpha"], 2: ["Extra"]}})
+    meta = yaml.safe_load((content / "metadata.yaml").read_text())
+    meta["collections"][0]["seasons"][1]["title"] = "Bonus Stories"
+    (content / "metadata.yaml").write_text(pi.dump_metadata(meta))
+    items = [item(1, "Alpha", 1), item(None, "Extra", bonus=True), item(2, "Next", 2)]
+    p = plan(content, items)
+    assert p.new_seasons == {3: "Season 3"}  # existing ids never move
+    assert p.season_orders == {2: 4}  # but Bonus sorts after every chapter season
+    pi.apply_to_meta(meta, [p])
+    assert [s.get("order") for s in meta["collections"][0]["seasons"]] == [None, 4, None]
+    # Stable: once recorded, a re-run plans nothing new.
+    again = plan(content, [item(1, "Alpha", 1), item(None, "Extra", bonus=True)])
+    assert again.season_orders == {}
+
+
+def test_a_bonus_season_already_last_needs_no_order(tmp_path: Path) -> None:
+    content = make_content(tmp_path, {"legends": {1: ["Alpha"], 2: ["Extra"]}})
+    meta = yaml.safe_load((content / "metadata.yaml").read_text())
+    meta["collections"][0]["seasons"][1]["title"] = "Bonus Stories"
+    (content / "metadata.yaml").write_text(pi.dump_metadata(meta))
+    p = plan(content, [item(1, "Alpha", 1), item(None, "Extra", bonus=True)])
+    assert p.season_orders == {} and not p.new_stories
+
+
+def test_episode_art_is_relative_to_the_season_art_already_in_use(tmp_path: Path) -> None:
+    content = make_content(tmp_path, {"legends": {1: ["A", "B"]}})
+    meta = yaml.safe_load((content / "metadata.yaml").read_text())
+    meta["collections"][0]["seasons"][0]["artwork"] = "art/legends/s01.jpg"
+    (content / "metadata.yaml").write_text(pi.dump_metadata(meta))
+    items = [item(n, t, 1) for n, t in enumerate(["A", "B", "C", "D", "E"], start=1)]
+    hashes = {"ch1": "x", "ch2": "x", "ch3": "y", "ch4": "y", "ch5": "y"}
+    p = plan(content, items, hashes=hashes)
+    # "y" is now the most common image, but the season art (and A, B) is "x".
+    assert p.season_art[1].action == "keep"
+    assert sorted(p.episode_art) == [(1, 3), (1, 4), (1, 5)]
+
+
+def test_a_new_story_beside_an_unmatched_library_story_is_ambiguous(tmp_path: Path) -> None:
+    content = make_content(tmp_path, {"legends": {1: ["Alpha", "Bravo", "Charlie"]}})
+    mid = [item(1, "Alpha"), item(2, "Qqq Different"), item(3, "Charlie")]
+    p = plan(content, mid)
+    assert p.new_stories == [] and "legends-s1-e02" in p.ambiguous[0] and "ch2" in p.ambiguous[0]
+    assert not plan(content, mid, ovr=pi.Overrides(ignore={"ch2"})).ambiguous
+
+
+def test_the_trailing_window_counts_too(tmp_path: Path) -> None:
+    content = make_content(tmp_path, {"legends": {1: ["Alpha", "Bravo"]}})
+    tail = [item(1, "Alpha", 1), item(2, "Qqq Newer", 1)]
+    p = plan(content, tail)
+    assert p.new_stories == [] and "legends-s1-e02" in p.ambiguous[0]
+    matched = plan(content, tail, ovr=pi.Overrides(match={"ch2": "legends-s1-e02"}))
+    assert not matched.ambiguous and not matched.new_stories
+
+
+def test_a_new_story_goes_after_every_lower_chapter_despite_an_old_inversion(
+    tmp_path: Path,
+) -> None:
+    # Files: A=ch10, B=ch51, C=ch50 (an inversion in the original files), D=ch60.
+    content = make_content(tmp_path, {"legends": {1: ["A", "B", "C", "D"]}})
+    items = [item(10, "A"), item(51, "B"), item(50, "C"), item(52, "X New"), item(60, "D")]
+    p = plan(content, items)
+    assert not p.ambiguous
+    assert placed(p) == [("ch52", 1, 5, 3)]  # after C (the last story below ch52), not after B
+
+
+def test_a_placement_that_breaks_chapter_order_is_flagged(tmp_path: Path) -> None:
+    content = make_content(tmp_path, {"legends": {1: ["A", "B", "C"]}})
+    items = [item(1, "A"), item(2, "X New"), item(3, "B"), item(4, "C")]
+    p = plan(content, items, ovr=pi.Overrides(place={"ch2": (1, 3)}))  # after C: ch2 after ch4
+    assert p.ambiguous and "chapter order" in p.ambiguous[0]
+    assert not plan(content, items).ambiguous
+
+
+def test_place_after_must_be_zero_or_an_existing_or_planned_number(tmp_path: Path) -> None:
+    content = make_content(tmp_path, {"legends": {1: ["A"]}})
+    items = [item(1, "A"), item(2, "B"), item(3, "C")]
+    bad = plan(content, items, ovr=pi.Overrides(place={"ch2": (1, 99)}))
+    assert any("after 99" in a for a in bad.ambiguous) and "ch2" not in [
+        n.item.key for n in bad.new_stories
+    ]
+    nope = plan(content, items, ovr=pi.Overrides(place={"ch2": (2, 5)}))  # new season, no such #5
+    assert any("after 5" in a for a in nope.ambiguous)
+    chain = plan(
+        content, items, ovr=pi.Overrides(place={"ch2": (2, None), "ch3": (2, 1)})
+    )  # after the story planned as #1
+    assert not chain.ambiguous
+    assert placed(chain) == [("ch2", 2, 1, None), ("ch3", 2, 2, 1)]
+    first = plan(content, items, ovr=pi.Overrides(place={"ch2": (2, 0)}))
+    assert not first.ambiguous
+
+
+def test_curl_gets_globoff(tmp_path: Path, monkeypatch) -> None:
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(pi.subprocess, "run", fake_run)
+    pi.curl_fetch("https://h.invalid/a[1]{2}", tmp_path / "o", 10)
+    assert "--globoff" in seen["cmd"]
+
+
+def test_filenames_are_cut_by_utf8_bytes() -> None:
+    t = pi.filename_title("é" * 300)
+    assert len(t.encode()) <= 200 and t == "é" * (len(t)) and len(t) == 100
+    t = pi.filename_title("日本語" * 100)
+    assert len(t.encode()) <= 200
+    t.encode().decode()  # still valid UTF-8
+
+
+def test_episode_type_decides_bonus_and_a_bool_is_not_an_after_number(tmp_path: Path) -> None:
+    xml = feed_xml(
+        "Legends of Magic Woods",
+        [
+            {"title": "Chapter 5: Odd One", "img": "a", "kind": "bonus"},
+            {"title": "Bonus Story: Labelled Full", "img": "a"},
+        ],
+    )
+    a, b = pi.parse_feed(xml.encode()).items
+    assert (a.bonus, a.chapter, a.title, a.key) == (True, None, "Odd One", "bonus-odd-one")
+    assert (b.bonus, b.chapter, b.title) == (True, None, "Labelled Full")
+
+    content = make_content(tmp_path, {"legends": {1: ["A", "B"]}})
+    meta = yaml.safe_load((content / "metadata.yaml").read_text())
+    meta["collections"][0]["seasons"][0]["episodes"] = {1: {"after": True}}  # not "after 1"
+    lib = pi.Library(content, "legends", meta["collections"][0])
+    assert [s.number for s in lib.stories] == [1, 2]
+
+
+def test_a_doctype_anywhere_in_the_document_is_rejected() -> None:
+    pad = "<!-- " + "x" * 6000 + " -->"
+    doc = f'<rss>{pad}<!DOCTYPE x [<!ENTITY a "b">]><channel><title>t</title></channel></rss>'
+    with pytest.raises(pi.PatreonError, match="DOCTYPE"):
+        pi.parse_feed(doc.encode())
+    with pytest.raises(pi.PatreonError, match="DOCTYPE"):
+        pi.parse_feed('<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x>'.encode("utf-16"))
+
+
+def test_duplicate_feed_keys_keep_the_first_item_and_leave_a_note() -> None:
+    xml = feed_xml(
+        "Legends of Magic Woods",
+        [
+            {"title": "Chapter 5: First", "img": "a"},
+            {"title": "Chapter 5: Second", "img": "a"},
+            {"title": "Chapter 6: Other", "img": "a"},
+        ],
+    )
+    feed = pi.parse_feed(xml.encode())
+    assert [i.title for i in feed.items] == ["First", "Other"]
+    assert len(feed.notes) == 1 and "ch5" in feed.notes[0] and "later" in feed.notes[0]

@@ -163,7 +163,7 @@ def filename_title(title: str) -> str:
     t = re.sub(r'"([^"]*)"', r"“\1”", t).replace('"', "")
     t = re.sub(r"\s*[/\\:|]\s*", " - ", t)
     t = re.sub(r"[*?<>\x00-\x1f\x7f]", "", t)
-    t = " ".join(t.split()).lstrip(".")[:120].strip()
+    t = " ".join(t.split()).lstrip(".").encode()[:200].decode(errors="ignore").strip()
     if not t:
         raise PatreonError(f"title {title!r} has nothing usable for a filename")
     return t
@@ -202,6 +202,11 @@ class Feed:
     channel: str
     image_url: str | None
     items: list[Item]
+    notes: list[str] = field(default_factory=list)
+
+
+def _is_int(v: object) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
 def _int(text: str | None) -> int | None:
@@ -212,8 +217,11 @@ def _int(text: str | None) -> int | None:
 
 
 def parse_feed(data: bytes) -> Feed:
-    if re.search(rb"<!(DOCTYPE|ENTITY)", data[:4096], re.IGNORECASE):
-        raise PatreonError("the feed declares a DOCTYPE/ENTITY, which a podcast feed never needs")
+    wide = data.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")) or b"\x00" in data[:64]
+    if wide or re.search(rb"<!(DOCTYPE|ENTITY)", data, re.IGNORECASE):
+        raise PatreonError(
+            "the feed declares a DOCTYPE/ENTITY (or is not UTF-8), which a podcast feed never needs"
+        )
     try:
         root = ET.fromstring(data)
     except ET.ParseError as e:
@@ -238,17 +246,19 @@ def parse_feed(data: bytes) -> Feed:
         if pub.tzinfo is None:
             pub = pub.replace(tzinfo=UTC)
         chapter: int | None = None
-        bonus = (it.findtext(f"{_ITUNES}episodeType") or "").strip().lower() == "bonus"
+        etype = (it.findtext(f"{_ITUNES}episodeType") or "").strip().lower()
         title = raw
         if spec is not None and spec.numbered:
             m = _NUMBER.search(raw)
             chapter = int(m.group(1)) if m else None
             bonus = chapter is None
-        elif m := _CHAPTER.fullmatch(raw):
-            chapter, title = int(m.group(1)), m.group(2).strip()
         else:
-            bonus = True
-            title = m.group(1).strip() if (m := _BONUS.fullmatch(raw)) else raw
+            by_chapter, by_bonus = _CHAPTER.fullmatch(raw), _BONUS.fullmatch(raw)
+            prefixed = by_chapter or by_bonus
+            title = prefixed.group(prefixed.lastindex).strip() if prefixed else raw
+            # The feed's episodeType decides: "bonus" is a bonus whatever the title says.
+            bonus = etype == "bonus" or by_chapter is None
+            chapter = None if bonus else int(by_chapter.group(1))
         ihref = it.find(f"{_ITUNES}image")
         items.append(
             Item(
@@ -266,10 +276,19 @@ def parse_feed(data: bytes) -> Feed:
                 audio_url=enc.get("url", ""),
             )
         )
-    keys = Counter(i.key for i in items)
-    if dup := sorted(k for k, c in keys.items() if c > 1):
-        raise PatreonError(f"{channel}: duplicate items {dup}")
-    return Feed(channel, image_url, items)
+    seen: set[str] = set()
+    unique: list[Item] = []
+    notes: list[str] = []
+    for i in items:
+        if i.key in seen:
+            notes.append(
+                f"{i.key}: the feed has it twice; the later one ({i.title!r}) is skipped "
+                "(match:, place: or ignore: in the overrides file settle it)"
+            )
+        else:
+            seen.add(i.key)
+            unique.append(i)
+    return Feed(channel, image_url, unique, notes)
 
 
 # --- library ------------------------------------------------------------------------------
@@ -323,7 +342,7 @@ class Library:
             afters = {
                 n: e["after"]
                 for n, e in _episode_meta(coll_meta, season).items()
-                if n in found[season] and isinstance(e, dict) and isinstance(e.get("after"), int)
+                if n in found[season] and isinstance(e, dict) and _is_int(e.get("after"))
             }
             try:
                 seq = episode_sequence(found[season], afters)
@@ -374,8 +393,11 @@ def load_overrides(path: Path | None, cid: str) -> Overrides:
         o.match[str(k)] = v
     o.ignore = {str(k) for k in (mine.get("ignore") or [])}
     for k, v in (mine.get("place") or {}).items():
-        if not isinstance(v, dict) or not isinstance(v.get("season"), int):
+        after = v.get("after") if isinstance(v, dict) else None
+        if not isinstance(v, dict) or not _is_int(v.get("season")):
             raise PatreonError(f"{path.name}: {cid}.place.{k} needs an integer season")
+        if after is not None and (not _is_int(after) or after < 0):
+            raise PatreonError(f"{path.name}: {cid}.place.{k}.after must be 0 or an episode number")
         o.place[str(k)] = (v["season"], v.get("after"))
     return o
 
@@ -590,6 +612,7 @@ class Plan:
     season_art: dict[int, ArtAction] = field(default_factory=dict)
     episode_art: dict[tuple[int, int], ArtAction] = field(default_factory=dict)
     collection_art: ArtAction | None = None
+    season_orders: dict[int, int] = field(default_factory=dict)  # season -> `order` to record
     season_counts: dict[int, tuple[int, int]] = field(default_factory=dict)  # season -> (n, odd)
 
 
@@ -669,7 +692,7 @@ def plan_collection(
         matching,
         [],
         ambiguous=list(matching.ambiguous),
-        notes=list(matching.notes),
+        notes=[*feed.notes, *matching.notes],
     )
     matched = matching.matched_keys()
     loose = [i for i in items if i.key not in matched and i.key not in matching.blocked]
@@ -681,6 +704,7 @@ def plan_collection(
         s["number"] for s in ((coll or {}).get("seasons") or []) if isinstance(s.get("number"), int)
     }
     placements: list[tuple[Item, int, int | None]] = []  # item, season, anchor
+    overridden: set[str] = set()  # items placed by `place:`: their `after` is taken as given
 
     def next_season() -> int:
         return max(existing | set(plan.new_seasons) | {0}) + 1
@@ -705,17 +729,35 @@ def plan_collection(
         for i in sorted((i for i in loose if not i.bonus), key=lambda i: i.chapter or 0):
             if i.key in ovr.place:
                 placements.append((i, *ovr.place[i.key]))
+                overridden.add(i.key)
                 if ovr.place[i.key][0] not in existing | set(plan.new_seasons):
                     plan.new_seasons[ovr.place[i.key][0]] = f"Season {ovr.place[i.key][0]}"
                 continue
-            lower = [c for c in chapters if c < i.chapter]
-            higher = [c for c in chapters if c > i.chapter]
-            if not higher:
-                past_end.append(i)
+            # Anchors: the last library story of any lower chapter, the first of any higher one
+            # (so an inversion already in the files cannot put the new story out of order).
+            below = [s for c in chapters if c < i.chapter for s in by_chapter[c]]
+            above = [s for c in chapters if c > i.chapter for s in by_chapter[c]]
+            lo = max(below, key=lambda s: lib.index[s.id]) if below else None
+            hi = min(above, key=lambda s: lib.index[s.id]) if above else None
+            if lo and hi and lib.index[lo.id] > lib.index[hi.id]:
+                plan.ambiguous.append(
+                    f"{spec.id}: {i.label} sits between {lo.id} and {hi.id}, which are out of order"
+                )
                 continue
-            lo = max(by_chapter[lower[-1]], key=lambda s: lib.index[s.id]) if lower else None
-            hi = min(by_chapter[higher[0]], key=lambda s: lib.index[s.id])
-            if lo is None or lo.season == hi.season:
+            lo_i = lib.index[lo.id] if lo else -1
+            hi_i = lib.index[hi.id] if hi else len(lib.stories)
+            near = [s for s in plan.unmatched_lib if lo_i < lib.index[s.id] < hi_i]
+            if near:
+                plan.ambiguous.append(
+                    f"{spec.id}: {i.label} would be imported as new, but the unmatched library "
+                    "stor(ies) there may be the same story: "
+                    + ", ".join(f"{s.id} {s.title!r}" for s in near)
+                    + " (resolve with match:, ignore: or place: in the overrides file)"
+                )
+                continue
+            if hi is None:
+                past_end.append(i)
+            elif lo is None or lo.season == hi.season:
                 placements.append((i, hi.season, lo.number if lo else 0))
             elif lo.season < hi.season:
                 fs = fsmap.get(i.feed_season) if i.feed_season is not None else None
@@ -767,10 +809,18 @@ def plan_collection(
     for item, season, anchor in sorted(
         placements, key=lambda p: (p[1], p[0].chapter or 0, p[0].pub)
     ):
+        planned = {n.number for n in plan.new_stories if n.season == season}
+        if item.key in overridden and anchor is not None:
+            if anchor != 0 and anchor not in lib.seasons.get(season, {}) | dict.fromkeys(planned):
+                plan.ambiguous.append(
+                    f"{spec.id}: {item.label} is placed after {anchor}, but season {season} has "
+                    "no such episode (place.after must be 0 or an existing or planned number)"
+                )
+                continue
         if spec.numbered and item.chapter is not None:
             number = item.chapter
             clash = lib.seasons.get(season, {}).get(number)
-            if clash is not None or any(n.number == number for n in plan.new_stories):
+            if clash is not None or number in planned:
                 plan.ambiguous.append(
                     f"{spec.id}: {item.label} wants number {number}, already used"
                 )
@@ -780,7 +830,9 @@ def plan_collection(
             taken[season] = number
         seq = lib.sequence(season)
         after = anchor
-        if season in plan.new_seasons or (seq and anchor == seq[-1]) or (not seq and anchor == 0):
+        if (seq and anchor == seq[-1]) or (not seq and anchor == 0):
+            after = None
+        elif season in plan.new_seasons and item.key not in overridden:
             after = None
         ext = _ext(item)
         plan.new_stories.append(
@@ -794,9 +846,73 @@ def plan_collection(
             )
         )
 
+    _check_chapter_order(plan, lib, coll)
+    _plan_season_orders(plan, lib, coll, existing)
     _plan_descriptions(plan, coll, force)
     _plan_art(plan, coll, hashes, force)
     return plan
+
+
+def _check_chapter_order(plan: Plan, lib: Library, coll: dict | None) -> None:
+    """Every season the import adds to must end up in increasing chapter order around the new
+    stories. An inversion already in the library files is left alone."""
+    chapter: dict[tuple[int, int], int] = {}
+    for m in plan.matching.matches:
+        if m.item.chapter is not None:
+            key = (m.story.season, m.story.number)
+            chapter[key] = min(m.item.chapter, chapter.get(key, m.item.chapter))
+    new = {(n.season, n.number): n for n in plan.new_stories if n.item.chapter is not None}
+    for (season, number), n in new.items():
+        chapter[(season, number)] = n.item.chapter
+    for season in sorted({n.season for n in plan.new_stories}):
+        afters = {
+            num: e["after"]
+            for num, e in _episode_meta(coll, season).items()
+            if isinstance(e, dict)
+            and _is_int(e.get("after"))
+            and num in lib.seasons.get(season, {})
+        }
+        afters.update(
+            {
+                n.number: n.after
+                for n in plan.new_stories
+                if n.season == season and n.after is not None
+            }
+        )
+        numbers = set(lib.seasons.get(season, {})) | {
+            n.number for n in plan.new_stories if n.season == season
+        }
+        try:
+            seq = episode_sequence(numbers, afters)
+        except ContentError as e:
+            plan.ambiguous.append(f"{plan.spec.id} season {season}: {e}")
+            continue
+        for at, num in enumerate(seq):
+            n = new.get((season, num))
+            if n is None:
+                continue
+            others = [(x, chapter[(season, x)]) for x in seq if x != num and (season, x) in chapter]
+            for x, c in others:
+                before = seq.index(x) < at
+                if (before and c > n.item.chapter) or (not before and c < n.item.chapter):
+                    plan.ambiguous.append(
+                        f"{plan.spec.id}: {n.item.label} would sit "
+                        f"{'after' if before else 'before'} "
+                        f"ch{c} in season {season}, out of chapter order (adjust place: or match:)"
+                    )
+                    break
+
+
+def _plan_season_orders(plan: Plan, lib: Library, coll: dict | None, existing: set[int]) -> None:
+    """Keep the Bonus Stories season last by `order` without changing any season id."""
+    titles = {**_season_titles(lib, coll), **plan.new_seasons}
+    bonus = next((n for n, t in sorted(titles.items()) if t == BONUS_SEASON_TITLE), None)
+    chapter_seasons = (existing | set(plan.new_seasons)) - {bonus}
+    if bonus is None or not chapter_seasons or bonus > max(chapter_seasons):
+        return
+    current = (_season_meta(coll, bonus) or {}).get("order", bonus)
+    if current != max(chapter_seasons) + 1:
+        plan.season_orders[bonus] = max(chapter_seasons) + 1
 
 
 def _season_titles(lib: Library, coll: dict | None) -> dict[int, str]:
@@ -832,12 +948,22 @@ def _plan_art(plan: Plan, coll: dict | None, hashes: dict[str, str], force: bool
     for season, number, item in _targets(plan):
         if item.key in hashes:
             by_season.setdefault(season, []).append((number, item))
+    added = {(n.season, n.number) for n in plan.new_stories}
     for season, rows in sorted(by_season.items()):
         seen = [hashes[i.key] for _, i in rows]
-        counts = Counter(seen)
-        mode = min(counts, key=lambda h: (-counts[h], seen.index(h)))
-        rep_item = rows[seen.index(mode)][1]
         have = (_season_meta(coll, season) or {}).get("artwork")
+        # The image in use is the season artwork already there: the one shared by the stories
+        # that had no artwork of their own. Otherwise (a new season, or --force) the most common.
+        settled = [
+            hashes[i.key]
+            for n, i in rows
+            if (season, n) not in added
+            and not (_episode_meta(coll, season).get(n) or {}).get("artwork")
+        ]
+        pool = settled if have and not force and settled else seen
+        counts = Counter(pool)
+        mode = min(counts, key=lambda h: (-counts[h], pool.index(h)))
+        rep_item = rows[seen.index(mode)][1]
         plan.season_art[season] = ArtAction(
             f"art/{cid}/s{season:02d}.jpg", rep_item.key, "keep" if have and not force else "write"
         )
@@ -937,6 +1063,8 @@ def apply_to_meta(meta: dict, plans: list[Plan]) -> None:
         for n, art in plan.season_art.items():
             if art.action == "write":
                 season(n)["artwork"] = art.path
+        for n, order in plan.season_orders.items():
+            season(n)["order"] = order
         for d in plan.descs:
             if d.action in ("add", "replace"):
                 _episode(season(d.season), d.number)["description"] = d.text
@@ -996,6 +1124,7 @@ def curl_fetch(url: str, dest: Path, max_bytes: int) -> None:
         "--silent",
         "--show-error",
         "--fail",
+        "--globoff",
         "--location",
         "--max-redirs",
         "5",
@@ -1314,9 +1443,9 @@ def apply_plans(
     staged: list[tuple[Path, str, NewStory, str]] = []
     todo = [(p, n) for p in plans for n in p.new_stories]
     for i, (p, n) in enumerate(todo, start=1):
-        part = stage / f"{p.spec.id}-s{n.season}-{n.number}.part"
         stage.mkdir(exist_ok=True)
-        final = stage / f"{p.spec.id}-s{n.season}-{n.number}.audio"
+        name = stage_name(p.spec.id, n.item.key, n.item.audio_url)
+        part, final = stage / f"{name}.part", stage / name
         print(f"  [{i}/{len(todo)}] downloading {p.spec.id} {n.item.key}", file=sys.stderr)
         try:
             if not final.is_file():
@@ -1346,31 +1475,74 @@ def apply_plans(
             convert(sources[f"{p.spec.id}/{art.key}"], tmp)
             os.replace(tmp, dst)
 
-    # 3. Metadata (before the audio moves, so a story never lands without its `after`).
-    if updated != meta:
-        shutil.copy2(meta_path, meta_path.with_name("metadata.yaml.bak"))
-        tmp = meta_path.with_name(".metadata.yaml.tmp")
-        tmp.write_text(dump_metadata(updated))
-        os.replace(tmp, meta_path)
+    # 3. Audio into place, in number order, then the metadata that names it. Metadata is written
+    # last, so it never refers to a file that is not there; if anything fails, the moves are undone.
+    moved: list[tuple[Path, Path]] = []  # (placed file, its staged copy)
+    made: list[Path] = []
+    try:
+        for final, cid, n, fmt in staged:
+            base = content / cid
+            sdir = next(
+                (
+                    d
+                    for d in (base / f"season-{n.season}", base / f"season-{n.season:02d}")
+                    if d.is_dir()
+                ),
+                base / f"season-{n.season:02d}",
+            )
+            dst = sdir / (re.sub(r"\.[^.]+$", "", n.filename) + f".{fmt}")
+            if dst.exists():
+                raise PatreonError(f"{dst.relative_to(content)} already exists; not overwriting")
+            missing = []
+            for d in (dst.parent, *dst.parent.parents):
+                if d.exists() or d == content:
+                    break
+                missing.append(d)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            made += missing
+            os.replace(final, dst)
+            moved.append((dst, final))
+        _drop_stale(content, updated, plans)
+        if updated != meta:
+            shutil.copy2(meta_path, meta_path.with_name("metadata.yaml.bak"))
+            tmp = meta_path.with_name(".metadata.yaml.tmp")
+            tmp.write_text(dump_metadata(updated))
+            os.replace(tmp, meta_path)
+    except BaseException:
+        for dst, back in reversed(moved):
+            os.replace(dst, back)
+        for d in made:
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        raise
+    shutil.rmtree(stage, ignore_errors=True)  # our own staging dir, with anything left over
 
-    # 4. Audio into place, in number order.
-    for final, cid, n, fmt in staged:
-        base = content / cid
-        sdir = next(
-            (
-                d
-                for d in (base / f"season-{n.season}", base / f"season-{n.season:02d}")
-                if d.is_dir()
-            ),
-            base / f"season-{n.season:02d}",
-        )
-        dst = sdir / (re.sub(r"\.[^.]+$", "", n.filename) + f".{fmt}")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if dst.exists():
-            raise PatreonError(f"{dst.relative_to(content)} already exists; not overwriting")
-        os.replace(final, dst)
-    if stage.is_dir() and not any(stage.iterdir()):
-        stage.rmdir()
+
+def stage_name(cid: str, key: str, url: str) -> str:
+    """Staged audio is named for the feed item (collection, item key, enclosure path), never for
+    the number it is planned to get, so a changed plan cannot put it under another story."""
+    raw = f"{cid}\0{key}\0{urlsplit(url).path}".encode()
+    return hashlib.sha256(raw).hexdigest()[:32] + ".audio"
+
+
+def _drop_stale(content: Path, meta: dict, plans: list[Plan]) -> None:
+    """Drop episode entries whose file is not in the season folder: the build rejects them."""
+    for plan in plans:
+        coll = next((c for c in meta.get("collections") or [] if c.get("id") == plan.spec.id), None)
+        files = Library(content, plan.spec.id, None).seasons
+        for season in (coll or {}).get("seasons") or []:
+            eps = season.get("episodes")
+            for number in [n for n in eps or {} if n not in files.get(season.get("number"), {})]:
+                print(
+                    f"  dropped metadata for {plan.spec.id} season {season.get('number')} "
+                    f"episode {number}: no such file",
+                    file=sys.stderr,
+                )
+                del eps[number]
+            if eps == {}:
+                del season["episodes"]
 
 
 def run(argv: list[str], fetch: Fetch = curl_fetch, convert: Convert = sips_convert) -> int:

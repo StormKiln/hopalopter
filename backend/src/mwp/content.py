@@ -222,6 +222,10 @@ def _collect(content_dir: Path, version: int) -> tuple[dict[str, Any], dict[str,
             s_dir = _season_dir(content_dir / cid, n, problems)
             s_title = _text(s, "title", f"season {sid}", problems)
             s_desc = _text(s, "description", f"season {sid}", problems)
+            s_order = s.get("order", n)
+            if as_int(s_order) is None:
+                problems.append(f"season {sid}: order must be a positive integer")
+                s_order = n
             raw_eps = s.get("episodes") or {}
             overrides: dict[int, dict[str, Any]] = {}
             if not isinstance(raw_eps, dict):
@@ -246,7 +250,7 @@ def _collect(content_dir: Path, version: int) -> tuple[dict[str, Any], dict[str,
                         "title": s_title or f"Season {n}",
                         "description": s_desc,
                         "artwork": check_art(s.get("artwork"), f"season {sid}"),
-                        "order": n,
+                        "order": s_order,
                         "sizeBytes": season_bytes,
                     }
                 )
