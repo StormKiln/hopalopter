@@ -577,6 +577,95 @@ private actor HeldListenStore: FamilyStore {
     #expect(tales.durationText == "1 min")
   }
 
+  @Test func aSpokenQueryDropsTheWordsAroundTheName() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    for spoken in [
+      "find me the story l2 please", "play l2", "I want to listen to l2 story",
+      "can you put on the l2 one", "Play l2!",
+    ] {
+      m.setVoiceQuery(spoken)
+      #expect(m.rows.map(\.id) == ["l2-1", "l2-2"], "\(spoken)")
+      #expect(m.query == spoken)  // the field keeps what was heard
+    }
+  }
+
+  @Test func aSpokenTitleThatHasFillerWordsIsSearchedWhole() async throws {
+    let h = try await VMHarness()
+    var next = testCatalog()
+    next.version = 2
+    for (n, title) in ["Rain Dance", "Listen to the Rain"].enumerated() {
+      next.episodes.append(
+        Episode(
+          id: "r\(n + 1)", seasonId: "l2", number: 3 + n, title: title, durationSec: 900,
+          audioPath: "r\(n + 1).m4a", format: .m4a, sizeBytes: 1, sha256: "x", order: 3 + n))
+    }
+    try JSONEncoder().encode(next).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    let m = h.search()
+    // Stripped, "listen to the rain" would be "rain", and "Rain Dance" would come first.
+    m.setVoiceQuery("listen to the rain")
+    #expect(m.rows.map(\.id) == ["r2"])
+    m.query = "rain"
+    #expect(m.rows.map(\.id) == ["r1", "r2"])
+    // Nothing matches the whole phrase: now the words around the name go ("im" among them).
+    m.setVoiceQuery("im looking for rain")
+    #expect(m.rows.isEmpty)
+    m.setVoiceQuery("im rain")
+    #expect(m.rows.map(\.id) == ["r1", "r2"])
+    m.setVoiceQuery("play me the rain please")
+    #expect(m.rows.map(\.id) == ["r1", "r2"])
+  }
+
+  @Test func spokenNearMissesRankAboveADescriptionMentionAndTypedOnesBelow() async throws {
+    let h = try await VMHarness()
+    var next = testCatalog()
+    next.version = 2
+    let extra: [(String, String?)] = [
+      ("The Lake", nil), ("Bake Day", nil), ("Badger’s Birthday", "Badger bakes a cake."),
+    ]
+    for (n, story) in extra.enumerated() {
+      next.episodes.append(
+        Episode(
+          id: "c\(n + 1)", seasonId: "l2", number: 3 + n, title: story.0, description: story.1,
+          durationSec: 900, audioPath: "c\(n + 1).m4a", format: .m4a, sizeBytes: 1, sha256: "x",
+          order: 3 + n))
+    }
+    try JSONEncoder().encode(next).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    let m = h.search()
+    m.query = "cake"
+    #expect(m.rows.map(\.id) == ["c3", "c1", "c2"])
+    m.setVoiceQuery("cake")
+    #expect(m.rows.map(\.id) == ["c1", "c2", "c3"])
+  }
+
+  @Test func aSpokenQueryOfOnlyFillerWordsIsKeptAsItIs() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    m.setVoiceQuery("story")  // filler too, but then it is all there is: searched as spoken
+    #expect(m.rows.count == 12)
+    m.setVoiceQuery("play me the story please")
+    #expect(m.rows.isEmpty)  // searched as spoken: no title has all of these words
+    m.setVoiceQuery("play")
+    #expect(m.rows.isEmpty)
+    #expect(m.isSearching)
+    m.setVoiceQuery("play story l2")  // one name word left: that is searched
+    #expect(m.rows.map(\.id) == ["l2-1", "l2-2"])
+  }
+
+  @Test func aTypedQueryIsNeverStripped() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    m.query = "find me l2"
+    #expect(m.rows.isEmpty)
+    m.setVoiceQuery("find me l2")
+    #expect(m.rows.map(\.id) == ["l2-1", "l2-2"])
+    m.query = "find me l2 now"  // edited by hand: typed from then on
+    #expect(!m.isVoiceQuery)
+    #expect(m.rows.isEmpty)
+  }
+
   @Test func noMatchesIsEmptyWhileStillSearching() async throws {
     let h = try await VMHarness()
     let m = h.search()
@@ -974,5 +1063,470 @@ extension VMHarness {
     await h.engine.pause()
     #expect(m.action(forStory: "l1-10") == .resume)
     #expect(m.action(forStory: "l1-11") == .play)
+  }
+}
+
+// MARK: - Voice search
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct VoiceSearchModelTests {
+  @MainActor fileprivate struct Rig {
+    let h: VMHarness
+    let search: SearchModel
+    let speech = FakeSpeech()
+    let audio = FakeListeningAudio()
+    let sleeper = ManualSleeper()
+    let model: VoiceSearchModel
+
+    init() async throws {
+      h = try await VMHarness()
+      search = h.search()
+      let sleeper = sleeper
+      model = VoiceSearchModel(
+        search: search, engine: h.engine, catalog: h.catalog, recognizer: speech, audio: audio,
+        sleep: { try await sleeper.sleep($0) })
+    }
+
+    /// Taps the microphone and waits until it listens.
+    func start() async {
+      await model.toggle()
+      await eventually { model.state == .listening }
+      #expect(model.state == .listening)
+    }
+
+    func hear(_ text: String) async {
+      speech.emit(.partial(text))
+      await eventually { search.query == VoiceSearchModel.clean(text) }
+    }
+
+    func settle() async { await eventually { !model.state.isActive } }
+  }
+
+  // MARK: Words into the field
+
+  @Test func partialsFillTheFieldAndTheFinalResultSettlesIt() async throws {
+    let r = try await Rig()
+    await r.start()
+    #expect(r.speech.starts.count == 1)
+    await r.hear("story")
+    #expect(r.search.query == "story")
+    #expect(r.search.isVoiceQuery)
+    await r.hear("story l2")
+    #expect(r.search.rows.map(\.id) == ["l2-1", "l2-2"])
+
+    r.speech.emit(.final("Story l2."))
+    await r.settle()
+    #expect(r.search.query == "story l2")  // the sentence's full stop (and capital) change nothing
+    #expect(r.search.isVoiceQuery)
+    #expect(r.model.state == .idle)
+    #expect(r.audio.calls == ["begin", "end"])
+    #expect(r.speech.starts.count == 1)
+  }
+
+  @Test func theCatalogsWordsAreTheRecognisersVocabulary() async throws {
+    let r = try await Rig()
+    await r.start()
+    #expect(r.speech.starts.first?.contains("Story") == true)
+    #expect(r.speech.starts.first?.count ?? 0 <= SpeechVocabulary.maximumPhrases)
+  }
+
+  @Test func typingAfterVoiceMakesTheQueryTheirOwnAgain() async throws {
+    let r = try await Rig()
+    await r.start()
+    r.speech.emit(.final("story"))
+    await r.settle()
+    #expect(r.search.isVoiceQuery)
+    r.search.query = "story l"
+    #expect(!r.search.isVoiceQuery)
+    r.search.setVoiceQuery("story l2")
+    #expect(r.search.isVoiceQuery)
+    r.search.query = ""
+    #expect(!r.search.isVoiceQuery)
+  }
+
+  @Test func theSameWordsAgainAreNotANewQuery() async throws {
+    let r = try await Rig()
+    await r.start()
+    await r.hear("story")
+    await eventually { r.sleeper.pending.contains(.milliseconds(1_500)) }
+    r.speech.emit(.partial("story"))
+    r.speech.emit(.partial("Story,"))  // the same words (case and the comma don't count)
+    r.speech.emit(.partial("story l2"))
+    await eventually { r.search.query == "story l2" }
+    #expect(r.search.query == "story l2")
+    // Only the new words restarted the silence wait: one wait is pending, not three.
+    await eventually { r.sleeper.pending.filter { $0 == .milliseconds(1_500) }.count == 1 }
+    #expect(r.sleeper.pending.filter { $0 == .milliseconds(1_500) }.count == 1)
+  }
+
+  // MARK: Playback
+
+  @Test func listeningPausesTheStoryThroughTheEngineAndSavesItsPlace() async throws {
+    let r = try await Rig()
+    await r.h.select(ivy)
+    await r.h.engine.play(episodeId: "l1-10", listeners: [ivy], reason: .userSelected)
+    r.h.player.currentTime = 42
+    #expect(r.h.engine.isPlaying)
+    var playingWhenTheMicStarted: Bool?
+    r.audio.onBegin = { playingWhenTheMicStarted = r.h.engine.isPlaying }
+
+    await r.start()
+    #expect(!r.h.engine.isPlaying)
+    #expect(playingWhenTheMicStarted == false)  // paused before the session switched
+    #expect(try await r.h.store.progress(profileId: ivy, episodeId: "l1-10")?.positionSec == 42)
+  }
+
+  @Test func theStoryDoesNotStartAgainAfterListening() async throws {
+    let r = try await Rig()
+    await r.h.select(ivy)
+    await r.h.engine.play(episodeId: "l1-10", listeners: [ivy], reason: .userSelected)
+    await r.start()
+    await r.hear("story")
+    r.speech.emit(.final("story"))
+    await r.settle()
+    #expect(!r.h.engine.isPlaying)
+    #expect(r.h.engine.current?.id == "l1-10")  // still loaded, paused: the child picks one
+    #expect(r.h.player.playCount == 1)
+  }
+
+  @Test func aSpeakerOnCastPausesToo() async throws {
+    let r = try await Rig()
+    await r.h.select(ivy)
+    await r.h.engine.play(episodeId: "l1-10", listeners: [ivy], reason: .userSelected)
+    let speaker = FakeAudioPlayer()
+    await r.h.engine.switchPlayer(to: speaker, kind: .remote)
+    await r.start()
+    #expect(!r.h.engine.isPlaying)
+    #expect(r.audio.calls == ["begin"])
+  }
+
+  @Test func nothingPlayingMeansNothingToPause() async throws {
+    let r = try await Rig()
+    await r.start()
+    #expect(r.h.player.pauseCount == 0)
+  }
+
+  // MARK: Stopping
+
+  @Test func silenceAfterWordsStops() async throws {
+    let r = try await Rig()
+    await r.start()
+    await r.hear("story")
+    await eventually { r.sleeper.pending.contains(.milliseconds(1_500)) }
+    r.sleeper.fire(.milliseconds(1_500))
+    await r.settle()
+    #expect(r.speech.stops == 1)
+    #expect(r.search.query == "story")
+    #expect(r.model.state == .idle)
+    #expect(r.audio.calls == ["begin", "end"])
+  }
+
+  @Test func newWordsRestartTheSilenceWait() async throws {
+    let r = try await Rig()
+    await r.start()
+    await r.hear("story")
+    await r.hear("story l2")
+    // One silence wait is left, and the first one was cancelled, not fired.
+    await eventually { r.sleeper.pending.filter { $0 == .milliseconds(1_500) }.count == 1 }
+    #expect(r.sleeper.pending.filter { $0 == .milliseconds(1_500) }.count == 1)
+    #expect(r.speech.stops == 0)
+  }
+
+  @Test func theLongestSearchIsEightSeconds() async throws {
+    let r = try await Rig()
+    await r.start()
+    await r.hear("story")
+    await r.hear("story l2")
+    r.sleeper.fire(.seconds(8))
+    await r.settle()
+    #expect(r.speech.stops == 1)
+    #expect(r.search.query == "story l2")
+  }
+
+  @Test func nobodySpeakingGivesUpKindlyAfterTheWait() async throws {
+    let r = try await Rig()
+    r.search.query = "earlier"
+    await r.start()
+    await eventually { r.sleeper.pending.contains(.seconds(5)) }
+    #expect(r.sleeper.pending.contains(.seconds(5)))
+    r.sleeper.fire(.seconds(5))
+    await r.settle()
+    #expect(r.model.state == .heardNothing)
+    #expect(r.search.query == "earlier")  // kept
+    #expect(!r.search.isVoiceQuery)
+    #expect(r.audio.calls == ["begin", "end"])
+  }
+
+  @Test func tappingAgainStopsAndKeepsWhatWasHeard() async throws {
+    let r = try await Rig()
+    await r.start()
+    await r.hear("story l1")
+    await r.model.toggle()
+    await r.settle()
+    #expect(r.speech.stops == 1)
+    #expect(r.model.state == .idle)
+    #expect(r.search.query == "story l1")
+  }
+
+  @Test func aRecogniserThatNeverFinishesIsGivenUpOnAfterTheGrace() async throws {
+    let r = try await Rig()
+    r.speech.finalizesOnStop = false
+    await r.start()
+    await r.hear("story")
+    await r.model.toggle()
+    #expect(r.model.state == .listening)  // waiting for the last words
+    await eventually { r.sleeper.pending.contains(.seconds(2)) }
+    r.sleeper.fire(.seconds(2))
+    await r.settle()
+    #expect(r.model.state == .idle)
+    #expect(r.search.query == "story")
+    #expect(r.audio.calls == ["begin", "end"])
+  }
+
+  @Test func aStreamThatEndsWithoutAFinalResultKeepsWhatWasHeard() async throws {
+    let r = try await Rig()
+    await r.start()
+    await r.hear("story")
+    r.speech.endStream()
+    await r.settle()
+    #expect(r.model.state == .idle)
+    #expect(r.search.query == "story")
+    #expect(r.audio.calls == ["begin", "end"])
+  }
+
+  @Test func cancelDropsTheRunAndGivesTheSessionBack() async throws {
+    let r = try await Rig()
+    await r.start()
+    await r.hear("story")
+    await r.model.cancel()
+    #expect(r.model.state == .idle)
+    #expect(r.audio.calls == ["begin", "end"])
+    #expect(r.speech.cancels >= 1)
+    r.speech.emit(.final("late"))  // nothing is listening any more
+    await Task.yield()
+    #expect(r.search.query == "story")
+  }
+
+  // MARK: Access, errors, CarPlay
+
+  @Test func theFirstTapAsksForAccessOnce() async throws {
+    let r = try await Rig()
+    r.speech.access = .notDetermined
+    await r.start()
+    #expect(r.speech.requests == 1)
+    r.speech.emit(.final("story"))
+    await r.settle()
+    await r.model.toggle()  // asked already: no second question
+    await eventually { r.model.state == .listening }
+    #expect(r.speech.requests == 1)
+    #expect(r.model.state == .listening)
+  }
+
+  @Test func deniedRestrictedAndUnavailableSayWhyAndNeverListen() async throws {
+    let cases: [(SpeechAccess, VoiceSearchState)] = [
+      (.deniedMicrophone, .deniedMicrophone), (.deniedSpeech, .deniedSpeech),
+      (.restricted, .restricted), (.unavailable, .unavailable),
+    ]
+    for (access, expected) in cases {
+      let r = try await Rig()
+      await r.h.select(ivy)
+      await r.h.engine.play(episodeId: "l1-10", listeners: [ivy], reason: .userSelected)
+      r.speech.access = access
+      await r.model.toggle()
+      #expect(r.model.state == expected, "\(access)")
+      #expect(r.speech.starts.isEmpty)
+      #expect(r.audio.calls.isEmpty)
+      #expect(r.h.engine.isPlaying, "a refusal doesn't pause the story")
+    }
+  }
+
+  @Test func refusingWhenAskedMapsToTheSameStates() async throws {
+    let r = try await Rig()
+    r.speech.access = .notDetermined
+    r.speech.accessAfterAsking = .deniedSpeech
+    await r.model.toggle()
+    #expect(r.model.state == .deniedSpeech)
+    #expect(r.model.state.offersSettings)
+    // The grown-up fixes it in Settings; the next tap works.
+    r.speech.access = .authorized
+    await r.model.toggle()
+    await eventually { r.model.state == .listening }
+    #expect(r.model.state == .listening)
+  }
+
+  @Test func failuresMapToStatesAndGiveTheSessionBack() async throws {
+    let cases: [(SpeechFailure, VoiceSearchState)] = [
+      (.failed, .failed), (.unavailable, .unavailable),
+      (.access(.deniedMicrophone), .deniedMicrophone),
+    ]
+    for (failure, expected) in cases {
+      let r = try await Rig()
+      await r.start()
+      await r.hear("sto")
+      r.speech.emit(.failed(failure))
+      await eventually { r.model.state == expected }
+      #expect(r.model.state == expected, "\(failure)")
+      #expect(r.audio.calls == ["begin", "end"])
+    }
+  }
+
+  // MARK: Getting ready
+
+  @Test func theMicrophoneIsNotListeningUntilTheRecogniserSaysItIsReady() async throws {
+    let r = try await Rig()
+    r.speech.readyOnStart = false
+    await r.model.toggle()
+    await eventually { r.speech.starts.count == 1 }
+    #expect(r.model.state == .preparing)  // "Getting ready": language data may still load
+    // Only the give-up wait runs: a slow download can't end the search by silence before it began.
+    await eventually { r.sleeper.pending == [.seconds(30)] }
+    #expect(r.sleeper.pending == [.seconds(30)])
+    r.speech.emit(.ready)
+    await eventually { r.model.state == .listening }
+    await eventually {
+      r.sleeper.pending.contains(.seconds(5)) && r.sleeper.pending.contains(.seconds(8))
+    }
+    #expect(r.sleeper.pending.contains(.seconds(8)))
+    #expect(!r.sleeper.pending.contains(.seconds(30)))  // ready: no more giving up
+  }
+
+  @Test func aRecogniserThatNeverGetsReadyIsGivenUpOn() async throws {
+    let r = try await Rig()
+    r.speech.readyOnStart = false
+    await r.model.toggle()
+    await eventually { r.sleeper.pending == [.seconds(30)] }
+    r.sleeper.fire(.seconds(30))
+    await r.settle()
+    #expect(r.model.state == .failed)
+    #expect(r.audio.calls == ["begin", "end"])  // the session is given back
+    #expect(r.speech.cancels >= 1)
+    // And a late `ready` from it changes nothing.
+    r.speech.emit(.ready)
+    await Task.yield()
+    #expect(r.model.state == .failed)
+  }
+
+  @Test func aFailedLanguageDownloadSaysTheInternetIsNeeded() async throws {
+    let r = try await Rig()
+    r.speech.readyOnStart = false
+    await r.model.toggle()
+    await eventually { r.speech.starts.count == 1 }
+    r.speech.emit(.failed(.offline))
+    await eventually { r.model.state == .offline }
+    #expect(r.model.state == .offline)
+    #expect(
+      r.model.state.message
+        == "Voice search couldn\u{2019}t get ready. Check the internet and free space, "
+        + "then try again.")
+    #expect(r.audio.calls == ["begin", "end"])
+  }
+
+  @Test func tappingWhileGettingReadyCancelsTheSearch() async throws {
+    let r = try await Rig()
+    r.speech.readyOnStart = false
+    await r.model.toggle()
+    await eventually { r.speech.starts.count == 1 }
+    await r.model.toggle()
+    #expect(r.model.state == .idle)  // nothing was heard: no "I didn't hear anything"
+    #expect(r.audio.calls == ["begin", "end"])
+    #expect(r.speech.cancels >= 1)
+    r.speech.emit(.ready)  // a late ready from the cancelled run does nothing
+    await Task.yield()
+    #expect(r.model.state == .idle)
+  }
+
+  @Test func aCancelDuringTheAccessRequestEndsTheAttemptAndTheMicNeverStarts() async throws {
+    let r = try await Rig()
+    r.speech.access = .notDetermined
+    r.speech.holdsAccessRequest = true
+    let tap = Task { await r.model.toggle() }
+    await eventually { r.speech.isAskingForAccess }
+    #expect(r.model.state == .preparing)
+    // Stop, the background, CarPlay connecting, the view going away: all end up here.
+    await r.model.cancel()
+    #expect(r.model.state == .idle)
+    r.speech.releaseAccessRequest()
+    await tap.value
+    #expect(r.model.state == .idle)
+    #expect(r.speech.starts.isEmpty)
+    #expect(r.audio.calls.isEmpty)  // the story was not paused, the session not touched
+  }
+
+  @Test func tappingStopDuringTheAccessRequestEndsTheAttempt() async throws {
+    let r = try await Rig()
+    r.speech.access = .notDetermined
+    r.speech.holdsAccessRequest = true
+    let tap = Task { await r.model.toggle() }
+    await eventually { r.speech.isAskingForAccess }
+    await r.model.toggle()
+    r.speech.releaseAccessRequest()
+    await tap.value
+    #expect(r.model.state == .idle)
+    #expect(r.speech.starts.isEmpty)
+  }
+
+  @Test func carPlayConnectingDuringTheAccessRequestEndsTheAttempt() async throws {
+    let r = try await Rig()
+    final class Flag { var on = false }
+    let carPlay = Flag()
+    r.model.isCarPlayActive = { carPlay.on }
+    r.speech.access = .notDetermined
+    r.speech.holdsAccessRequest = true
+    let tap = Task { await r.model.toggle() }
+    await eventually { r.speech.isAskingForAccess }
+    carPlay.on = true  // connected, and nothing cancelled yet: the attempt still must not go on
+    r.speech.releaseAccessRequest()
+    await tap.value
+    #expect(r.model.state == .idle)
+    #expect(r.speech.starts.isEmpty)
+    #expect(r.audio.calls.isEmpty)
+  }
+
+  @Test func aMessageCanBeDismissedButListeningCannot() async throws {
+    let r = try await Rig()
+    r.speech.access = .deniedMicrophone
+    await r.model.toggle()
+    #expect(r.model.state.message != nil)
+    r.model.dismissNotice()
+    #expect(r.model.state == .idle)
+
+    r.speech.access = .authorized
+    await r.start()
+    r.model.dismissNotice()
+    #expect(r.model.state == .listening)
+  }
+
+  @Test func anAudioSessionThatWontRecordIsAFailureWithoutListening() async throws {
+    let r = try await Rig()
+    r.audio.canListen = false
+    await r.model.toggle()
+    #expect(r.model.state == .failed)
+    #expect(r.speech.starts.isEmpty)
+  }
+
+  @Test func carPlayDisablesTheMicrophone() async throws {
+    let r = try await Rig()
+    final class Flag { var on = true }
+    let carPlay = Flag()
+    r.model.isCarPlayActive = { carPlay.on }
+    #expect(!r.model.isEnabled)
+    await r.model.toggle()
+    #expect(r.model.state == .idle)
+    #expect(r.speech.requests == 0 && r.audio.calls.isEmpty)
+    carPlay.on = false
+    #expect(r.model.isEnabled)
+    await r.model.toggle()
+    await eventually { r.model.state == .listening }
+    #expect(r.model.state == .listening)
+  }
+
+  @Test func tryingAgainAfterNothingWasHeardWorks() async throws {
+    let r = try await Rig()
+    await r.start()
+    await eventually { r.sleeper.pending.contains(.seconds(5)) }
+    r.sleeper.fire(.seconds(5))
+    await r.settle()
+    #expect(r.model.state == .heardNothing)
+    await r.start()
+    #expect(r.speech.starts.count == 2)
   }
 }

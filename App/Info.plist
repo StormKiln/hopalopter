@@ -44,6 +44,10 @@
 	<string>Scan the code from a connected phone to join your family.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Find speakers and TVs on your Wi-Fi so stories can play on them.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Magic Woods listens only while the microphone button is on, so a child can say the name of a story to find it. Nothing is recorded or sent anywhere.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Magic Woods turns what a child says into words on this device to find the story they asked for. Nothing is saved or sent anywhere.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>YoungSerif-Regular.ttf</string>

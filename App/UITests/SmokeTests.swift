@@ -1,7 +1,7 @@
 import XCTest
 
 /// Drives the app with `-UITestFixture`: a fresh in-memory store, Ivy and Theo, nobody
-/// selected, three silent 30 s stories (`make app-uitestfixture`) and animations off.
+/// selected, five silent 30 s stories (`make app-uitestfixture`) and animations off.
 @MainActor
 final class SmokeTests: XCTestCase {
   override func setUp() {
@@ -36,6 +36,8 @@ final class SmokeTests: XCTestCase {
     "Home": ["1", "Test Tales", "1 season"],
     "Collection": ["1 season"],
     "Now Playing": ["Test Tales, season 1, story 1", "Ivy and Theo", "AirPlay"],
+    // A big-cover tile is one element: the cover picture and the title under it.
+    "Voice results": ["Doggie Falls in Love", "Doggie\u{2019}s Magic Wand"],
   ]
 
   /// Runs the accessibility audit; any issue fails unless it is a known false positive:
@@ -65,6 +67,14 @@ final class SmokeTests: XCTestCase {
           return true
         }
         if type == .dynamicType, element?.identifier == "who.listen" { return true }
+        // The last rows of a collection (with five stories, voice search needs the Doggie ones)
+        // sit in the floating tab bar's blurred edge, and the audit calls their text fixed-size.
+        // It is the same scaled font as the rows above.
+        if type == .dynamicType, screen == "Collection", let frame = element?.frame,
+          frame.maxY > app.windows.firstMatch.frame.maxY - 260
+        {
+          return true
+        }
         if type == .dynamicType, screen == "Now Playing", let frame = element?.frame,
           ["nowplaying.cast", "nowplaying.airplay"].contains(where: {
             self.element(app, $0).frame.contains(frame)
@@ -256,6 +266,103 @@ final class SmokeTests: XCTestCase {
     clear.tap()
     XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 5))
     XCTAssertFalse(element(app, "search.empty").exists)
+  }
+
+  // MARK: Voice search (DEBUG `-FakeSpeech`: no microphone, permission or speech model needed)
+
+  /// The field's text, whichever kind of text control it is.
+  private func fieldText(_ app: XCUIApplication) -> String {
+    (element(app, "search.field").value as? String) ?? ""
+  }
+
+  /// The microphone says "Listening" while it is on (the big panel is for eyes only).
+  private func isListening(_ app: XCUIApplication) -> Bool {
+    app.buttons["search.mic"].value as? String == "Listening"
+  }
+
+  /// Waits until `predicate` holds, polling the UI.
+  private func wait(_ message: String, timeout: TimeInterval = 15, until predicate: @escaping () -> Bool) {
+    let done = XCTNSPredicateExpectation(
+      predicate: NSPredicate(block: { _, _ in predicate() }), object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [done], timeout: timeout), .completed, message)
+  }
+
+  /// Tap the microphone: "doggy" appears in the field as it is heard, listening ends by itself,
+  /// and the Doggie stories show as big covers; tapping one plays it.
+  func testVoiceSearchTypesWhatIsHeardAndShowsBigCovers() throws {
+    let app = launch(["-FakeSpeech", "doggy"])
+    chooseListeners(app)
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
+
+    let mic = app.buttons["search.mic"]
+    XCTAssertTrue(mic.waitForExistence(timeout: 5), "no microphone button")
+    XCTAssertEqual(mic.label, "Search by voice")
+    XCTAssertGreaterThanOrEqual(mic.frame.width, 44)
+    XCTAssertGreaterThanOrEqual(mic.frame.height, 44)
+    mic.tap()
+
+    wait("not listening", timeout: 5) { self.isListening(app) }
+    wait("the transcript did not reach the field") { self.fieldText(app) == "doggy" }
+    // It stops by itself after a short silence: the panel goes, the covers stay.
+    wait("did not stop by itself") { !self.isListening(app) }
+    XCTAssertEqual(fieldText(app), "doggy")
+
+    let falls = element(app, "search.result.tests-s1-e04")
+    let wand = element(app, "search.result.tests-s1-e05")
+    XCTAssertTrue(falls.waitForExistence(timeout: 5), "no Doggie Falls in Love")
+    XCTAssertTrue(wand.exists, "no Doggie\u{2019}s Magic Wand")
+    XCTAssertTrue(falls.label.contains("Doggie Falls in Love"), falls.label)
+    XCTAssertFalse(element(app, "search.result.tests-s1-e01").exists, "Lantern Path matched")
+    XCTAssertTrue(element(app, "search.grid").exists, "a spoken query shows the big covers")
+    XCTAssertGreaterThanOrEqual(falls.frame.width, 140, "covers are big")
+    XCTAssertFalse(app.buttons["home.continue.play"].exists, "Home is still showing")
+    try audit(app, "Voice results")
+
+    // Typing makes it a normal search again: the list, not the big covers.
+    app.buttons["search.clear"].tap()
+    search(app, "doggie")
+    XCTAssertTrue(element(app, "search.result.tests-s1-e04").waitForExistence(timeout: 5))
+    XCTAssertFalse(element(app, "search.grid").exists, "a typed query shows the list")
+
+    app.buttons["search.clear"].tap()
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 5))
+    mic.tap()
+    wait("a second search") { self.element(app, "search.grid").exists }
+    element(app, "search.result.tests-s1-e05").tap()
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 10))
+    XCTAssertTrue(mini.label.contains("Magic Wand"), "mini player: \(mini.label)")
+  }
+
+  /// Listening pauses the story, and nothing starts it again by itself.
+  func testVoiceSearchPausesTheStoryAndLeavesItPaused() {
+    let app = launch(["-FakeSpeech", "pond"])
+    chooseListeners(app)
+    startFirstStory(app)
+    XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5), "the story should be playing")
+
+    app.buttons["search.mic"].tap()
+    XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 10), "listening did not pause")
+    wait("the transcript did not reach the field") { self.fieldText(app) == "pond" }
+    wait("did not stop by itself") { !self.isListening(app) }
+    XCTAssertTrue(element(app, "search.result.tests-s1-e02").waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["Pause"].exists, "the story started again by itself")
+  }
+
+  /// Tapping the microphone again stops listening before the silence would.
+  func testVoiceSearchStopsWhenTappedAgain() {
+    let app = launch(["-FakeSpeech", "doggy", "-FakeSpeechHold"])
+    chooseListeners(app)
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
+    let mic = app.buttons["search.mic"]
+    mic.tap()
+    wait("not listening", timeout: 5) { self.isListening(app) }
+    wait("the transcript did not reach the field") { self.fieldText(app) == "doggy" }
+    XCTAssertTrue(isListening(app), "no auto-stop is set here")
+    mic.tap()
+    wait("did not stop when tapped") { !self.isListening(app) }
+    XCTAssertEqual(fieldText(app), "doggy")
+    XCTAssertTrue(element(app, "search.grid").waitForExistence(timeout: 5))
   }
 
   func testLargeDynamicTypeKeepsButtonsHittable() {

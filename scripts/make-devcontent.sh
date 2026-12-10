@@ -30,8 +30,12 @@ S1_TITLES=(
 S1_MINS=(17 12 9 14 7 10 9 9 10 9 8 9 15 12 9 11 8 15 9 12 8 8)
 S2_TITLES=("The Moonlit Bridge" "Owl's Lost Spectacles" "The Snow That Sang")
 S2_MINS=(10 11 12)
-TALES_TITLES=("The Mushroom Door" "Badger's Birthday" "A Lantern for Hedgehog")
-TALES_MINS=(6 8 7)
+# Stories 4 to 8 are the "Doggie" stories (own covers): what a spoken "doggy" has to find.
+TALES_TITLES=(
+  "The Mushroom Door" "Badger's Birthday" "A Lantern for Hedgehog" "Doggie Falls in Love"
+  "Doggie’s Magic Wand" "Doggie and the Moon Pie" "Doggie’s Big Dig" "Doggie Learns to Swim"
+)
+TALES_MINS=(6 8 7 7 9 8 6 10)
 
 # Cover palettes: top, bottom, moon (from the mockup's placeholder covers).
 PALETTES=(
@@ -100,8 +104,17 @@ cat >>"$META" <<YAML
     accentColor: "#9C5C8F"
     seasons:
       - number: 1
+        episodes:
 YAML
-for i in "${!TALES_TITLES[@]}"; do story tales 1 "$((i + 1))" "${TALES_TITLES[$i]}" "${TALES_MINS[$i]}"; done
+for i in "${!TALES_TITLES[@]}"; do
+  n=$((i + 1))
+  if [ "$n" -gt 3 ]; then
+    read -r a b c <<<"${PALETTES[$(((i + 2) % ${#PALETTES[@]}))]}"
+    cover "$SRC/art/tales-s1-e$n.png" "$a" "$b" "$c" dome
+    echo "          $n: { artwork: art/tales-s1-e$n.png }" >>"$META"
+  fi
+  story tales 1 "$n" "${TALES_TITLES[$i]}" "${TALES_MINS[$i]}"
+done
 
 echo "Building catalog..."
 (cd "$ROOT/backend" && uv run --locked python -m mwp.content build "$SRC")

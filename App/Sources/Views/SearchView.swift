@@ -1,10 +1,12 @@
 import MWPKit
 import SwiftUI
 
-/// The search field under Home's greeting: a quiet surface capsule like the other cards.
+/// The search field under Home's greeting: a quiet surface capsule like the other cards, with
+/// the big round microphone at its end for children who can't type.
 struct StorySearchField: View {
   @Binding var text: String
   var focused: FocusState<Bool>.Binding
+  @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
 
   var body: some View {
@@ -35,7 +37,7 @@ struct StorySearchField: View {
       }
       .accessibilityAddTraits(.isSearchField)
       .accessibilityIdentifier("search.field")
-      if !text.isEmpty {
+      if !text.isEmpty && !app.voice.state.isActive {
         Button {
           text = ""
         } label: {
@@ -49,11 +51,12 @@ struct StorySearchField: View {
         .accessibilityLabel("Clear search")
         .accessibilityIdentifier("search.clear")
       }
+      MicButton { focused.wrappedValue = false }
     }
     .padding(.leading, 16)
-    .padding(.trailing, text.isEmpty ? 16 : 2)
-    .padding(.vertical, 8)
-    .frame(minHeight: 52)
+    .padding(.trailing, 6)
+    .padding(.vertical, 6)
+    .frame(minHeight: 64)
     .background(Capsule().fill(palette.surface))
     .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
     .contentShape(Capsule())
@@ -71,12 +74,20 @@ struct SearchResults: View {
   var body: some View {
     let rows = app.search.rows
     if rows.isEmpty {
-      NoSearchResults(query: app.search.query)
+      // While the microphone is still on, "nothing found" for half a word would only flicker.
+      if !app.voice.state.isActive {
+        NoSearchResults(query: app.search.query, fromVoice: app.search.isVoiceQuery)
+      }
     } else {
       SectionHeader(title: "Stories", caption: rows.count == 1 ? "1 found" : "\(rows.count) found")
-      LazyVStack(spacing: 0) {
-        ForEach(rows) { row in
-          SearchResultRow(row: row, dismissKeyboard: dismissKeyboard)
+      if app.search.isVoiceQuery {
+        // Spoken: big covers a child who can't read the list can pick from.
+        VoiceResultsGrid(rows: rows, dismissKeyboard: dismissKeyboard)
+      } else {
+        LazyVStack(spacing: 0) {
+          ForEach(rows) { row in
+            SearchResultRow(row: row, dismissKeyboard: dismissKeyboard)
+          }
         }
       }
     }
@@ -95,7 +106,11 @@ private struct SearchResultRow: View {
   var body: some View {
     Button {
       dismissKeyboard()
-      Task { await app.play(row.id) }
+      // Playing takes the audio session: the microphone must be put away first.
+      Task {
+        await app.voice.cancel()
+        await app.play(row.id)
+      }
     } label: {
       // At accessibility sizes the text needs the full width: the cover sits above it.
       let layout =
@@ -160,6 +175,7 @@ private struct SearchResultRow: View {
 /// Nothing matched: a quiet moon and a nudge to try another word.
 private struct NoSearchResults: View {
   let query: String
+  var fromVoice = false
   @Environment(\.palette) private var palette
 
   /// A long query is cut so the message stays short.
@@ -181,7 +197,9 @@ private struct NoSearchResults: View {
         .multilineTextAlignment(.center)
         .accessibilityAddTraits(.isHeader)
       Text(
-        "Nothing is called \u{201C}\(shownQuery)\u{201D}. Try a different word, or just part of the name."
+        fromVoice
+          ? "I heard \u{201C}\(shownQuery)\u{201D}, but no story is called that. Tap the microphone and try again."
+          : "Nothing is called \u{201C}\(shownQuery)\u{201D}. Try a different word, or just part of the name."
       )
       .font(.sans(17))
       .foregroundStyle(palette.inkSoft)

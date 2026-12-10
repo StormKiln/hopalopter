@@ -31,8 +31,15 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
 /// need store reads, so they are loaded per row (`loadPlace(for:)`, from the row as it appears)
 /// and kept until the next load, so rows never wait on them and only visible rows pay.
 @MainActor @Observable public final class SearchModel {
-  /// What the search field holds.
-  public var query = ""
+  /// What the search field holds. Typing (or clearing) it makes it the child's own again: only
+  /// what `setVoiceQuery` last wrote counts as a spoken query.
+  public var query = "" {
+    didSet { if query != voiceText { isVoiceQuery = false } }
+  }
+  /// The query was spoken, not typed: the screen shows big covers a child who can't read can
+  /// pick from.
+  public private(set) var isVoiceQuery = false
+  @ObservationIgnored private var voiceText: String?
 
   @ObservationIgnored private let catalog: CatalogStore
   @ObservationIgnored private let engine: PlaybackEngine
@@ -66,6 +73,35 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
     self.store = store
     self.profiles = profiles
     self.selection = selection
+  }
+
+  /// Puts what voice search heard into the field.
+  public func setVoiceQuery(_ text: String) {
+    voiceText = text
+    query = text
+    isVoiceQuery = true
+  }
+
+  /// A spoken query is searched as said first (it may be a whole title: "listen to the rain"),
+  /// and only when that finds nothing without the words around a name ("find me the doggy story
+  /// please" is "doggy"). A typed query is searched as typed.
+  private func search(_ search: StorySearch) -> [StorySearchResult] {
+    let found = search.results(for: query, spoken: isVoiceQuery)
+    guard isVoiceQuery, found.isEmpty else { return found }
+    let stripped = Self.withoutFiller(query)
+    return stripped == query ? found : search.results(for: stripped, spoken: true)
+  }
+
+  /// Words people say around a story's name, and that no title is built from on purpose.
+  static let fillerWords: Set<String> = [
+    "play", "find", "me", "the", "a", "an", "story", "stories", "one", "please", "want", "i",
+    "can", "you", "about", "put", "on", "listen", "to", "im",
+  ]
+
+  static func withoutFiller(_ spoken: String) -> String {
+    let words = StorySearch.normalize(spoken).split(separator: " ").map(String.init)
+    let kept = words.filter { !fillerWords.contains($0) }
+    return kept.isEmpty ? spoken : kept.joined(separator: " ")
   }
 
   /// True when the query has something to search for: the normal screen shows otherwise.
@@ -110,9 +146,10 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
     var memo =
       self.memo.flatMap { $0.version == catalog.catalogVersion ? $0 : nil }
       ?? Memo(version: catalog.catalogVersion, search: StorySearch(index))
-    if memo.query != query {
-      memo.results = memo.search.results(for: query)
-      memo.query = query
+    let key = (isVoiceQuery ? "voice:" : "typed:") + query
+    if memo.query != key {
+      memo.results = search(memo.search)
+      memo.query = key
     }
     self.memo = memo
     return memo.results

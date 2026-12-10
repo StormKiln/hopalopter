@@ -35,16 +35,20 @@ app-build: app-generate
 	xcodebuild build -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING)
 	@$(MAKE) --no-print-directory app-check-plist
 
-# The built Debug Info.plist must carry the pinned API hosts (pairing refuses everything without)
-# and ATS NSAllowsLocalNetworking (the local harness is plain http on 127.0.0.1).
+VOICE_PLIST_KEYS := NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription
+
+# The built Debug Info.plist must carry the pinned API hosts (pairing refuses everything without),
+# ATS NSAllowsLocalNetworking (the local harness is plain http on 127.0.0.1), and the microphone
+# and speech recognition usage strings (voice search would crash at the first tap without them).
 app-check-plist:
+	@scripts/check-plist-keys.sh "$(APP_DERIVED)/Build/Products/Debug-iphonesimulator/MagicWoodsPlayer.app/Info.plist" $(VOICE_PLIST_KEYS)
 	@v=$$(/usr/libexec/PlistBuddy -c 'Print :MWPAllowedAPIHosts' "$(APP_DERIVED)/Build/Products/Debug-iphonesimulator/MagicWoodsPlayer.app/Info.plist" 2>&1) || { echo "MWPAllowedAPIHosts missing from built Debug Info.plist: $$v" >&2; exit 1; }; \
 	case "$$v" in *127.0.0.1*) ;; *) echo "Debug MWPAllowedAPIHosts lacks 127.0.0.1: '$$v'" >&2; exit 1;; esac
 	@v=$$(/usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity:NSAllowsLocalNetworking' "$(APP_DERIVED)/Build/Products/Debug-iphonesimulator/MagicWoodsPlayer.app/Info.plist" 2>&1); \
 	[ "$$v" = true ] || { echo "Debug Info.plist lacks NSAllowsLocalNetworking: $$v" >&2; exit 1; }
 
 # Release build for the simulator (unsigned). Fails if the app bundles DevContent or
-# UITestContent, or links the DEBUG-only DevContentEndpointProvider.
+# UITestContent, or links the DEBUG-only DevContentEndpointProvider or fake speech recogniser.
 # RELEASE_REQUIRE_HOSTS=1 (use it before TestFlight; see infra/README.md) also fails when the
 # built app's MWPAllowedAPIHosts is empty, i.e. it would refuse every pairing link. Off by
 # default so CI, which has no API host, still builds. With it on, `make config-pull` runs first
@@ -58,10 +62,13 @@ app-build-release: app-generate $(if $(filter 1,$(RELEASE_REQUIRE_HOSTS)),config
 	if [ -n "$$found" ]; then echo "Release app bundles dev content: $$found" >&2; exit 1; fi
 	@if grep -q DevContentEndpointProvider "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
 		echo "Release app links DevContentEndpointProvider" >&2; exit 1; fi
+	@if grep -q -e DebugFakeSpeechRecognizer -e FakeSpeechHold "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
+		echo "Release app links the DEBUG-only fake speech recogniser" >&2; exit 1; fi
+	@scripts/check-plist-keys.sh "$(APP_RELEASE_PRODUCT)/Info.plist" $(VOICE_PLIST_KEYS)
 	@if /usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity' "$(APP_RELEASE_PRODUCT)/Info.plist" >/dev/null 2>&1; then \
 		echo "Release Info.plist carries NSAppTransportSecurity (Debug only)" >&2; exit 1; fi
 	@if [ "$(RELEASE_REQUIRE_HOSTS)" = 1 ]; then scripts/check-release-hosts.sh "$(APP_RELEASE_PRODUCT)/Info.plist"; fi
-	@echo "Release app is free of DevContent, UITestContent, DevContentEndpointProvider and ATS exceptions"
+	@echo "Release app is free of DevContent, UITestContent, DevContentEndpointProvider, the fake speech recogniser and ATS exceptions"
 
 app-test: app-generate app-uitestfixture
 	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING)
