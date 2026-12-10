@@ -15,8 +15,11 @@ struct StorySearchField: View {
         .accessibilityHidden(true)
       TextField(
         "Search stories", text: $text,
-        prompt: Text("Search stories").foregroundStyle(palette.inkSoft)
+        prompt: Text("Search stories").foregroundStyle(palette.inkSoft),
+        axis: .vertical
       )
+      // A long query wraps (to three lines) rather than scrolling out of sight.
+      .lineLimit(1...3)
       .font(.sans(17, .regular, .body))
       .foregroundStyle(palette.ink)
       .focused(focused)
@@ -24,6 +27,12 @@ struct StorySearchField: View {
       .textInputAutocapitalization(.never)
       .autocorrectionDisabled()
       .onSubmit { focused.wrappedValue = false }
+      // A field that wraps takes Return as a new line: treat it as the search key instead.
+      .onChange(of: text) { _, new in
+        guard new.contains("\n") else { return }
+        text = new.replacingOccurrences(of: "\n", with: "")
+        focused.wrappedValue = false
+      }
       .accessibilityAddTraits(.isSearchField)
       .accessibilityIdentifier("search.field")
       if !text.isEmpty {
@@ -43,6 +52,7 @@ struct StorySearchField: View {
     }
     .padding(.leading, 16)
     .padding(.trailing, text.isEmpty ? 16 : 2)
+    .padding(.vertical, 8)
     .frame(minHeight: 52)
     .background(Capsule().fill(palette.surface))
     .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))

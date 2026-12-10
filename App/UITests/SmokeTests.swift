@@ -43,7 +43,6 @@ final class SmokeTests: XCTestCase {
   ///   by the profile beside them: contrast, clipping and Dynamic Type don't apply to them.
   /// - Disabled controls (Listen with nobody picked) are exempt from contrast (WCAG).
   /// - The labels in `contrastFalsePositives`, contrast only.
-  /// - The search field, text clipping only (see the check below).
   /// - The Listen button's Dynamic Type: its text deliberately stops growing at accessibility1
   ///   so the tiles above stay visible (see WhoListeningView); the Dynamic Type test below
   ///   checks it is still whole and hittable at the largest size.
@@ -66,9 +65,6 @@ final class SmokeTests: XCTestCase {
           return true
         }
         if type == .dynamicType, element?.identifier == "who.listen" { return true }
-        // The search field once it holds text: the audit calls the whole 362 x 52 pt field
-        // clipped although its text is whole in the screenshots (docs/design/screenshots).
-        if type == .textClipped, element?.identifier == "search.field" { return true }
         if type == .dynamicType, screen == "Now Playing", let frame = element?.frame,
           ["nowplaying.cast", "nowplaying.airplay"].contains(where: {
             self.element(app, $0).frame.contains(frame)
@@ -215,7 +211,7 @@ final class SmokeTests: XCTestCase {
   }
 
   /// A result resumes from the story's saved place, and tapping it with the keyboard up puts
-  /// the keyboard away. "quietpond" finds "The Quiet Pond".
+  /// the keyboard away.
   func testSearchResultResumesFromSavedPlace() {
     let app = launch(["-SeedPlace"])
     let ivy = app.buttons["who.tile.Ivy"]
@@ -224,9 +220,9 @@ final class SmokeTests: XCTestCase {
     app.buttons["who.listen"].tap()
     XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
 
-    search(app, "quietpond")
+    search(app, "pond")
     let result = element(app, "search.result.tests-s1-e02")
-    XCTAssertTrue(result.waitForExistence(timeout: 5), "no result for quietpond")
+    XCTAssertTrue(result.waitForExistence(timeout: 5), "no result for pond")
     XCTAssertTrue(
       NSPredicate(format: "label CONTAINS 'min left'").evaluate(with: result),
       "no progress on the row: \(result.label)")
@@ -236,10 +232,13 @@ final class SmokeTests: XCTestCase {
 
     let mini = element(app, "mini.title")
     XCTAssertTrue(mini.waitForExistence(timeout: 10))
+    // Pause at once, so the clock read below is where the story started, not where it got to.
+    app.buttons["Pause"].tap()
     mini.tap()
     let elapsed = element(app, "nowplaying.elapsed")
     XCTAssertTrue(elapsed.waitForExistence(timeout: 5))
-    XCTAssertGreaterThanOrEqual(seconds(of: elapsed), 12, "did not resume: \(elapsed.label)")
+    let place = seconds(of: elapsed)
+    XCTAssertTrue((12...20).contains(place), "did not resume at 0:12: \(elapsed.label)")
   }
 
   /// A query nothing matches says so kindly; clearing the field brings Home back.

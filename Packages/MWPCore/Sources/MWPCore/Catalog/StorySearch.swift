@@ -28,10 +28,13 @@ public struct StorySearchResult: Sendable, Equatable, Identifiable {
 ///
 /// Titles, descriptions and queries are normalised the same way (`normalize`), so case,
 /// diacritics, apostrophes and quotes and other punctuation never matter: "dont" finds
-/// "Don’t", "t rex" and "t-rex" find "T-Rex". A title is also matched with its spaces removed,
-/// so "trex" finds "T-Rex" and "rooroo" finds "Roo-Roo". A query with several words matches
-/// when every word matches, in any order. Results are ranked by `StorySearchMatch`, ties in library order
-/// (collection, season, episode).
+/// "Don’t", "t rex" and "t-rex" find "T-Rex".
+///
+/// A word a title joins with punctuation also counts as one word, so "trex" finds "T-Rex" and
+/// "rooroo" finds "Roo-Roo". Only inside one word: "theo" does not find "The Owl".
+///
+/// A query with several words matches when every word matches, in any order. Results are
+/// ranked by `StorySearchMatch`, ties in library order (collection, season, episode).
 ///
 /// Build one per catalog (it normalises the library once); `results(for:)` is then cheap
 /// enough to run on every keystroke for a few hundred stories.
@@ -40,10 +43,14 @@ public struct StorySearch: Sendable {
     let episode: Episode
     let season: Season
     let collection: StoryCollection
+    /// The normalised title.
     let title: String
-    /// `title` with its spaces removed: for queries that join words a title hyphenates.
-    let compactTitle: String
-    let titleWords: [Substring]
+    /// The title's words, then its joined words ("t", "rex", "trex").
+    let titleWords: [String]
+    /// The first word of the title as the title joins it ("trex" for "T-Rex Tea Party").
+    let leadingJoined: String?
+    /// The title and its joined words, for substring matches ("meateating" in "Meat-Eating").
+    let haystack: String
     let description: String
   }
 
@@ -54,12 +61,16 @@ public struct StorySearch: Sendable {
     for collection in index.collections {
       for season in index.seasons(inCollection: collection.id) {
         for episode in index.episodes(inSeason: season.id) {
-          let title = Self.normalize(episode.title)
+          let chunks = Self.chunks(episode.title)
+          let words = chunks.flatMap { $0 }
+          let joined = chunks.filter { $0.count > 1 }.map { $0.joined() }
+          let title = words.joined(separator: " ")
           entries.append(
             Entry(
               episode: episode, season: season, collection: collection, title: title,
-              compactTitle: title.replacingOccurrences(of: " ", with: ""),
-              titleWords: title.split(separator: " "),
+              titleWords: words + joined,
+              leadingJoined: chunks.first.flatMap { $0.count > 1 ? $0.joined() : nil },
+              haystack: ([title] + joined).joined(separator: " "),
               description: Self.normalize(episode.description ?? "")))
         }
       }
@@ -91,27 +102,30 @@ public struct StorySearch: Sendable {
   private static func match(_ entry: Entry, phrase: String, words: [String])
     -> StorySearchMatch?
   {
-    if entry.title.hasPrefix(phrase)
-      || entry.compactTitle.hasPrefix(phrase.replacingOccurrences(of: " ", with: ""))
-    {
+    if entry.title.hasPrefix(phrase) || entry.leadingJoined?.hasPrefix(phrase) == true {
       return .titlePrefix
     }
     if words.allSatisfy({ word in entry.titleWords.contains { $0.hasPrefix(word) } }) {
       return .titleWord
     }
-    func inTitle(_ word: String) -> Bool {
-      entry.title.contains(word) || entry.compactTitle.contains(word)
-    }
-    if words.allSatisfy(inTitle) { return .titleSubstring }
-    if words.allSatisfy({ inTitle($0) || entry.description.contains($0) }) {
+    if words.allSatisfy({ entry.haystack.contains($0) }) { return .titleSubstring }
+    if words.allSatisfy({ entry.haystack.contains($0) || entry.description.contains($0) }) {
       return .description
     }
     return nil
   }
 
-  /// Lowercased, diacritics folded (also æ as "ae", ø as "o", œ as "oe"), apostrophes and quotes removed (so "Don’t" is "dont"),
-  /// any other run of non-letters and non-digits a single space ("T-Rex" is "t rex"), trimmed.
+  /// Lowercased, diacritics folded (also æ as "ae", ø as "o", œ as "oe"), apostrophes and
+  /// quotes removed (so "Don’t" is "dont"), any other run of non-letters and non-digits a
+  /// single space ("T-Rex" is "t rex"), trimmed.
   public static func normalize(_ text: String) -> String {
+    chunks(text).flatMap { $0 }.joined(separator: " ")
+  }
+
+  /// The words of `text` as `normalize` sees them, grouped by the stretch of text between
+  /// white space they came from: "Roo-Roo, Meat-Eating!" is `[["roo", "roo"], ["meat",
+  /// "eating"]]`.
+  private static func chunks(_ text: String) -> [[String]] {
     let folded =
       text.folding(
         options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil
@@ -119,19 +133,30 @@ public struct StorySearch: Sendable {
       .replacingOccurrences(of: "\u{00E6}", with: "ae")
       .replacingOccurrences(of: "\u{00F8}", with: "o")
       .replacingOccurrences(of: "\u{0153}", with: "oe")
-    var out = ""
-    var pendingSpace = false
+    var chunks: [[String]] = []
+    var chunk: [String] = []
+    var word = ""
+    func endWord() {
+      if !word.isEmpty { chunk.append(word) }
+      word = ""
+    }
+    func endChunk() {
+      endWord()
+      if !chunk.isEmpty { chunks.append(chunk) }
+      chunk = []
+    }
     for scalar in folded.unicodeScalars {
       if quotes.contains(scalar) { continue }
       if CharacterSet.alphanumerics.contains(scalar) {
-        if pendingSpace, !out.isEmpty { out.append(" ") }
-        pendingSpace = false
-        out.unicodeScalars.append(scalar)
+        word.unicodeScalars.append(scalar)
+      } else if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+        endChunk()
       } else {
-        pendingSpace = true
+        endWord()
       }
     }
-    return out
+    endChunk()
+    return chunks
   }
 
   /// Apostrophes, quotes and their look-alikes: ' ’ ‘ ‚ ‛ ʹ ʺ ʻ ʼ ʽ ` ´ ′ ″ ‴ ‵ ‶ ‷ ׳ " “ ” „ ‟

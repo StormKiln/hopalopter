@@ -7,7 +7,7 @@ import Testing
   /// Library order: Legends s1 (e1 "Doggy Days", e2 "The Big Doggy Dig", e3 "Don’t Wake the Fox",
   /// e4 "T-Rex Tea Party"), Legends s2 (e1 "Café Doggy", e2 "A Quiet Pond" with a description),
   /// then Tales s1 (e1 "Doggone It", e2 "Sleepy Little Dog", e3 "Roo-Roo", e4 "A Rabid,
-  /// Meat-Eating Brontosaurus Rex!", e5 "Æsop and Søren’s Cœur").
+  /// Meat-Eating Brontosaurus Rex!", e5 "Æsop and Søren’s Cœur", e6 "The Robot Dance", e7 "The Owl’s Hat").
   private func makeSearch() -> StorySearch {
     func ep(
       _ id: String, _ season: String, _ n: Int, _ title: String, description: String? = nil
@@ -40,6 +40,8 @@ import Testing
         ep("t1-e3", "t1", 3, "Roo-Roo"),
         ep("t1-e4", "t1", 4, "A Rabid, Meat-Eating Brontosaurus Rex!"),
         ep("t1-e5", "t1", 5, "Æsop and Søren’s Cœur"),
+        ep("t1-e6", "t1", 6, "The Robot Dance"),
+        ep("t1-e7", "t1", 7, "The Owl’s Hat"),
       ])
     return StorySearch(CatalogIndex(catalog))
   }
@@ -106,7 +108,18 @@ import Testing
     #expect(ids("meateating") == ["t1-e4"])
     #expect(makeSearch().results(for: "trex").first?.match == .titlePrefix)
     #expect(makeSearch().results(for: "rooroo").first?.match == .titlePrefix)
-    #expect(makeSearch().results(for: "meateating").first?.match == .titleSubstring)
+    #expect(makeSearch().results(for: "meateating").first?.match == .titleWord)
+  }
+
+  @Test func joiningDoesNotReachAcrossRealWordBreaks() {
+    #expect(ids("hero").isEmpty)  // "The Robot Dance"
+    #expect(ids("arab").isEmpty)  // "A Rabid, ..."
+    #expect(ids("theo").isEmpty)  // "The Owl’s Hat"
+    #expect(ids("thero").isEmpty)
+    #expect(ids("sleepylittle").isEmpty)  // spaced words stay apart too
+    // Only a title's own joined words count.
+    #expect(ids("rexteaparty").isEmpty)
+    #expect(ids("trex") == ["l1-e4"])
   }
 
   @Test func joinedQueriesStillFindTheSpacedAndHyphenatedForms() {
