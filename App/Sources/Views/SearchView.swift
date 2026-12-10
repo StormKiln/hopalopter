@@ -1,42 +1,81 @@
 import MWPKit
 import SwiftUI
 
-/// Home while the search field has a query: the matching stories as a list, or a friendly
-/// "nothing found". Tapping a story plays it exactly like tapping it in its season.
-struct SearchResultsView: View {
-  @Environment(AppContainer.self) private var app
+/// The search field under Home's greeting: a quiet surface capsule like the other cards.
+struct StorySearchField: View {
+  @Binding var text: String
+  var focused: FocusState<Bool>.Binding
   @Environment(\.palette) private var palette
 
   var body: some View {
+    HStack(spacing: 10) {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 17, weight: .semibold))
+        .foregroundStyle(palette.inkSoft)
+        .accessibilityHidden(true)
+      TextField(
+        "Search stories", text: $text,
+        prompt: Text("Search stories").foregroundStyle(palette.inkSoft)
+      )
+      .font(.sans(17, .regular, .body))
+      .foregroundStyle(palette.ink)
+      .focused(focused)
+      .submitLabel(.search)
+      .textInputAutocapitalization(.never)
+      .autocorrectionDisabled()
+      .onSubmit { focused.wrappedValue = false }
+      .accessibilityAddTraits(.isSearchField)
+      .accessibilityIdentifier("search.field")
+      if !text.isEmpty {
+        Button {
+          text = ""
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 20))
+            .foregroundStyle(palette.inkSoft)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Clear search")
+        .accessibilityIdentifier("search.clear")
+      }
+    }
+    .padding(.leading, 16)
+    .padding(.trailing, text.isEmpty ? 16 : 2)
+    .frame(minHeight: 52)
+    .background(Capsule().fill(palette.surface))
+    .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
+    .contentShape(Capsule())
+    .onTapGesture { focused.wrappedValue = true }
+  }
+}
+
+/// What Home shows below the field while it has a query: the matching stories as a list, or a
+/// friendly "nothing found". Tapping a story plays it exactly like tapping it in its season.
+struct SearchResults: View {
+  /// Called when a story is tapped, to put the keyboard away.
+  let dismissKeyboard: () -> Void
+  @Environment(AppContainer.self) private var app
+
+  var body: some View {
     let rows = app.search.rows
-    ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        if rows.isEmpty {
-          NoSearchResults(query: app.search.query)
-        } else {
-          SectionHeader(
-            title: "Stories", caption: rows.count == 1 ? "1 found" : "\(rows.count) found"
-          )
-          .padding(.horizontal, 6)
-          LazyVStack(spacing: 0) {
-            ForEach(rows) { row in
-              SearchResultRow(row: row)
-            }
-          }
+    if rows.isEmpty {
+      NoSearchResults(query: app.search.query)
+    } else {
+      SectionHeader(title: "Stories", caption: rows.count == 1 ? "1 found" : "\(rows.count) found")
+      LazyVStack(spacing: 0) {
+        ForEach(rows) { row in
+          SearchResultRow(row: row, dismissKeyboard: dismissKeyboard)
         }
       }
-      .padding(.horizontal, 14)
-      .padding(.bottom, 24)
-      .frame(maxWidth: 820)
-      .frame(maxWidth: .infinity)
     }
-    .scrollDismissesKeyboard(.interactively)
-    .background(palette.bg.ignoresSafeArea())
   }
 }
 
 private struct SearchResultRow: View {
   let row: SearchRow
+  let dismissKeyboard: () -> Void
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -45,6 +84,7 @@ private struct SearchResultRow: View {
 
   var body: some View {
     Button {
+      dismissKeyboard()
       Task { await app.play(row.id) }
     } label: {
       // At accessibility sizes the text needs the full width: the cover sits above it.
@@ -82,7 +122,6 @@ private struct SearchResultRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.vertical, 10)
-      .padding(.horizontal, 6)
       .frame(minHeight: 64)
       .contentShape(Rectangle())
     }
@@ -101,7 +140,7 @@ private struct SearchResultRow: View {
   private var cover: CGFloat { typeSize.isAccessibilitySize ? 96 : min(artSize, 84) }
 
   private var accessibilityText: String {
-    var parts = [row.title, row.place, row.remainingText ?? row.durationText]
+    var parts = [row.title, row.spokenPlace, row.remainingText ?? row.durationText]
     parts += app.heardPhrases(for: row.dots)
     if row.isNowPlaying { parts.append("Now playing") }
     return parts.joined(separator: ", ")
@@ -112,6 +151,12 @@ private struct SearchResultRow: View {
 private struct NoSearchResults: View {
   let query: String
   @Environment(\.palette) private var palette
+
+  /// A long query is cut so the message stays short.
+  private var shownQuery: String {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.count > 40 ? String(trimmed.prefix(40)) + "\u{2026}" : trimmed
+  }
 
   var body: some View {
     VStack(spacing: 12) {
@@ -126,7 +171,7 @@ private struct NoSearchResults: View {
         .multilineTextAlignment(.center)
         .accessibilityAddTraits(.isHeader)
       Text(
-        "Nothing is called \u{201C}\(query.trimmingCharacters(in: .whitespaces))\u{201D}. Try a different word, or just part of the name."
+        "Nothing is called \u{201C}\(shownQuery)\u{201D}. Try a different word, or just part of the name."
       )
       .font(.sans(17))
       .foregroundStyle(palette.inkSoft)
@@ -135,8 +180,7 @@ private struct NoSearchResults: View {
     }
     .frame(maxWidth: 420)
     .frame(maxWidth: .infinity)
-    .padding(.top, 72)
-    .padding(.horizontal, 20)
+    .padding(.top, 56)
     .accessibilityElement(children: .combine)
     .accessibilityIdentifier("search.empty")
   }

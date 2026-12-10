@@ -43,7 +43,7 @@ final class SmokeTests: XCTestCase {
   ///   by the profile beside them: contrast, clipping and Dynamic Type don't apply to them.
   /// - Disabled controls (Listen with nobody picked) are exempt from contrast (WCAG).
   /// - The labels in `contrastFalsePositives`, contrast only.
-  /// - Home's search field placeholder, text clipping only.
+  /// - The search field, text clipping only (see the check below).
   /// - The Listen button's Dynamic Type: its text deliberately stops growing at accessibility1
   ///   so the tiles above stay visible (see WhoListeningView); the Dynamic Type test below
   ///   checks it is still whole and hittable at the largest size.
@@ -66,9 +66,9 @@ final class SmokeTests: XCTestCase {
           return true
         }
         if type == .dynamicType, element?.identifier == "who.listen" { return true }
-        // The system search field's placeholder: whole in the screenshots, but the audit
-        // measures its text against the field's inset and calls it clipped.
-        if type == .textClipped, screen == "Home", label == "Search stories" { return true }
+        // The search field once it holds text: the audit calls the whole 362 x 52 pt field
+        // clipped although its text is whole in the screenshots (docs/design/screenshots).
+        if type == .textClipped, element?.identifier == "search.field" { return true }
         if type == .dynamicType, screen == "Now Playing", let frame = element?.frame,
           ["nowplaying.cast", "nowplaying.airplay"].contains(where: {
             self.element(app, $0).frame.contains(frame)
@@ -183,7 +183,7 @@ final class SmokeTests: XCTestCase {
 
   /// Types `text` into Home's search field.
   private func search(_ app: XCUIApplication, _ text: String) {
-    let field = app.searchFields["Search stories"]
+    let field = element(app, "search.field")
     XCTAssertTrue(field.waitForExistence(timeout: 10), "Home has no search field")
     field.tap()
     field.typeText(text)
@@ -200,7 +200,7 @@ final class SmokeTests: XCTestCase {
     let result = element(app, "search.result.tests-s1-e02")
     XCTAssertTrue(result.waitForExistence(timeout: 5), "no result for the quiet pond")
     XCTAssertTrue(result.label.contains("The Quiet Pond"), result.label)
-    XCTAssertTrue(result.label.contains("Tests \u{00B7} Season 1 \u{00B7} Story 2"), result.label)
+    XCTAssertTrue(result.label.contains("Tests, season 1, story 2"), result.label)
     XCTAssertFalse(element(app, "search.result.tests-s1-e01").exists, "Lantern Path matched")
     XCTAssertFalse(app.buttons["home.continue.play"].exists, "Home is still showing")
     // The audit also reads the system keyboard (its predictions bar has unlabelled buttons).
@@ -214,6 +214,34 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(mini.label.contains("The Quiet Pond"), "mini player: \(mini.label)")
   }
 
+  /// A result resumes from the story's saved place, and tapping it with the keyboard up puts
+  /// the keyboard away. "quietpond" finds "The Quiet Pond".
+  func testSearchResultResumesFromSavedPlace() {
+    let app = launch(["-SeedPlace"])
+    let ivy = app.buttons["who.tile.Ivy"]
+    XCTAssertTrue(ivy.waitForExistence(timeout: 15))
+    ivy.tap()  // Ivy alone: her place is the place
+    app.buttons["who.listen"].tap()
+    XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 10))
+
+    search(app, "quietpond")
+    let result = element(app, "search.result.tests-s1-e02")
+    XCTAssertTrue(result.waitForExistence(timeout: 5), "no result for quietpond")
+    XCTAssertTrue(
+      NSPredicate(format: "label CONTAINS 'min left'").evaluate(with: result),
+      "no progress on the row: \(result.label)")
+    XCTAssertTrue(app.keyboards.firstMatch.exists)
+    result.tap()
+    waitForDisappearance(app.keyboards.firstMatch)
+
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 10))
+    mini.tap()
+    let elapsed = element(app, "nowplaying.elapsed")
+    XCTAssertTrue(elapsed.waitForExistence(timeout: 5))
+    XCTAssertGreaterThanOrEqual(seconds(of: elapsed), 12, "did not resume: \(elapsed.label)")
+  }
+
   /// A query nothing matches says so kindly; clearing the field brings Home back.
   func testSearchWithNoMatchesThenClearReturnsHome() {
     let app = launch()
@@ -224,7 +252,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(element(app, "search.empty").waitForExistence(timeout: 5))
     XCTAssertFalse(app.buttons["home.continue.play"].exists)
 
-    let clear = app.searchFields["Search stories"].buttons["Clear text"]
+    let clear = app.buttons["search.clear"]
     XCTAssertTrue(clear.waitForExistence(timeout: 5))
     clear.tap()
     XCTAssertTrue(app.buttons["home.continue.play"].waitForExistence(timeout: 5))

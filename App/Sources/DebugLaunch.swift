@@ -18,6 +18,8 @@
   ///   stays up until `connect.done` is tapped. Otherwise the confirmation waits for a person.
   /// - `-SeedListen`: with `-UITestFixture`, Ivy has already heard story 3 ("The Sleepy Fox") on
   ///   this device (end-to-end sync: an existing listen must reach the server on pairing).
+  /// - `-SeedPlace`: with `-UITestFixture`, Ivy is 12 s into story 2 ("The Quiet Pond"), so a
+  ///   story opened from search can be seen to resume there.
   /// - `-NoProfiles`: with `-UITestFixture`, skips Ivy and Theo (first-run onboarding).
   /// - `-SearchQuery <text>`: starts with Home's search field holding `text` (screenshots).
   /// - `-OpenConnect`: opens "Connect this device" (screenshots).
@@ -55,6 +57,12 @@
               completedAt: Date().addingTimeInterval(-3_600), deviceId: app.deviceId)
             try await app.store.insert(listen)
             try await app.outbox.append(.listen(listen))
+          }
+          if args.contains("-SeedPlace") {
+            try await app.store.upsert(
+              EpisodeProgress(
+                profileId: ivy.id, episodeId: "tests-s1-e02", positionSec: 12,
+                updatedAt: Date().addingTimeInterval(-3_600), deviceId: app.deviceId))
           }
           app.who.reconcile()
           // Pairing tests go straight to Family: both listening, so nothing asks who is.

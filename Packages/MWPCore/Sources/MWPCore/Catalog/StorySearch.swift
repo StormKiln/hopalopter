@@ -28,8 +28,9 @@ public struct StorySearchResult: Sendable, Equatable, Identifiable {
 ///
 /// Titles, descriptions and queries are normalised the same way (`normalize`), so case,
 /// diacritics, apostrophes and quotes and other punctuation never matter: "dont" finds
-/// "Don’t", "t rex" and "t-rex" find "T-Rex". A query with several words matches when every
-/// word matches, in any order. Results are ranked by `StorySearchMatch`, ties in library order
+/// "Don’t", "t rex" and "t-rex" find "T-Rex". A title is also matched with its spaces removed,
+/// so "trex" finds "T-Rex" and "rooroo" finds "Roo-Roo". A query with several words matches
+/// when every word matches, in any order. Results are ranked by `StorySearchMatch`, ties in library order
 /// (collection, season, episode).
 ///
 /// Build one per catalog (it normalises the library once); `results(for:)` is then cheap
@@ -40,6 +41,8 @@ public struct StorySearch: Sendable {
     let season: Season
     let collection: StoryCollection
     let title: String
+    /// `title` with its spaces removed: for queries that join words a title hyphenates.
+    let compactTitle: String
     let titleWords: [Substring]
     let description: String
   }
@@ -55,6 +58,7 @@ public struct StorySearch: Sendable {
           entries.append(
             Entry(
               episode: episode, season: season, collection: collection, title: title,
+              compactTitle: title.replacingOccurrences(of: " ", with: ""),
               titleWords: title.split(separator: " "),
               description: Self.normalize(episode.description ?? "")))
         }
@@ -87,22 +91,34 @@ public struct StorySearch: Sendable {
   private static func match(_ entry: Entry, phrase: String, words: [String])
     -> StorySearchMatch?
   {
-    if entry.title.hasPrefix(phrase) { return .titlePrefix }
+    if entry.title.hasPrefix(phrase)
+      || entry.compactTitle.hasPrefix(phrase.replacingOccurrences(of: " ", with: ""))
+    {
+      return .titlePrefix
+    }
     if words.allSatisfy({ word in entry.titleWords.contains { $0.hasPrefix(word) } }) {
       return .titleWord
     }
-    if words.allSatisfy({ entry.title.contains($0) }) { return .titleSubstring }
-    if words.allSatisfy({ entry.title.contains($0) || entry.description.contains($0) }) {
+    func inTitle(_ word: String) -> Bool {
+      entry.title.contains(word) || entry.compactTitle.contains(word)
+    }
+    if words.allSatisfy(inTitle) { return .titleSubstring }
+    if words.allSatisfy({ inTitle($0) || entry.description.contains($0) }) {
       return .description
     }
     return nil
   }
 
-  /// Lowercased, diacritics folded, apostrophes and quotes removed (so "Don’t" is "dont"),
+  /// Lowercased, diacritics folded (also æ as "ae", ø as "o", œ as "oe"), apostrophes and quotes removed (so "Don’t" is "dont"),
   /// any other run of non-letters and non-digits a single space ("T-Rex" is "t rex"), trimmed.
   public static func normalize(_ text: String) -> String {
-    let folded = text.folding(
-      options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+    let folded =
+      text.folding(
+        options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil
+      )
+      .replacingOccurrences(of: "\u{00E6}", with: "ae")
+      .replacingOccurrences(of: "\u{00F8}", with: "o")
+      .replacingOccurrences(of: "\u{0153}", with: "oe")
     var out = ""
     var pendingSpace = false
     for scalar in folded.unicodeScalars {
@@ -118,9 +134,11 @@ public struct StorySearch: Sendable {
     return out
   }
 
-  /// ' ’ ‘ ‚ ‛ ʼ ` ´ " “ ” „ ‟
+  /// Apostrophes, quotes and their look-alikes: ' ’ ‘ ‚ ‛ ʹ ʺ ʻ ʼ ʽ ` ´ ′ ″ ‴ ‵ ‶ ‷ ׳ " “ ” „ ‟
   private static let quotes: Set<Unicode.Scalar> = [
-    "'", "\u{2019}", "\u{2018}", "\u{201A}", "\u{201B}", "\u{02BC}", "`", "\u{00B4}", "\"",
-    "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}",
+    "'", "\u{2019}", "\u{2018}", "\u{201A}", "\u{201B}", "`", "\u{00B4}", "\"", "\u{201C}",
+    "\u{201D}", "\u{201E}", "\u{201F}", "\u{02B9}", "\u{02BA}", "\u{02BB}", "\u{02BC}",
+    "\u{02BD}", "\u{05F3}", "\u{2032}", "\u{2033}", "\u{2034}", "\u{2035}", "\u{2036}",
+    "\u{2037}",
   ]
 }

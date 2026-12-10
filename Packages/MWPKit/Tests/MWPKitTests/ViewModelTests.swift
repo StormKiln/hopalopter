@@ -68,9 +68,12 @@ private func testCatalog() -> Catalog {
   let engine: PlaybackEngine
   let player = FakeAudioPlayer()
   let defaultsName = UUID().uuidString
+  /// Where the catalog is served from: rewrite `catalog.json` and `catalog.load()` to change it.
+  let catalogDir: URL
 
   init(clock: any WallClock = at(12)) async throws {
     let dir = tempDir()
+    catalogDir = dir
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     try JSONEncoder().encode(testCatalog()).write(to: dir.appendingPathComponent("catalog.json"))
     catalog = CatalogStore(
@@ -616,6 +619,87 @@ private actor HeldListenStore: FamilyStore {
     await m.loadPlace(for: "gone")
     m.query = "story"
     #expect(m.rows.allSatisfy { $0.progress == 0 && $0.dots.isEmpty })
+  }
+
+  @Test func aPlaceReadForOtherListenersIsNotShown() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    try await h.seed(ivy, "l1-10", position: 360)
+    let m = h.search()
+    m.query = "l1 10"
+    await m.loadPlace(for: "l1-10")
+    #expect(m.rows[0].progress == 0.4)
+    #expect(m.rows[0].dots.count == 2)
+
+    await h.select(theo)  // Theo off: the place just read is for Ivy and Theo, not Ivy alone
+    #expect(m.rows[0].progress == 0)
+    #expect(m.rows[0].dots.isEmpty)
+    await m.loadPlace(for: "l1-10")
+    #expect(m.rows[0].progress == 0.4)
+    #expect(m.rows[0].dots.map(\.profileId) == [ivy])
+  }
+
+  @Test func aCancelledPlaceReadIsDropped() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.seed(ivy, "l1-10", position: 360)
+    let held = HeldListenStore(h.store)
+    let m = SearchModel(
+      catalog: h.catalog, engine: h.engine, store: held, profiles: h.service,
+      selection: h.selection)
+    m.query = "l1 10"
+    await held.hold()
+    let read = Task { @MainActor in await m.loadPlace(for: "l1-10") }
+    while await held.waiting == 0 { await Task.yield() }
+    read.cancel()  // the row went away mid-read
+    await held.release()
+    await read.value
+    #expect(m.rows[0].progress == 0)
+    #expect(m.rows[0].dots.isEmpty)
+  }
+
+  @Test func rowsSpeakTheirPlaceLikeTheOtherScreens() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    m.query = "l2 1"
+    #expect(m.rows.first?.spokenPlace == "Legends, season 2, story 1")
+    m.query = "d1"
+    #expect(m.rows.first?.spokenPlace == "Tales, season 1, story 1")
+  }
+
+  @Test func searchFollowsACatalogVersionChange() async throws {
+    let h = try await VMHarness()
+    let m = h.search()
+    m.query = "story"
+    #expect(m.rows.count == 12)
+    #expect(m.rows.map(\.id).contains("l1-19") == false)
+
+    var next = testCatalog()
+    next.version = 2
+    next.episodes.append(
+      Episode(
+        id: "l1-19", seasonId: "l1", number: 19, title: "Story l1-19 (new)", durationSec: 900,
+        audioPath: "l1-19.m4a", format: .m4a, sizeBytes: 1, sha256: "x", order: 19))
+    try JSONEncoder().encode(next).write(
+      to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    #expect(h.catalog.catalogVersion == 2)
+    #expect(m.rows.count == 13)  // the cached search was rebuilt, not reused
+    #expect(m.rows.map(\.id).contains("l1-19"))
+  }
+
+  @Test func aResultPlaysFromItsSavedPlace() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.seed(ivy, "l1-10", position: 360)
+    let m = h.search()
+    m.query = "l1 10"
+    await m.loadPlace(for: "l1-10")
+    let row = try #require(m.rows.first)
+    #expect(row.progress == 0.4)
+    // What tapping it does (`AppContainer.play` -> the engine, as a season row does).
+    await h.engine.play(episodeId: row.id, listeners: [ivy], reason: .userSelected)
+    #expect(h.player.loads.last?.startAt == 360)
   }
 
   @Test func nowPlayingIsLive() async throws {

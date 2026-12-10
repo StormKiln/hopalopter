@@ -6,7 +6,8 @@ import Testing
 @Suite struct StorySearchTests {
   /// Library order: Legends s1 (e1 "Doggy Days", e2 "The Big Doggy Dig", e3 "Don’t Wake the Fox",
   /// e4 "T-Rex Tea Party"), Legends s2 (e1 "Café Doggy", e2 "A Quiet Pond" with a description),
-  /// then Tales s1 (e1 "Doggone It", e2 "Sleepy Little Dog").
+  /// then Tales s1 (e1 "Doggone It", e2 "Sleepy Little Dog", e3 "Roo-Roo", e4 "A Rabid,
+  /// Meat-Eating Brontosaurus Rex!", e5 "Æsop and Søren’s Cœur").
   private func makeSearch() -> StorySearch {
     func ep(
       _ id: String, _ season: String, _ n: Int, _ title: String, description: String? = nil
@@ -36,6 +37,9 @@ import Testing
         ep("l1-e2", "l1", 2, "The Big Doggy Dig"),
         ep("l2-e1", "l2", 1, "Café Doggy"),
         ep("t1-e1", "t1", 1, "Doggone It"),
+        ep("t1-e3", "t1", 3, "Roo-Roo"),
+        ep("t1-e4", "t1", 4, "A Rabid, Meat-Eating Brontosaurus Rex!"),
+        ep("t1-e5", "t1", 5, "Æsop and Søren’s Cœur"),
       ])
     return StorySearch(CatalogIndex(catalog))
   }
@@ -52,10 +56,24 @@ import Testing
   }
 
   @Test func apostrophesAndQuotesAreDropped() {
-    for quote in ["’", "'", "‘", "“", "”", "\""] {
-      #expect(StorySearch.normalize("Don\(quote)t") == "dont", "quote \(quote)")
+    // Every variant in the set: straight, curly, low and reversed, modifier letters
+    // (U+02B9 to U+02BD), primes (U+2032 to U+2037), the Hebrew geresh, grave and acute.
+    let variants =
+      "'\u{2019}\u{2018}\u{201A}\u{201B}`\u{00B4}\"\u{201C}\u{201D}\u{201E}\u{201F}"
+      + "\u{02B9}\u{02BA}\u{02BB}\u{02BC}\u{02BD}\u{05F3}"
+      + "\u{2032}\u{2033}\u{2034}\u{2035}\u{2036}\u{2037}"
+    #expect(variants.unicodeScalars.count == 24)
+    for quote in variants.unicodeScalars {
+      #expect(StorySearch.normalize("Don\(quote)t") == "dont", "U+\(quote.value)")
+      #expect(StorySearch.normalize("\(quote)Hello\(quote) world") == "hello world")
     }
     #expect(StorySearch.normalize("“Hello” world") == "hello world")
+  }
+
+  @Test func ligaturesAndSlashedLettersFold() {
+    #expect(StorySearch.normalize("Æsop") == "aesop")
+    #expect(StorySearch.normalize("Søren") == "soren")
+    #expect(StorySearch.normalize("CŒUR") == "coeur")
   }
 
   @Test func otherPunctuationSeparatesWords() {
@@ -67,10 +85,34 @@ import Testing
   @Test func queriesMatchAcrossPunctuationAndDiacritics() {
     #expect(ids("dont") == ["l1-e3"])
     #expect(ids("DON’T") == ["l1-e3"])
-    #expect(ids("t rex") == ["l1-e4"])
-    #expect(ids("t-rex") == ["l1-e4"])
+    // T-Rex Tea Party first (title prefix), then the Brontosaurus Rex ("t" and "rex" are in it).
+    #expect(ids("t rex") == ["l1-e4", "t1-e4"])
+    #expect(ids("t-rex") == ["l1-e4", "t1-e4"])
     #expect(ids("cafe") == ["l2-e1"])
     #expect(ids("café") == ["l2-e1"])
+  }
+
+  @Test func foldedQueriesFindLigatureTitles() {
+    #expect(ids("aesop") == ["t1-e5"])
+    #expect(ids("soren coeur") == ["t1-e5"])
+    #expect(ids("Æsop") == ["t1-e5"])
+  }
+
+  // MARK: Hyphen-joined queries
+
+  @Test func joinedQueriesFindHyphenatedTitles() {
+    #expect(ids("trex") == ["l1-e4"])
+    #expect(ids("rooroo") == ["t1-e3"])
+    #expect(ids("meateating") == ["t1-e4"])
+    #expect(makeSearch().results(for: "trex").first?.match == .titlePrefix)
+    #expect(makeSearch().results(for: "rooroo").first?.match == .titlePrefix)
+    #expect(makeSearch().results(for: "meateating").first?.match == .titleSubstring)
+  }
+
+  @Test func joinedQueriesStillFindTheSpacedAndHyphenatedForms() {
+    #expect(ids("roo roo") == ["t1-e3"])
+    #expect(ids("roo-roo") == ["t1-e3"])
+    #expect(ids("meat eating") == ["t1-e4"])
   }
 
   // MARK: Matching and ranking
@@ -150,6 +192,14 @@ import Testing
 
   @Test func noResults() {
     #expect(ids("zebra").isEmpty)
+  }
+
+  @Test func aVeryLongQueryIsFine() {
+    // The same word thousands of times asks for what the word alone asks for.
+    #expect(ids(String(repeating: "doggy ", count: 5_000)) == ids("doggy"))
+    #expect(ids(String(repeating: "x", count: 100_000)).isEmpty)
+    // But a long query that is a real title still finds it.
+    #expect(ids("A Rabid, Meat-Eating Brontosaurus Rex!") == ["t1-e4"])
   }
 
   @Test func emptyAndBlankQueriesReturnNothing() {

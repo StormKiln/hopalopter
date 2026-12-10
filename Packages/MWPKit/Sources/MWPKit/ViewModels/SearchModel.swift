@@ -10,6 +10,8 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
   public var title: String
   /// "Legends · Season 1 · Story 12": the collection's `subtitle` (else its title).
   public var place: String
+  /// "Legends, season 1, story 12": the same place as VoiceOver should say it.
+  public var spokenPlace: String
   /// "17 min"
   public var durationText: String
   public var artworkURL: URL?
@@ -37,10 +39,23 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
   @ObservationIgnored private let store: any FamilyStore
   @ObservationIgnored private let profiles: ProfileService
   @ObservationIgnored private let selection: ListenerSelection
-  /// Built for one catalog version, rebuilt when that changes.
-  @ObservationIgnored private var searcher: (version: Int?, search: StorySearch)?
+  /// The search over one catalog version and the last query's results on it, so reading
+  /// `rows` again (a place arrived, the engine moved on) doesn't search again.
+  @ObservationIgnored private var memo: Memo?
+  private struct Memo {
+    var version: Int?
+    var search: StorySearch
+    var query: String?
+    var results: [StorySearchResult] = []
+  }
+
+  /// A story's place for the listeners it was read for.
+  private struct LoadedPlace {
+    var listeners: [String]
+    var place: StoryProgress
+  }
   /// Loaded places by episode id. Observed, so a row updates when its place arrives.
-  private var places: [String: StoryProgress] = [:]
+  private var places: [String: LoadedPlace] = [:]
 
   public init(
     catalog: CatalogStore, engine: PlaybackEngine, store: any FamilyStore,
@@ -56,14 +71,18 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
   /// True when the query has something to search for: the normal screen shows otherwise.
   public var isSearching: Bool { !StorySearch.normalize(query).isEmpty }
 
-  /// The matching stories, best first; empty when not searching.
+  /// The matching stories, best first; empty when not searching. A story's place shows only
+  /// while it was read for the current listeners.
   public var rows: [SearchRow] {
     guard isSearching, let index = catalog.index else { return [] }
-    return search(index).results(for: query).map { hit in
-      let place = places[hit.episode.id]
+    let listeners = selection.selectedIds
+    return results(index).map { hit in
+      let place = places[hit.episode.id].flatMap { $0.listeners == listeners ? $0.place : nil }
       return SearchRow(
         id: hit.episode.id, title: hit.episode.title,
         place: StoryText.libraryPlace(
+          collection: hit.collection, season: hit.season.number, story: hit.episode.number),
+        spokenPlace: StoryText.storyLine(
           collection: hit.collection, season: hit.season.number, story: hit.episode.number),
         durationText: StoryText.shortDuration(hit.episode.durationSec),
         artworkURL: catalog.artworkURL(
@@ -75,19 +94,27 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
   }
 
   /// Reads one story's saved place and listen counts for the current listeners. Always reads
-  /// fresh: call again when listening or the listeners change.
+  /// fresh: call again when listening or the listeners change. A read that was cancelled (the
+  /// row went away) is dropped.
   public func loadPlace(for episodeId: String) async {
     guard let episode = catalog.index?.episode(episodeId) else { return }
     let byId = Dictionary(profiles.profiles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-    let listeners = selection.selectedIds.compactMap { byId[$0] }
-    let place = await StoryProgress.load(episode, listeners: listeners, store: store)
-    places[episodeId] = place
+    let ids = selection.selectedIds
+    let place = await StoryProgress.load(
+      episode, listeners: ids.compactMap { byId[$0] }, store: store)
+    guard !Task.isCancelled else { return }
+    places[episodeId] = LoadedPlace(listeners: ids, place: place)
   }
 
-  private func search(_ index: CatalogIndex) -> StorySearch {
-    if let searcher, searcher.version == catalog.catalogVersion { return searcher.search }
-    let built = StorySearch(index)
-    searcher = (catalog.catalogVersion, built)
-    return built
+  private func results(_ index: CatalogIndex) -> [StorySearchResult] {
+    var memo =
+      self.memo.flatMap { $0.version == catalog.catalogVersion ? $0 : nil }
+      ?? Memo(version: catalog.catalogVersion, search: StorySearch(index))
+    if memo.query != query {
+      memo.results = memo.search.results(for: query)
+      memo.query = query
+    }
+    self.memo = memo
+    return memo.results
   }
 }
