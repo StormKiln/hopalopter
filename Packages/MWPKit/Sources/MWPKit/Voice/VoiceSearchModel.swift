@@ -34,7 +34,8 @@ public enum VoiceSearchState: Sendable, Equatable {
     case .deniedSpeech: "Ask a grown-up to turn on speech recognition in Settings."
     case .restricted: "Voice search is turned off on this device. Ask a grown-up."
     case .unavailable: "Voice search isn\u{2019}t available right now. You can type instead."
-    case .offline: "Voice search needs the internet once to get ready. Ask a grown-up."
+    case .offline:
+      "Voice search couldn\u{2019}t get ready. Check the internet and free space, then try again."
     case .failed: "Something went wrong. Tap the microphone to try again."
     }
   }

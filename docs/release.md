@@ -102,7 +102,8 @@ download Apple installs once (`AssetInventory`); it carries nothing from this ap
   on the microphone in Settings" (with an Open Settings button). Voice search is off while CarPlay is
   showing the app.
 - The language data downloads on the first search ("Getting ready", up to 30 seconds, then it gives
-  up): with no internet it says so ("Voice search needs the internet once to get ready").
+  up): if the download fails it says so ("Voice search couldn't get ready. Check the internet and
+  free space, then try again.").
 
 ## TestFlight
 

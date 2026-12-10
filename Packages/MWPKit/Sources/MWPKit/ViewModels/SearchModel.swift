@@ -86,10 +86,10 @@ public struct SearchRow: Sendable, Equatable, Identifiable {
   /// and only when that finds nothing without the words around a name ("find me the doggy story
   /// please" is "doggy"). A typed query is searched as typed.
   private func search(_ search: StorySearch) -> [StorySearchResult] {
-    let found = search.results(for: query)
+    let found = search.results(for: query, spoken: isVoiceQuery)
     guard isVoiceQuery, found.isEmpty else { return found }
     let stripped = Self.withoutFiller(query)
-    return stripped == query ? found : search.results(for: stripped)
+    return stripped == query ? found : search.results(for: stripped, spoken: true)
   }
 
   /// Words people say around a story's name, and that no title is built from on purpose.

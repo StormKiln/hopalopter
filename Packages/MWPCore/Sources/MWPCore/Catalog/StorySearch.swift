@@ -9,12 +9,12 @@ public enum StorySearchMatch: Int, Sendable, Comparable, CaseIterable {
   case titleWord
   /// Every query word appears somewhere in the title.
   case titleSubstring
-  /// Every query word matches exactly or is a near miss of a title word: a letter missing,
-  /// wrong or swapped, or another ending ("doggy" for "Doggie"). Only found when no title
-  /// matches the query exactly; ranks above a mention in a description.
-  case spelling
   /// Every query word appears in the title or the description, and not all in the title.
   case description
+  /// Every query word matches exactly or is a near miss of a title word: a letter missing,
+  /// wrong or swapped, or another ending ("doggy" for "Doggie"). Only found when no title
+  /// matches the query exactly. Ranks last, except for a spoken query (`results(for:spoken:)`).
+  case spelling
 
   public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 }
@@ -42,14 +42,19 @@ public struct StorySearchResult: Sendable, Equatable, Identifiable {
 ///
 /// Then a spelling-tolerant tier for children (and speech recognition) who get a word nearly
 /// right, used only when no title matches the query exactly (a story that only mentions the
-/// word in its description doesn't count, and ranks below the near misses): a query word of 4 or more letters
+/// word in its description doesn't count): a query word of 4 or more letters
 /// may be one edit away from a title word (two edits from 7 letters), where an edit is a letter
 /// added, dropped, changed or swapped with its neighbour. Endings are folded too, so "doggy",
 /// "doggie", "doggey" and "doggie’s" are the same word. Query words of 3 letters or fewer, and
 /// title words of 3 letters or fewer, only ever match exactly. Every word of the query must
-/// still match, exactly or by spelling. A query that matches anything exactly never also
-/// returns near misses: "moon" does not bring "Noon at the Pond". A title word’s trailing s (plural or
-/// possessive) may be left out of a near miss, so "bager" finds "Badger’s".
+/// still match, exactly or by spelling. A query that matches a title exactly never also
+/// returns near misses: "moon" does not bring "Noon at the Pond". A title word’s trailing s may
+/// be left out of a near miss when it is a possessive ("Badger’s") or leaves 5 letters or more
+/// ("Badgers"): "bager" finds both, but "glad" does not find "Glass".
+///
+/// A typed query lists its near misses after the stories that mention the word in a
+/// description. A spoken one lists them first: recognition often gets a title wrong by a
+/// letter, and a story whose description happens to say the word is the less likely meaning.
 ///
 /// Build one per catalog (it normalises the library once); `results(for:)` is then cheap
 /// enough to run on every keystroke for a few hundred stories.
@@ -76,13 +81,15 @@ public struct StorySearch: Sendable {
   private struct Spelled: Sendable {
     let letters: [Unicode.Scalar]
     let folded: [Unicode.Scalar]
-    /// The letters without a plural or possessive s ("badgers" is "badger").
+    /// The letters without a possessive s ("badger’s" is "badger") or a plural one that leaves
+    /// 5 letters or more ("badgers"; "glass" is not "glas").
     let stem: [Unicode.Scalar]
 
-    init(_ word: String) {
+    init(_ word: String, isPossessive: Bool = false) {
       letters = Array(word.unicodeScalars)
       folded = Array(StorySearch.foldEnding(word).unicodeScalars)
-      stem = word.count > 3 && word.hasSuffix("s") ? Array(letters.dropLast()) : letters
+      let dropsS = word.hasSuffix("s") && word.count > 3 && (isPossessive || word.count > 5)
+      stem = dropsS ? Array(letters.dropLast()) : letters
     }
 
     /// 1 edit from 4 letters, 2 from 7.
@@ -106,6 +113,7 @@ public struct StorySearch: Sendable {
           let chunks = Self.chunks(episode.title)
           let words = chunks.flatMap { $0 }
           let joined = chunks.filter { $0.count > 1 }.map { $0.joined() }
+          let possessives = Self.possessives(episode.title)
           let title = words.joined(separator: " ")
           entries.append(
             Entry(
@@ -114,7 +122,9 @@ public struct StorySearch: Sendable {
               leadingJoined: chunks.first.flatMap { $0.count > 1 ? $0.joined() : nil },
               haystack: ([title] + joined).joined(separator: " "),
               description: Self.normalize(episode.description ?? ""),
-              spellable: (words + joined).filter { $0.unicodeScalars.count >= 4 }.map(Spelled.init)
+              spellable: (words + joined).filter { $0.unicodeScalars.count >= 4 }.map {
+                Spelled($0, isPossessive: possessives.contains($0))
+              }
             ))
         }
       }
@@ -123,7 +133,8 @@ public struct StorySearch: Sendable {
   }
 
   /// Stories matching `query`, best first. Empty for a query with no letters or digits.
-  public func results(for query: String) -> [StorySearchResult] {
+  /// `spoken` ranks near misses above a mention in a description (see the type's notes).
+  public func results(for query: String, spoken: Bool = false) -> [StorySearchResult] {
     let phrase = Self.normalize(query)
     let words = phrase.split(separator: " ").map(String.init)
     guard !words.isEmpty else { return [] }
@@ -150,7 +161,15 @@ public struct StorySearch: Sendable {
       collect(skipping: exact) { Self.spellingMatch($0, distinct: distinct) }
     }
     // `sorted` isn't guaranteed stable: the offset (library order) is the tie-break.
-    hits.sort { ($0.result.match, $0.offset) < ($1.result.match, $1.offset) }
+    func rank(_ match: StorySearchMatch) -> Int {
+      guard spoken else { return match.rawValue }
+      switch match {
+      case .description: return StorySearchMatch.spelling.rawValue
+      case .spelling: return StorySearchMatch.description.rawValue
+      default: return match.rawValue
+      }
+    }
+    hits.sort { (rank($0.result.match), $0.offset) < (rank($1.result.match), $1.offset) }
     return hits.map(\.result)
   }
 
@@ -180,6 +199,14 @@ public struct StorySearch: Sendable {
           && entry.spellable.contains { query.spelled.isNearMiss(of: $0) })
     }
     return everyWordMatches ? .spelling : nil
+  }
+
+  /// The normalised possessive words of `title` ("Badger’s" is "badgers"): the apostrophe is
+  /// gone once normalised, and with it the way to tell them from plurals.
+  private static func possessives(_ title: String) -> Set<String> {
+    Set(
+      title.matches(of: /([\p{L}\p{N}]+)['\u{2019}\u{02BC}\u{2018}`\u{00B4}]s(?![\p{L}\p{N}])/)
+        .map { normalize(String($0.output.1) + "s") })
   }
 
   /// `word` without a plural or possessive s and then without an ending that sounds the same

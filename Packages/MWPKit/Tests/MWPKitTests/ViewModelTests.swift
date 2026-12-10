@@ -617,6 +617,29 @@ private actor HeldListenStore: FamilyStore {
     #expect(m.rows.map(\.id) == ["r1", "r2"])
   }
 
+  @Test func spokenNearMissesRankAboveADescriptionMentionAndTypedOnesBelow() async throws {
+    let h = try await VMHarness()
+    var next = testCatalog()
+    next.version = 2
+    let extra: [(String, String?)] = [
+      ("The Lake", nil), ("Bake Day", nil), ("Badger’s Birthday", "Badger bakes a cake."),
+    ]
+    for (n, story) in extra.enumerated() {
+      next.episodes.append(
+        Episode(
+          id: "c\(n + 1)", seasonId: "l2", number: 3 + n, title: story.0, description: story.1,
+          durationSec: 900, audioPath: "c\(n + 1).m4a", format: .m4a, sizeBytes: 1, sha256: "x",
+          order: 3 + n))
+    }
+    try JSONEncoder().encode(next).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    let m = h.search()
+    m.query = "cake"
+    #expect(m.rows.map(\.id) == ["c3", "c1", "c2"])
+    m.setVoiceQuery("cake")
+    #expect(m.rows.map(\.id) == ["c1", "c2", "c3"])
+  }
+
   @Test func aSpokenQueryOfOnlyFillerWordsIsKeptAsItIs() async throws {
     let h = try await VMHarness()
     let m = h.search()
@@ -1390,7 +1413,10 @@ extension VMHarness {
     r.speech.emit(.failed(.offline))
     await eventually { r.model.state == .offline }
     #expect(r.model.state == .offline)
-    #expect(r.model.state.message?.contains("internet") == true)
+    #expect(
+      r.model.state.message
+        == "Voice search couldn\u{2019}t get ready. Check the internet and free space, "
+        + "then try again.")
     #expect(r.audio.calls == ["begin", "end"])
   }
 
