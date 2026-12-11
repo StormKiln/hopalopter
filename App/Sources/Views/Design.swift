@@ -184,7 +184,7 @@ struct NowPlayingZoom: ViewModifier {
 
 /// The big round firefly Play with its glow, optionally ringed with progress.
 /// Sets an accessibility identifier only when there is one (an empty one would hide a label).
-private struct OptionalIdentifier: ViewModifier {
+struct OptionalIdentifier: ViewModifier {
   let identifier: String?
   func body(content: Content) -> some View {
     if let identifier { content.accessibilityIdentifier(identifier) } else { content }

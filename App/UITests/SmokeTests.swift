@@ -384,6 +384,98 @@ final class SmokeTests: XCTestCase {
     waitForDisappearance(text)
   }
 
+  /// Leaves Now Playing by swiping it down.
+  private func closeNowPlaying(_ app: XCUIApplication) {
+    let title = element(app, "nowplaying.title")
+    title.swipeDown()
+    waitForDisappearance(title)
+  }
+
+  /// Hearting the playing story on Now Playing fills the heart (for both listeners) and puts it
+  /// in Home's Favourites row; clearing the heart takes the row away again. The heart does not
+  /// push the Cast and AirPlay tiles off the first screen.
+  func testHeartingOnNowPlayingShowsAndHidesTheFavouritesRow() {
+    let app = launch()
+    chooseListeners(app)
+    XCTAssertFalse(element(app, "home.favourites.header").exists, "Favourites shows with no hearts")
+    startFirstStory(app)
+    element(app, "mini.title").tap()
+    let heart = app.buttons["nowplaying.heart"]
+    XCTAssertTrue(heart.waitForExistence(timeout: 5), "Now Playing has no heart")
+    XCTAssertEqual(heart.label, "Add to favourites")
+    XCTAssertTrue(heart.isEnabled)
+    XCTAssertGreaterThanOrEqual(heart.frame.height, 56, "the heart is under 56 pt")
+    let screen = app.windows.firstMatch.frame
+    for id in ["nowplaying.cast", "nowplaying.airplay"] {
+      let tile = element(app, id)
+      XCTAssertTrue(screen.contains(tile.frame), "\(id) is off the first screen with the heart")
+    }
+
+    heart.tap()
+    let filled = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == %@", "Remove from favourites"), object: heart)
+    XCTAssertEqual(
+      XCTWaiter().wait(for: [filled], timeout: 5), .completed, "the heart did not fill")
+    XCTAssertEqual(heart.value as? String, "Favourite for Ivy and Theo")
+    closeNowPlaying(app)
+    XCTAssertTrue(
+      element(app, "home.favourites.header").waitForExistence(timeout: 5), "no Favourites row")
+    XCTAssertTrue(
+      element(app, "home.favourites.tile.tests-s1-e01").exists, "the hearted story is not in it")
+
+    element(app, "mini.title").tap()
+    XCTAssertTrue(heart.waitForExistence(timeout: 5))
+    heart.tap()
+    let cleared = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == %@", "Add to favourites"), object: heart)
+    XCTAssertEqual(
+      XCTWaiter().wait(for: [cleared], timeout: 5), .completed, "the heart did not clear")
+    closeNowPlaying(app)
+    waitForDisappearance(element(app, "home.favourites.header"))
+  }
+
+  /// A heart on a story row hearts it without playing it; the Favourites row then plays it.
+  func testHeartOnAStoryRowDoesNotPlayAndTheFavouritesTilePlays() {
+    let app = launch()
+    chooseListeners(app)
+    let collection = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test Tales'"))
+      .firstMatch
+    XCTAssertTrue(collection.waitForExistence(timeout: 10))
+    collection.tap()
+    let heart = app.buttons["story.heart.tests-s1-e02"]
+    XCTAssertTrue(heart.waitForExistence(timeout: 10), "the row has no heart")
+    // 44 pt by construction; the reported frame is snapped to device pixels.
+    XCTAssertGreaterThanOrEqual(heart.frame.width, 43.5)
+    XCTAssertGreaterThanOrEqual(heart.frame.height, 43.5)
+    heart.tap()
+    let filled = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == %@", "Remove from favourites"), object: heart)
+    XCTAssertEqual(XCTWaiter().wait(for: [filled], timeout: 5), .completed)
+    XCTAssertFalse(element(app, "mini.title").exists, "the heart started the story")
+
+    app.navigationBars.buttons.firstMatch.tap()
+    let tile = element(app, "home.favourites.tile.tests-s1-e02")
+    XCTAssertTrue(tile.waitForExistence(timeout: 5), "the hearted story is not in Favourites")
+    tile.tap()
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 10))
+    XCTAssertTrue(mini.label.contains("The Quiet Pond"), "mini player: \(mini.label)")
+  }
+
+  /// A heart on a search result hearts the story without playing it.
+  func testHeartOnASearchResultDoesNotPlay() {
+    let app = launch()
+    chooseListeners(app)
+    search(app, "pond")
+    let heart = app.buttons["search.heart.tests-s1-e02"]
+    XCTAssertTrue(heart.waitForExistence(timeout: 10), "the result has no heart")
+    heart.tap()
+    let filled = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == %@", "Remove from favourites"), object: heart)
+    XCTAssertEqual(XCTWaiter().wait(for: [filled], timeout: 5), .completed)
+    XCTAssertFalse(element(app, "mini.title").exists, "the heart started the story")
+  }
+
   /// "Elapsed 0:07" -> 7.
   private func seconds(of elapsed: XCUIElement) -> Int {
     let clock = elapsed.label.replacingOccurrences(of: "Elapsed ", with: "")
@@ -685,6 +777,8 @@ final class SmokeTests: XCTestCase {
     element(app, "mini.title").tap()
     let play = app.buttons["nowplaying.play"]
     XCTAssertTrue(play.waitForExistence(timeout: 5))
+    XCTAssertTrue(
+      app.buttons["nowplaying.heart"].isHittable, "the heart is clipped at the largest text size")
     XCTAssertTrue(play.isHittable, "Play is clipped at the largest text size")
     XCTAssertTrue(
       app.buttons["nowplaying.season"].isHittable,

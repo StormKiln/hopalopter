@@ -27,11 +27,12 @@ public struct ContinueCard: Sendable, Equatable {
   }
 }
 
-/// A story in the "Up next" and "Heard the most" rows.
+/// A story in the "Up next", "Favourites" and "Heard the most" rows.
 public struct StoryTile: Sendable, Equatable, Identifiable {
   public var id: String
   public var title: String
-  /// "Story 13" (Up next), "Heard 7 times" (Heard the most).
+  /// "Story 13" (Up next), "Legends, season 1, story 12" (Favourites), "Heard 7 times" (Heard
+  /// the most).
   public var detail: String
   public var artworkURL: URL?
 }
@@ -54,6 +55,8 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
 @MainActor @Observable public final class HomeModel {
   public static let maxUpNext = 6
   public static let maxHeardMost = 6
+  /// How many Favourites tiles Home shows before "See all".
+  public static let maxFavouritesShown = 6
 
   public private(set) var continueCard: ContinueCard?
   public private(set) var upNext: [StoryTile] = []
@@ -66,19 +69,21 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
   @ObservationIgnored private let engine: PlaybackEngine
   @ObservationIgnored private let store: any FamilyStore
   @ObservationIgnored private let profiles: ProfileService
+  @ObservationIgnored private let favouritesService: FavouritesService
   @ObservationIgnored private let selection: ListenerSelection
   @ObservationIgnored private let calendar: Calendar
   @ObservationIgnored private let clock: any WallClock
 
   public init(
     catalog: CatalogStore, engine: PlaybackEngine, store: any FamilyStore,
-    profiles: ProfileService, selection: ListenerSelection, calendar: Calendar = .current,
-    clock: any WallClock = SystemClock()
+    profiles: ProfileService, favourites: FavouritesService, selection: ListenerSelection,
+    calendar: Calendar = .current, clock: any WallClock = SystemClock()
   ) {
     self.catalog = catalog
     self.engine = engine
     self.store = store
     self.profiles = profiles
+    self.favouritesService = favourites
     self.selection = selection
     self.calendar = calendar
     self.clock = clock
@@ -109,6 +114,33 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
     let byId = Dictionary(
       profiles.profiles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     return selection.selectedIds.compactMap { byId[$0] }
+  }
+
+  // MARK: Favourites
+
+  /// Every story a selected listener has hearted, once each, in library order. A heart on a
+  /// story that has left the catalog is skipped. Read live from `FavouritesService` (not loaded
+  /// by `refresh()`), so a heart set on Now Playing, a sync, or a change of listeners shows at
+  /// once. Empty when nobody is selected.
+  public var favourites: [StoryTile] {
+    guard let index = catalog.index else { return [] }
+    var ids = Set<String>()
+    for id in selection.selectedIds {
+      for episode in favouritesService.favourites(for: id, in: index) { ids.insert(episode.id) }
+    }
+    return index.inLibraryOrder(ids).map { episode in
+      let season = index.season(episode.seasonId)
+      let collection = season.flatMap { index.collection($0.collectionId) }
+      let detail =
+        if let season, let collection {
+          StoryText.storyLine(collection: collection, season: season.number, story: episode.number)
+        } else {
+          "Story \(episode.number)"
+        }
+      return StoryTile(
+        id: episode.id, title: episode.title, detail: detail,
+        artworkURL: catalog.artworkURL(Self.artworkPath(episode, season, collection)))
+    }
   }
 
   // MARK: Loading

@@ -64,6 +64,7 @@ private func testCatalog() -> Catalog {
   let catalog: CatalogStore
   let store = InMemoryFamilyStore()
   let service: ProfileService
+  let favourites: FavouritesService
   let selection: ListenerSelection
   let engine: PlaybackEngine
   let player = FakeAudioPlayer()
@@ -82,6 +83,8 @@ private func testCatalog() -> Catalog {
     await catalog.load()
     try #require(catalog.index != nil)
     service = ProfileService(store: store, outbox: InMemoryOutbox(), deviceId: "dev", clock: clock)
+    favourites = FavouritesService(
+      store: store, outbox: InMemoryOutbox(), deviceId: "dev", clock: clock)
     selection = ListenerSelection(defaults: UserDefaults(suiteName: defaultsName)!)
     engine = PlaybackEngine(
       player: player, catalog: catalog, endpoint: FixedProvider(endpoint: audioCDN),
@@ -107,8 +110,8 @@ private func testCatalog() -> Catalog {
 
   func home(clock: any WallClock = at(12)) -> HomeModel {
     HomeModel(
-      catalog: catalog, engine: engine, store: store, profiles: service, selection: selection,
-      calendar: utc, clock: clock)
+      catalog: catalog, engine: engine, store: store, profiles: service, favourites: favourites,
+      selection: selection, calendar: utc, clock: clock)
   }
 
   func collection(
@@ -117,6 +120,10 @@ private func testCatalog() -> Catalog {
     CollectionModel(
       collectionId: id, catalog: catalog, engine: engine, store: store, profiles: service,
       selection: selection, downloadState: { downloads[$0] })
+  }
+
+  func favouritesModel() -> FavouritesModel {
+    FavouritesModel(favourites: favourites, profiles: service, selection: selection)
   }
 
   func search() -> SearchModel {
@@ -462,7 +469,7 @@ private actor HeldListenStore: FamilyStore {
     let store = HeldListenStore(h.store)
     let m = HomeModel(
       catalog: h.catalog, engine: h.engine, store: store, profiles: h.service,
-      selection: h.selection, calendar: utc, clock: at(12))
+      favourites: h.favourites, selection: h.selection, calendar: utc, clock: at(12))
     await overlapRefreshes(h, store) { await m.refresh() }
     #expect(m.heardMost.map(\.id) == ["l1-13"])
   }
@@ -2024,5 +2031,155 @@ extension VMHarness {
     m.setVoiceQuery("find me the jerome story please")
     let moon = try #require(m.rows.first { $0.id == "d2" }?.description)
     #expect(moon.collapsed.filter(\.isMatch).map(\.text) == ["Jerome"])
+  }
+}
+
+// MARK: - Favourites
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct HomeFavouritesTests {
+  @Test func isEmptyWithNobodySelectedOrNoHearts() async throws {
+    let h = try await VMHarness()
+    let m = h.home()
+    #expect(m.favourites.isEmpty)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    #expect(m.favourites.isEmpty)  // nobody selected
+    await h.select(theo)
+    #expect(m.favourites.isEmpty)  // Theo has none
+  }
+
+  @Test func listsHeartsInLibraryOrderNotHeartingOrder() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    for id in ["d1", "l2-1", "l1-15", "l1-11"] {
+      try await h.favourites.set(true, episodeId: id, for: [ivy])
+    }
+    let m = h.home()
+    #expect(m.favourites.map(\.id) == ["l1-11", "l1-15", "l2-1", "d1"])
+    #expect(m.favourites.first?.title == "Story l1-11")
+    #expect(m.favourites.first?.detail == "Legends, season 1, story 11")
+  }
+
+  @Test func aStoryHeartedByTwoListenersAppearsOnce() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy, theo])
+    try await h.favourites.set(true, episodeId: "l1-10", for: [theo])
+    #expect(h.home().favourites.map(\.id) == ["l1-10", "l1-12"])
+  }
+
+  @Test func onlyTheSelectedListenersHeartsShow() async throws {
+    let h = try await VMHarness()
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    try await h.favourites.set(true, episodeId: "l1-13", for: [theo])
+    let m = h.home()
+    await h.select(ivy)
+    #expect(m.favourites.map(\.id) == ["l1-12"])
+    await h.select(theo)  // Theo on as well
+    #expect(m.favourites.map(\.id) == ["l1-12", "l1-13"])
+    await h.select(ivy)  // Ivy off
+    #expect(m.favourites.map(\.id) == ["l1-13"])
+  }
+
+  @Test func aStoryThatLeftTheCatalogIsSkippedNotAnError() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.favourites.set(true, episodeId: "gone", for: [ivy])
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    #expect(h.home().favourites.map(\.id) == ["l1-12"])
+  }
+
+  @Test func followsAHeartSetOrClearedWithoutARefresh() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.home()
+    await m.refresh()
+    #expect(m.favourites.isEmpty)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    #expect(m.favourites.map(\.id) == ["l1-12"])
+    try await h.favourites.set(false, episodeId: "l1-12", for: [ivy])
+    #expect(m.favourites.isEmpty)
+  }
+
+  @Test func keepsEveryHeartAndLeavesTheCapToTheScreen() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    for n in 10...18 { try await h.favourites.set(true, episodeId: "l1-\(n)", for: [ivy]) }
+    let all = h.home().favourites
+    #expect(all.count == 9)
+    #expect(all.count > HomeModel.maxFavouritesShown)
+    #expect(all.map(\.id).first == "l1-10")
+  }
+}
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct FavouritesModelTests {
+  @Test func nobodySelectedDisablesTheHeartAndWritesNothing() async throws {
+    let h = try await VMHarness()
+    let m = h.favouritesModel()
+    let state = m.heart(for: "l1-12")
+    #expect(!state.isEnabled)
+    #expect(state.fill == .empty)
+    #expect(try await m.toggle("l1-12") == nil)
+    #expect(!h.favourites.isFavourite("l1-12", for: ivy))
+  }
+
+  @Test func anEmptyHeartOffersToAddAndFillsForEverySelectedListener() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    let m = h.favouritesModel()
+    let before = m.heart(for: "l1-12")
+    #expect(before.isEnabled && before.fill == .empty)
+    #expect(before.label == "Add to favourites")
+    #expect(before.value == "")
+    #expect(try await m.toggle("l1-12") == true)
+    let after = m.heart(for: "l1-12")
+    #expect(after.fill == .full)
+    #expect(after.label == "Remove from favourites")
+    #expect(after.value == "Favourite for Ivy and Theo")
+    #expect(try await m.toggle("l1-12") == false)
+    #expect(m.heart(for: "l1-12").fill == .empty)
+  }
+
+  @Test func someButNotAllIsHalfFullAndNamesWhoHasIt() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    let m = h.favouritesModel()
+    let state = m.heart(for: "l1-12")
+    #expect(state.fill == .partial)
+    #expect(state.value == "Favourite for Ivy, not for Theo")
+    #expect(state.label == "Add to favourites")
+    // A tap completes it for everyone rather than clearing Ivy's.
+    #expect(try await m.toggle("l1-12") == true)
+    #expect(m.heart(for: "l1-12").fill == .full)
+  }
+
+  @Test func namesComeFromTheProfilesAtRunTime() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy, theo, mum)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [theo])
+    let state = h.favouritesModel().heart(for: "l1-12")
+    #expect(state.value == "Favourite for Theo, not for Ivy and Mum")
+  }
+
+  @Test func aSingleListenerHeartsAndClearsJustForThem() async throws {
+    let h = try await VMHarness()
+    await h.select(theo)
+    let m = h.favouritesModel()
+    #expect(try await m.toggle("l1-12") == true)
+    #expect(h.favourites.isFavourite("l1-12", for: theo))
+    #expect(!h.favourites.isFavourite("l1-12", for: ivy))
+    #expect(m.heart(for: "l1-12").value == "Favourite for Theo")
+  }
+
+  @Test func theHeartFollowsTheSelection() async throws {
+    let h = try await VMHarness()
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    let m = h.favouritesModel()
+    await h.select(ivy)
+    #expect(m.heart(for: "l1-12").fill == .full)
+    await h.select(theo)  // Theo on as well
+    #expect(m.heart(for: "l1-12").fill == .partial)
+    await h.select(ivy)  // Ivy off: Theo alone
+    #expect(m.heart(for: "l1-12").fill == .empty)
   }
 }

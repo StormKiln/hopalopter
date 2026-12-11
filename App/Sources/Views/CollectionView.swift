@@ -188,7 +188,11 @@ private struct StoryRowView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      playButton
+      // The heart is its own button beside the row's, so tapping it never starts the story.
+      HStack(spacing: 0) {
+        playButton
+        HeartButton(episodeId: row.id, identifier: "story.heart.\(row.id)")
+      }
       if let description = row.description {
         StoryDescriptionView(
           description: description, identifier: "story.description.\(row.id)",
@@ -236,7 +240,8 @@ private struct StoryRowView: View {
       }
       .padding(.top, 12)
       .padding(.bottom, row.description == nil ? 12 : 4)
-      .padding(.horizontal, 8)
+      .padding(.leading, 8)
+      .padding(.trailing, 4)
       .frame(minHeight: 56)
       .contentShape(Rectangle())
     }
@@ -245,11 +250,14 @@ private struct StoryRowView: View {
     .accessibilityLabel(accessibilityText)
     .accessibilityHint("Plays this story")
     .accessibilityAddTraits(row.isNowPlaying ? [.isButton, .isSelected] : .isButton)
+    .heartAction(row.id)
   }
 
   private var accessibilityText: String {
     var parts = ["Story \(row.number), \(row.title)", row.remainingText ?? row.durationText]
     parts += app.heardPhrases(for: row.dots)
+    let heart = app.hearts.heart(for: row.id)
+    if heart.fill != .empty { parts.append(heart.value) }
     switch row.download {
     case .done: parts.append("Downloaded")
     case .downloading, .queued: parts.append("Downloading")

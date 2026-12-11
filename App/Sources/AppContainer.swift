@@ -50,8 +50,10 @@ import os
   let engine: PlaybackEngine
   let audio: AppAudio
   let profiles: ProfileService
-  /// Hearts on stories (no screen uses them yet; the UI arrives with the Favourites row).
+  /// Hearts on stories, per listener.
   let favourites: FavouritesService
+  /// What a story's heart shows and does for the selected listeners.
+  let hearts: FavouritesModel
   let selection: ListenerSelection
   let who: WhoListeningModel
   let home: HomeModel
@@ -231,11 +233,13 @@ import os
     favourites = FavouritesService(
       store: store, outbox: outbox, deviceId: deviceId, clock: clock)
     selection = ListenerSelection(defaults: defaults)
+    hearts = FavouritesModel(favourites: favourites, profiles: profiles, selection: selection)
     // Until the first profile read completes, nothing may prune the saved selection.
     selection.reconcile(with: [], loaded: false)
     who = WhoListeningModel(profiles: profiles, selection: selection)
     home = HomeModel(
-      catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
+      catalog: catalog, engine: engine, store: store, profiles: profiles, favourites: favourites,
+      selection: selection)
     search = SearchModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
     voice = VoiceSearchModel(
@@ -622,6 +626,20 @@ import os
     guard let place = nowPlaying.place else { return }
     showNowPlaying = false
     collectionRequest = CollectionRequest(place: place)
+  }
+
+  // MARK: Favourites
+
+  /// A heart was tapped: hearts the story for the selected listeners, or clears it when all of
+  /// them have it. Refused while pairing (the device id is about to change), like profile edits.
+  func toggleFavourite(_ episodeId: String) async {
+    guard !isPairing else { return }
+    do {
+      guard try await hearts.toggle(episodeId) != nil else { return }
+      requestSync(.profileEdit)
+    } catch {
+      log.error("heart failed: \(error)")
+    }
   }
 
   // MARK: Playback
