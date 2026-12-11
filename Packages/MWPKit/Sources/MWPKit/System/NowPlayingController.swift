@@ -324,6 +324,7 @@ public enum RemoteCommandResult: Sendable, Equatable { case success, commandFail
     refresh()
     withObservationTracking {
       _ = engine.current
+      _ = engine.playList
       _ = engine.isPlaying
       _ = engine.position
       _ = engine.rate

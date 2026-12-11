@@ -18,7 +18,8 @@ Run it on a real iPhone before a TestFlight build that touches the sleep timer o
 - When the story numbered N plays to its natural end, playback stops there, the listen is
   recorded, and the timer turns itself off. The next Play is not limited.
 - If the library runs out of stories first (the last story ends before the count), it stops there
-  and the timer turns itself off, so nothing stays armed for tomorrow.
+  and the timer turns itself off, so nothing stays armed for tomorrow. A play list counts as the
+  library here: it ends at its own last story (see [play-list.md](play-list.md)).
 - Tapping Next in the last story of the run starts one more story; that story is then the last
   one and stops at its end.
 - Setting any other option, or Off, cancels the count, and choosing **After N stories** from

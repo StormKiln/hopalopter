@@ -45,6 +45,14 @@ import UIKit
     await engine.play(episodeId: episodeId, listeners: listeners, reason: reason)
   }
 
+  /// Plays `episodeIds` in that order, or shuffled once, and stops after the last (the engine's
+  /// "Queue model"). For the Favourites screens and Siri.
+  func play(list episodeIds: [String], shuffled: Bool, listeners: [String]) async {
+    guard !isPairing() else { return }
+    await session.activate()
+    await engine.play(list: episodeIds, shuffled: shuffled, listeners: listeners)
+  }
+
   /// Activates first: by the time the queued toggle runs it may resume (cheap when active).
   func togglePlayPause() async {
     guard !isPairing() else { return }

@@ -389,8 +389,8 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     // isn't ours, and gets this story reloaded over it.
     if let receiver, let status = receiver.status, castPlayer.owns(receiver.item),
       let target = episode(for: receiver), let index = catalog.index,
-      RemoteQueue.episodes(startingAt: current, index: index).contains(where: { $0.id == target.id }
-      )
+      RemoteQueue.episodes(startingAt: current, index: index, list: engine.playList).contains(
+        where: { $0.id == target.id })
     {
       castPlayer.adopt(
         status, item: RemoteItem(episodeId: target.id, itemId: receiver.item?.itemId))
@@ -433,7 +433,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     // The story and the stories after it, all under the new key.
     let items = RemoteQueue.items(
       startingAt: episode, index: index, endpoint: current, sleepTimer: engine.sleepTimer.mode,
-      storyNumber: engine.sleepTimer.storiesStarted)
+      storyNumber: engine.sleepTimer.storiesStarted, list: engine.playList)
     castPlayer.reload(
       url: items[0].url, artworkURL: items[0].artworkURL, upcoming: Array(items.dropFirst()))
     engine.noteRemoteQueueSent()

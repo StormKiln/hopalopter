@@ -240,3 +240,15 @@ this manual run on real hardware before each release that touches Cast or playba
 
 Write down the device model, iOS version, receiver model and firmware, and the result of each
 step in the release notes or PR.
+13. **A play list on the speaker. Needs the Play favourites button (#60) or a debug hook.** Start a
+    list of three or four stories that are not in library order (for example the last story of a
+    collection first, then two from the start) and cast it to the speaker at the first story. The
+    speaker plays the list's stories in the list's order, each from 0:00, and stops after the
+    last; it never goes on into the library. Lock the phone through the first two stories and
+    unlock: Now Playing shows the speaker's story, and each story that finished has exactly one
+    listen. Set **After 2 stories** while the list plays: the speaker stops on the third story
+    paused. Tap Next on the last story of the list: nothing happens. Pick a story outside the
+    list on the phone: it plays on the speaker followed by library order. (A list is not kept
+    across a force-quit: after a relaunch the speaker is adopted in library order, see step 9.)
+    See also [play-list.md](play-list.md). **A speaker that plays a story that isn't in the
+    list, or the list in another order, blocks the build.**
