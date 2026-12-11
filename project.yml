@@ -58,6 +58,12 @@ targets:
         # Voice search: on-device only, nothing recorded or sent (docs/release.md, Privacy).
         NSMicrophoneUsageDescription: Magic Woods listens only while the microphone button is on, so a child can say the name of a story to find it. Nothing is recorded or sent anywhere.
         NSSpeechRecognitionUsageDescription: Magic Woods turns what a child says into words on this device to find the story they asked for. Nothing is saved or sent anywhere.
+        # "Hey Siri, play <story> on Magic Woods" (INPlayMediaIntent handled in the app, see
+        # App/Sources/Siri). Needs the com.apple.developer.siri entitlement (App.entitlements) and
+        # SiriKit enabled on the App ID. General: stories fit no music category.
+        NSSiriUsageDescription: Magic Woods uses Siri so you can say "Play Whisker on the Lam on Magic Woods", in the car or at home. The name of the story is all it needs.
+        INIntentsSupported: [INPlayMediaIntent]
+        INSupportedMediaCategories: [INMediaCategoryGeneral]
         # Google Cast discovery (Default Media Receiver, app id CC1AD845).
         NSBonjourServices:
           - _googlecast._tcp
@@ -75,8 +81,11 @@ targets:
         UILaunchScreen:
           UIColorName: LaunchBackground
         # The phone window scene is SwiftUI's (WindowGroup); only the CarPlay role is declared.
+        # Multiple scenes is on because Apple requires it for CarPlay (the phone and the car are
+        # two scenes) and because UIKit asks the app delegate for a SiriKit handler
+        # (`application(_:handlerFor:)`) only in apps that support multiple scenes.
         UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
+          UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations:
             CPTemplateApplicationSceneSessionRoleApplication:
               - UISceneConfigurationName: CarPlay

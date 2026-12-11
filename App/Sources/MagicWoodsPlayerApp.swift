@@ -1,3 +1,4 @@
+import Intents
 import MWPKit
 import SwiftUI
 import UIKit
@@ -38,6 +39,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
       CastController.setUpContext()
     }
     return true
+  }
+
+  /// Siri's media requests are handled here, in the app (no Intents extension). UIKit asks only
+  /// apps that support multiple scenes (Info.plist), which CarPlay needs anyway.
+  func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
+    guard intent is INPlayMediaIntent else { return nil }
+    return MainActor.assumeIsolated { SiriPlayMediaHandler(host: host) }
   }
 
   func application(

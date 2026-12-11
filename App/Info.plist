@@ -31,6 +31,14 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>INIntentsSupported</key>
+	<array>
+		<string>INPlayMediaIntent</string>
+	</array>
+	<key>INSupportedMediaCategories</key>
+	<array>
+		<string>INMediaCategoryGeneral</string>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>MWPAllowedAPIHosts</key>
@@ -46,6 +54,8 @@
 	<string>Find speakers and TVs on your Wi-Fi so stories can play on them.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Magic Woods listens only while the microphone button is on, so a child can say the name of a story to find it. Nothing is recorded or sent anywhere.</string>
+	<key>NSSiriUsageDescription</key>
+	<string>Magic Woods uses Siri so you can say "Play Whisker on the Lam on Magic Woods", in the car or at home. The name of the story is all it needs.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Magic Woods turns what a child says into words on this device to find the story they asked for. Nothing is saved or sent anywhere.</string>
 	<key>UIAppFonts</key>
@@ -58,7 +68,7 @@
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
-		<false/>
+		<true/>
 		<key>UISceneConfigurations</key>
 		<dict>
 			<key>CPTemplateApplicationSceneSessionRoleApplication</key>

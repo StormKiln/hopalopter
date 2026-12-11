@@ -67,6 +67,34 @@ DevContent: `make app-devfixture` or `make app-devcontent`). Then open the CarPl
     Stories → Legends → Season 1 → a story → Now Playing → Back → Back: no crash, no blank
     screen.
 
+## Search and Siri (iOS 27)
+
+Both need a real car or head unit for the voice part. The CarPlay Simulator can show Search; it
+can't hear Siri (try the phrases on the phone, below).
+
+11. **Search (parked).** Stories starts with a Search row ("Type a story name"). Tap it: a
+    keyboard and a search field open. Type "pond": matching stories list, best first, with
+    "Legends, season 1, story 12" under each. Tap one: it plays and Now Playing opens, like Stories.
+    Press the keyboard's search button: the same stories open as a list.
+12. **Search with the car moving.** In a car that disables the keyboard while driving, the row
+    reads "Available when parked" and does nothing. Parked again, it works.
+13. **Nobody selected, search.** Deselect everyone; pick a search result: Listeners opens and
+    nothing plays.
+14. **Siri row.** While the keyboard is limited (driving), Stories shows a Siri row at the top.
+    Tap it and say "Whisker on the Lam".
+15. **Hey Siri.** With listeners selected, say each of these (the phone locked, the app closed):
+    - "Hey Siri, play Whisker on the Lam on Magic Woods": the story plays from its saved place
+      and Now Playing opens.
+    - "Hey Siri, play Jerome on Magic Woods" and "... play to rome on Magic Woods": the story that
+      mentions Jerome.
+    - "Hey Siri, play Magic Woods" / "resume on Magic Woods": carries on with the story that was
+      playing, else the Continue story.
+    - "Hey Siri, play the next story on Magic Woods": the next story.
+    - Nobody selected, any of the above: Siri says it couldn't, nothing plays, Listeners opens in
+      CarPlay.
+    - A name the library doesn't have ("play The Zebra Disco"): Siri says it can't.
+    The first time, Siri may ask to allow Magic Woods (Settings, Siri).
+
 ## Known limitation
 
 If the family store failed to open, CarPlay shows "Open Magic Woods on your phone". Tapping

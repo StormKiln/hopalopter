@@ -35,6 +35,11 @@ import UIKit
   private var connected = false
   /// The Listeners tab holds the car's listener-choosing token.
   private var choosingListeners = false
+  /// "Search" in Stories: the keyboard, when the car is parked (CarPlaySearch.swift).
+  private lazy var search = CarPlaySearchController(
+    container: container, interface: interface, onPick: { [weak self] id in
+      await self?.storyTapped(id)
+    })
 
   /// What each list last showed (playing flags cleared), to update in place when only the
   /// playing indicator moved.
@@ -62,6 +67,9 @@ import UIKit
     listenersList = Self.list(
       tab: "Listeners", symbol: "person.2", empty: CarPlayModel.listenersEmpty)
     tabBar = CPTabBarTemplate(templates: [continueList, storiesList, listenersList])
+    // Siri's row ("Ask Siri to play a story") while the car limits the keyboard (driving).
+    storiesList.assistantCellConfiguration = CPAssistantCellConfiguration(
+      position: .top, visibility: .whileLimitedUIActive, assistantAction: .playMedia)
     super.init()
     tabBar.delegate = self
     interface.delegate = self
@@ -94,6 +102,13 @@ import UIKit
     model.limits = CarPlayLimits(
       maxItems: CPListTemplate.maximumItemCount, maxSections: CPListTemplate.maximumSectionCount)
     interface.setRootTemplate(tabBar, animated: false, completion: nil)
+    // What Siri's requests may ask of these screens (see SiriPlayback).
+    container.carPlayActions = AppContainer.CarPlayActions(
+      showListeners: { [weak self] in
+        await self?.popToRoot()
+        self?.selectListenersTab()
+      },
+      showNowPlaying: { [weak self] in await self?.showNowPlaying() })
     observe()
     Task {
       // Launched by the car with no phone window: the usual launch work runs here instead
@@ -106,6 +121,7 @@ import UIKit
 
   func disconnect() {
     connected = false
+    container.carPlayActions = nil
     openLists = []
     setChoosingListeners(false)
   }
@@ -175,7 +191,9 @@ import UIKit
     let sections = model.collectionSections
     guard sections != shownCollections else { return }
     shownCollections = sections
-    storiesList.updateSections(sections.map { drillDownSection($0, in: storiesList) })
+    storiesList.updateSections(
+      (sections.isEmpty ? [] : [search.section])
+        + sections.map { drillDownSection($0, in: storiesList) })
   }
 
   private func renderListeners() {
