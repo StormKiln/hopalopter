@@ -58,6 +58,11 @@ public enum StoryText {
     collection.subtitle.flatMap { $0.isEmpty ? nil : $0 } ?? collection.title
   }
 
+  /// A season's name: its title, else "Season 3".
+  static func seasonName(_ season: Season) -> String {
+    season.title.isEmpty ? "Season \(season.number)" : season.title
+  }
+
   /// "Legends, season 1, story 12": the collection's short name and place.
   static func storyLine(collection: StoryCollection, season: Int, story: Int) -> String {
     "\(shortName(collection)), \(place(season: season, story: story))"

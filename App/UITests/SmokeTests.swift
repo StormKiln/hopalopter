@@ -35,7 +35,7 @@ final class SmokeTests: XCTestCase {
     "Who's listening": ["Ivy", "Theo"],
     "Home": ["1", "Test Tales", "1 season"],
     "Collection": ["1 season"],
-    "Now Playing": ["Test Tales, season 1, story 1", "Ivy and Theo", "AirPlay"],
+    "Now Playing": ["Ivy and Theo", "AirPlay"],
     // A big-cover tile is one element: the cover picture and the title under it.
     "Voice results": ["Doggie Falls in Love", "Doggie\u{2019}s Magic Wand"],
   ]
@@ -160,6 +160,99 @@ final class SmokeTests: XCTestCase {
     startFirstStory(app)
     element(app, "mini.title").tap()
     XCTAssertTrue(element(app, "nowplaying.title").waitForExistence(timeout: 5))
+  }
+
+  /// The story's collection is on screen (Home's stack), on its season, with the story's row
+  /// highlighted: what "Go to Season" leads to. The fixture has one collection with one season,
+  /// so the link names only the collection; which season opens is covered by MWPKit's tests.
+  private func assertShowsTheStoryInItsCollection(_ app: XCUIApplication, number: Int = 1) {
+    // The collection screen's own title (the Now Playing link and Home's tile say it too).
+    let heading = element(app, "collection.title")
+    XCTAssertTrue(heading.waitForExistence(timeout: 5), "the collection screen did not open")
+    XCTAssertEqual(heading.label, "Test Tales")
+    waitForDisappearance(element(app, "nowplaying.title"))
+    // iPhone: the Home tab. (An iPad has the sidebar instead, whose selection has no stable query.)
+    if app.tabBars.firstMatch.exists {
+      XCTAssertTrue(app.tabBars.buttons["Home"].isSelected, "did not go to Home")
+    }
+    let chip = app.buttons["Season 1"]
+    XCTAssertTrue(chip.waitForExistence(timeout: 5))
+    XCTAssertTrue(chip.isSelected, "the story's season is not selected")
+    let row = app.buttons.matching(
+      NSPredicate(format: "label BEGINSWITH 'Story \(number), ' AND label CONTAINS 'Now playing'")
+    ).firstMatch
+    XCTAssertTrue(row.waitForExistence(timeout: 5), "the playing story is not in the list")
+    // Hittable: on screen and not under the tab bar or the mini player, so the list has scrolled.
+    XCTAssertTrue(row.isHittable, "the playing story is not in view")
+  }
+
+  /// Under the title, "Test Tales · Story 1 ›" names where the story lives; tapping it closes
+  /// Now Playing and opens that collection, on the story's season, with the story in view.
+  func testNowPlayingSeasonLinkOpensTheCollection() {
+    let app = launch()
+    openNowPlaying(app)
+    let link = app.buttons["nowplaying.season"]
+    XCTAssertTrue(link.waitForExistence(timeout: 5), "Now Playing has no season link")
+    // One season: only the collection is named, and the story's number.
+    XCTAssertEqual(link.label, "Go to Test Tales, story 1 playing")
+    link.tap()
+    assertShowsTheStoryInItsCollection(app)
+    // The player is still there, in the mini player. (Not checked on iPad: its mini player
+    // disappears under any pushed collection, with or without this link.)
+    if app.tabBars.firstMatch.exists {
+      XCTAssertTrue(element(app, "mini.title").waitForExistence(timeout: 5))
+    }
+  }
+
+  /// Started on Family with the last story playing from another tab: the link goes to Home and
+  /// scrolls to the story. With larger text the five rows are taller than the screen, so the
+  /// last one is under the tab bar until the list has moved.
+  func testSeasonLinkScrollsToTheLastStoryFromAnotherTab() {
+    let app = launch([
+      "-StartScreen", "family",
+      "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL",
+    ])
+    chooseListeners(app)
+    let stories = app.tabBars.buttons["Stories"]
+    XCTAssertTrue(stories.waitForExistence(timeout: 10))
+    stories.tap()
+    let tile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test Tales'")).firstMatch
+    XCTAssertTrue(tile.waitForExistence(timeout: 5))
+    tile.tap()
+    let last = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Story 5, '")).firstMatch
+    XCTAssertTrue(app.buttons["Season 1"].waitForExistence(timeout: 5))
+    var swipes = 0
+    // The list is lazy: the last row isn't there until the page has scrolled to it.
+    while !last.isHittable, swipes < 6 {
+      app.swipeUp()
+      swipes += 1
+    }
+    XCTAssertTrue(last.isHittable, "cannot reach the last story")
+    last.tap()
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 10))
+    app.tabBars.buttons["Family"].tap()
+    XCTAssertFalse(element(app, "collection.title").exists, "still on the collection")
+    mini.tap()
+    let link = app.buttons["nowplaying.season"]
+    XCTAssertTrue(link.waitForExistence(timeout: 5))
+    XCTAssertEqual(link.label, "Go to Test Tales, story 5 playing")
+    link.tap()
+    assertShowsTheStoryInItsCollection(app, number: 5)
+  }
+
+  /// The mini player's menu does the same: touch and hold, then "Go to Collection" (a collection
+  /// with several seasons says "Go to Season").
+  func testMiniPlayerMenuGoesToTheStorysCollection() {
+    let app = launch()
+    chooseListeners(app)
+    startFirstStory(app)
+    let mini = element(app, "mini.title")
+    mini.press(forDuration: 1.2)
+    let item = app.buttons["Go to Collection"]
+    XCTAssertTrue(item.waitForExistence(timeout: 5), "the mini player has no menu")
+    item.tap()
+    assertShowsTheStoryInItsCollection(app)
   }
 
   /// Both route tiles are real buttons: a tap reaches their action (the DEBUG probe lists what
@@ -525,6 +618,9 @@ final class SmokeTests: XCTestCase {
     let play = app.buttons["nowplaying.play"]
     XCTAssertTrue(play.waitForExistence(timeout: 5))
     XCTAssertTrue(play.isHittable, "Play is clipped at the largest text size")
+    XCTAssertTrue(
+      app.buttons["nowplaying.season"].isHittable,
+      "the season link is clipped at the largest text size")
     // The description is there, and the page scrolls to the tiles at the foot of it: both are
     // whole on screen, and a tap on AirPlay reaches its action.
     XCTAssertTrue(element(app, "nowplaying.description.text").exists)

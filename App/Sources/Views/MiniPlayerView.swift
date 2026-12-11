@@ -70,6 +70,16 @@ struct MiniPlayerView: View {
     .matchedTransitionSource(id: NowPlayingTransition.id, in: namespace)
     .onTapGesture { app.showNowPlaying = true }
     .accessibilityAction(named: "Open player") { app.showNowPlaying = true }
+    .accessibilityActions {
+      if let place = np.place {
+        Button(place.menuTitle) { app.goToCurrentSeason() }
+      }
+    }
+    .contextMenu {
+      if let place = np.place {
+        Button(place.menuTitle, systemImage: "list.bullet") { app.goToCurrentSeason() }
+      }
+    }
   }
 
   private var artSize: CGFloat { style == .accessory ? 36 : 44 }

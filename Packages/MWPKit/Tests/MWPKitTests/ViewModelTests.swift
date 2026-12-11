@@ -507,6 +507,87 @@ private actor HeldListenStore: FamilyStore {
     #expect(other.selectedSeasonId == "t1")
   }
 
+  @Test func showSeasonBeforeTheFirstRefreshOverridesTheDefault() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.collection()
+    m.show(season: "l2", episode: "l2-1")  // seasons aren't loaded yet
+    #expect(m.selectedSeasonId == nil)
+    await m.refresh()
+    #expect(m.selectedSeasonId == "l2")
+    #expect(m.rows.map(\.id) == ["l2-1", "l2-2"])
+    await m.refresh()
+    #expect(m.selectedSeasonId == "l2")  // asked for once, then it is the user's pick
+  }
+
+  @Test func showSeasonOverridesAnEarlierPickOnceLoaded() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.collection()
+    await m.refresh()
+    m.selectSeason("l2")
+    m.show(season: "l1", episode: nil)
+    #expect(m.selectedSeasonId == "l1")
+    m.show(season: "nope", episode: nil)  // a season that isn't there changes nothing
+    #expect(m.selectedSeasonId == "l1")
+    await m.refresh()
+    #expect(m.selectedSeasonId == "l1")
+  }
+
+  @Test func showSeasonForASeasonThatNeverLoadsKeepsTheDefault() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.collection()
+    m.show(season: "nope", episode: nil)
+    await m.refresh()
+    #expect(m.selectedSeasonId == "l1")
+    #expect(m.reveal == nil)
+  }
+
+  @Test func eachRequestToRevealAStoryIsNew() async throws {
+    let h = try await VMHarness()
+    let m = h.collection()
+    #expect(m.reveal == nil)
+    m.show(season: nil, episode: "l1-12")
+    let first = try #require(m.reveal)
+    #expect(first.episodeId == "l1-12")
+    m.show(season: nil, episode: "l1-12")
+    #expect(m.reveal?.serial != first.serial)  // asking again scrolls again
+    #expect(m.reveal?.episodeId == "l1-12")
+    // Once the screen has scrolled the request is spent; a newer one is not.
+    let second = try #require(m.reveal)
+    m.revealed(first)
+    #expect(m.reveal == second)
+    m.revealed(second)
+    #expect(m.reveal == nil)
+  }
+
+  @Test func pickingASeasonDropsThePendingReveal() async throws {
+    let h = try await VMHarness()
+    let m = h.collection()
+    await m.refresh()
+    m.show(season: "l1", episode: "l1-12")
+    #expect(m.reveal?.episodeId == "l1-12")
+    m.selectSeason("l2")
+    #expect(m.reveal == nil)
+  }
+
+  @Test func aRevealNobodyScrolledToIsDroppedWhenTheLastScreenGoes() async throws {
+    let h = try await VMHarness()
+    let m = h.collection()
+    m.revealGrace = .milliseconds(20)
+    m.screenDidAppear()
+    m.show(season: nil, episode: "l1-12")
+    m.screenDidDisappear()
+    // Another screen of the collection came up right after (a tab switch): the request stays.
+    m.screenDidAppear()
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(m.reveal?.episodeId == "l1-12")
+    m.screenDidDisappear()
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(m.reveal == nil)  // coming back later doesn't jump
+  }
+
   @Test func rowProgressUsesFurthestListenerAndFormatsTimes() async throws {
     let h = try await VMHarness()
     await h.select(ivy, theo)
@@ -963,6 +1044,18 @@ private func addJeromeLibrary(_ h: VMHarness) async throws {
     #expect(m.storyDescription == description)
   }
 
+  @Test func placeFollowsTheLoadedStory() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.nowPlaying()
+    #expect(m.place == nil)
+    await h.engine.play(episodeId: "l2-1", listeners: [ivy], reason: .startOver)
+    #expect(m.place?.seasonId == "l2")
+    #expect(m.place?.linkText == "Legends of Magic Woods \u{00B7} Season 2 \u{00B7} Story 1")
+    await h.engine.play(episodeId: "d1", listeners: [ivy], reason: .startOver)
+    #expect(m.place?.linkText == "Tales \u{00B7} Story 1")
+  }
+
   @Test func artworkFallsBackThroughSeasonToCollection() async throws {
     let h = try await VMHarness()
     await h.select(ivy)
@@ -1232,6 +1325,29 @@ extension VMHarness {
     await h.engine.play(episodeId: "l1-11", listeners: [ivy], reason: .userSelected)
     let items = await m.sections(for: .stories(seasonId: "l1")).flatMap(\.items)
     #expect(items.filter(\.isPlaying).map(\.id) == ["l1-11"])
+  }
+
+  @Test func theLoadedStoryOpensItsSeasonsThenItsStories() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let (m, _) = try await h.carPlay()
+    #expect(m.levelsForCurrentStory == nil)  // nothing loaded
+    await h.engine.play(episodeId: "l2-2", listeners: [ivy], reason: .userSelected)
+    let levels = try #require(m.levelsForCurrentStory)
+    // Like the drill-down: the collection's seasons, then the season's stories.
+    #expect(levels == [.seasons(collectionId: "legends"), .stories(seasonId: "l2")])
+    #expect(m.title(for: levels[1]) == "Season 2")
+    let seasons = await m.sections(for: levels[0]).flatMap(\.items)
+    #expect(seasons.filter(\.isPlaying).map(\.id) == ["l2"])
+    let items = await m.sections(for: levels[1]).flatMap(\.items)
+    #expect(items.map(\.id) == ["l2-1", "l2-2"])
+    #expect(items.filter(\.isPlaying).map(\.id) == ["l2-2"])  // the story is marked as playing
+    // A one-season collection skips the seasons list, and the list is titled with the
+    // collection, as the drill-down's is.
+    await h.engine.play(episodeId: "d1", listeners: [ivy], reason: .userSelected)
+    let single = try #require(m.levelsForCurrentStory)
+    #expect(single == [.stories(seasonId: "t1")])
+    #expect(m.title(for: single[0]) == "Tales")
   }
 
   @Test func templateDepthLeavesRoomForTheDrillDown() {

@@ -3,33 +3,31 @@ import MWPKit
 import SwiftUI
 
 /// A collection: blurred art header with the lantern cover, season chips, then its stories.
+/// "Go to Season" asks its model for a season and a story; the story is scrolled to.
 struct CollectionView: View {
   let collectionId: String
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
+  /// On screen now (a tab or the sidebar can leave it alive but hidden): only then does it scroll.
+  @State private var isVisible = false
 
   var body: some View {
     let model = app.collectionModel(collectionId)
     let collection = app.catalog.index?.collection(collectionId)
-    ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        CollectionHero(model: model, accentHex: collection?.accentColor, byline: byline(model))
-        SeasonChips(model: model)
-        LazyVStack(spacing: 0) {
-          ForEach(model.rows) { row in
-            StoryRowView(row: row)
-          }
-        }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 24)
-        .frame(maxWidth: 820)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if model.rows.isEmpty, model.selectedSeason != nil {
-          Text("Stories for this season appear here once they're added.")
-            .font(.sans(17))
-            .foregroundStyle(palette.inkSoft)
-            .padding(20)
-        }
+    ScrollViewReader { proxy in
+      ScrollView {
+        content(model, collection)
+      }
+      // Scrolls to the story asked for once it is among the rows (its season may still be
+      // loading). The request is spent only after the scroll has run: a task that is cancelled
+      // first (the screen went away) leaves it for the next one.
+      .task(id: isVisible ? revealTarget(model) : nil) {
+        guard let target = isVisible ? revealTarget(model) : nil else { return }
+        // A lazy stack knows only the rows it has built: let it lay them out.
+        try? await Task.sleep(for: .milliseconds(100))
+        guard !Task.isCancelled else { return }
+        proxy.scrollTo(target.episodeId, anchor: .center)
+        model.revealed(target)
       }
     }
     .ignoresSafeArea(edges: .top)
@@ -37,7 +35,44 @@ struct CollectionView: View {
     .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
     .toolbarBackground(.hidden, for: .navigationBar)
+    .onAppear {
+      isVisible = true
+      model.screenDidAppear()
+    }
+    .onDisappear {
+      isVisible = false
+      model.screenDidDisappear()
+    }
     .task(id: app.modelsVersion) { await model.refresh() }
+  }
+
+  /// The pending request to scroll, once its story is in the shown season.
+  private func revealTarget(_ model: CollectionModel) -> CollectionModel.Reveal? {
+    guard let reveal = model.reveal, model.rows.contains(where: { $0.id == reveal.episodeId })
+    else { return nil }
+    return reveal
+  }
+
+  private func content(_ model: CollectionModel, _ collection: StoryCollection?) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      CollectionHero(model: model, accentHex: collection?.accentColor, byline: byline(model))
+      SeasonChips(model: model)
+      LazyVStack(spacing: 0) {
+        ForEach(model.rows) { row in
+          StoryRowView(row: row).id(row.id)
+        }
+      }
+      .padding(.horizontal, 14)
+      .padding(.bottom, 24)
+      .frame(maxWidth: 820)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if model.rows.isEmpty, model.selectedSeason != nil {
+        Text("Stories for this season appear here once they're added.")
+          .font(.sans(17))
+          .foregroundStyle(palette.inkSoft)
+          .padding(20)
+      }
+    }
   }
 
   /// "2 seasons, downloaded" / "2 seasons, downloading" / "2 seasons".
@@ -91,6 +126,7 @@ private struct CollectionHero: View {
             .foregroundStyle(palette.ink)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("collection.title")
           Text(byline)
             .font(.sans(14, .regular, .subheadline))
             .foregroundStyle(palette.inkSoft)
@@ -156,11 +192,12 @@ private struct StoryRowView: View {
       if let description = row.description {
         StoryDescriptionView(
           description: description, identifier: "story.description.\(row.id)",
-          onPlay: { Task { await app.play(row.id) } })
-          // Under the title: the row's side padding, the number's column and the gap after it.
-          .padding(.leading, 8 + numberWidth + 12)
-          .padding(.trailing, 8)
-          .padding(.bottom, 10)
+          onPlay: { Task { await app.play(row.id) } }
+        )
+        // Under the title: the row's side padding, the number's column and the gap after it.
+        .padding(.leading, 8 + numberWidth + 12)
+        .padding(.trailing, 8)
+        .padding(.bottom, 10)
       }
     }
     .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 1) }

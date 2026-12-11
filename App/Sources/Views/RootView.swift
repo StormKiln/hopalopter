@@ -225,6 +225,21 @@ struct MainView: View {
       // A pairing link goes to Family, where the grown-up check guards Connect.
       if url != nil { section = .family }
     }
+    .onChange(of: app.collectionRequest, initial: true) { _, request in
+      guard let request else { return }
+      app.collectionRequest = nil
+      show(request.place)
+    }
+  }
+
+  /// "Go to Season": the collection in Home's stack (Home also opens collections, and is where
+  /// the app starts in one; the stack is replaced, so Back goes to Home). On iPad it also
+  /// selects Home in the sidebar. The season and story are asked of the collection's model
+  /// once, here, so coming back to the screen later (another tab, the sidebar) doesn't repeat it.
+  private func show(_ place: StoryPlace) {
+    app.collectionModel(place.collectionId).show(season: place.seasonId, episode: place.episodeId)
+    paths[.home] = NavigationPath([CollectionRoute(id: place.collectionId)])
+    section = .home
   }
 
   private var tabView: some View {
