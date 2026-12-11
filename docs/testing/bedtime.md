@@ -26,16 +26,18 @@ Run it on a real iPhone before a TestFlight build that touches the sleep timer o
 - Choosing the **After N stories** already set does nothing. Changing N during a run keeps the
   count: 2 to 3 during story 2 reads "Story 2 of 3". If the new N is at or below the number of
   stories started (3 to 1 during story 2), the story playing becomes the last one.
-- **A relaunch keeps the run.** The count, the story it is on and (for a speaker) the tag of the
-  queue sent to it are saved on the phone, and forgotten when the run stops, when any other
-  option is set, or after 6 hours without a story starting. After a relaunch the tile shows
-  "Story 2 of 2" again and playing the same story adds nothing. If the speaker was left playing
-  a run's queue, the app takes that queue over as it is when it comes back (no reload, so no
-  re-buffer and the stop is still in it); a queue that isn't ours is replaced by one with the
-  run's stop in it. If the speaker had already stopped on the stop story while the app was
-  away, the run is over (timer off).
-- The tile under the title shows "Story 1 of 2" while a run is going ("2 stories" if nothing is
-  loaded yet).
+- **A relaunch keeps a run on a speaker, but only waiting.** The count, the story it is on and the
+  tag of the queue sent to the speaker are saved on the phone (forgotten at the stop, when any
+  other option is set, or after 6 hours). After a relaunch the timer is **Off**: the saved run is
+  only taken up if the Cast session resumes onto the run's own queue (its tag, or a story that
+  queue holds). Then the tile reads "Story 2 of 2" again, the speaker keeps the queue it has (no
+  reload, so no re-buffer, and the stop is still in it), and a queue that isn't ours is replaced
+  by one with the run's stop in it. If the speaker had already stopped on the stop story while the
+  app was away, the run is over. Anything else forgets the saved run: playing any story on the
+  phone, choosing a timer option, a session resuming onto an unrelated story, or 2 minutes
+  after launch with no session resuming. So an hour-old bedtime never cuts short a story you play
+  for a sibling, or after the speaker timed out. A run that was only on the phone isn't kept at
+  all (its audio died with the app).
 
 ## The fade
 
@@ -99,14 +101,15 @@ end of each (the scrubber, or skip forward) instead of waiting.
     relaunch catch-up check): the speaker stops after story 2 with the phone locked, with no fade
     (the speaker isn't faded yet).
 
-13. **Relaunch mid-run (local).** Set **After 2 stories**, let story 2 start, force-quit the app and
-    reopen it. The tile reads "Story 2 of 2". Play story 2 (Continue): it plays and, at its end,
-    stops, with story 3 not starting. Repeat leaving the app closed for more than 6 hours: the timer
-    is Off.
+13. **Relaunch mid-run (local) keeps nothing.** Set **After 2 stories**, let story 2 start, force-quit
+    the app and reopen it: the timer is Off. Play story 2 and let it end: story 3 starts (no stale
+    stop).
 14. **Relaunch mid-run (casting).** Cast with **After 2 stories**, let the speaker go on to story
-    2, force-quit the app and reopen it. Within a few seconds Now Playing shows "Playing on …"
+    2, force-quit the app and reopen it. The timer is Off at launch; within a few seconds Now Playing shows "Playing on …"
     with story 2 and the tile "Story 2 of 2"; the speaker doesn't re-buffer or jump. At the end of
-    story 2 the speaker stops paused on story 3 and the phone shows it. (The unit tests cover this
+    story 2 the speaker stops paused on story 3 and the phone shows it. Then repeat, but let
+    the speaker's session time out (leave the app closed until Cast has dropped it), reopen the
+    app and play stories on the phone: nothing stops after story 2. (The unit tests cover both
     with a fake speaker; the real one is what this step is for.)
 
 Record the result. A story that starts after the Nth, a fade that doesn't come back to full when

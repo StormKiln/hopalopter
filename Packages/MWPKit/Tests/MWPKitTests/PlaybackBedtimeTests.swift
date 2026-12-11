@@ -365,57 +365,98 @@ import Testing
     #expect(h.player.pausesAtVolume.last == pauses + 1)  // paused before the volume went up
   }
 
-  // MARK: Kept across a relaunch (playing here)
+  // MARK: Kept across a relaunch (only a run on a speaker, and only pending)
 
-  @Test func aRunSurvivesARelaunchAndCountsOn() async throws {
+  /// A run as the last launch left it on a speaker.
+  func speakerRun(_ clock: HandClock) -> SavedBedtimeRun {
+    SavedBedtimeRun(
+      stories: 2, storiesStarted: 2, storyId: e02, queueNonce: "queue-tag", savedAt: clock.date)
+  }
+
+  @Test func aRunOnlyOnThePhoneIsNotKeptAcrossARelaunch() async throws {
     let store = FakeBedtimeStore()
     let first = try await Harness(bedtimeStore: store)
     await first.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
     first.engine.sleepTimer.set(.stories(2))
-    await first.send(.ended)  // story 2 plays; the app is killed here
-    #expect(store.run?.stories == 2 && store.run?.storiesStarted == 2)
-    #expect(store.run?.storyId == e02)
+    await first.send(.ended)  // story 2 plays on the phone; the app is killed here
+    #expect(store.run?.queueNonce == nil)
 
     let second = try await Harness(bedtimeStore: store)
-    #expect(second.engine.sleepTimer.mode == .stories(2))
-    #expect(second.engine.sleepTimer.storiesStarted == 2)
-    // Continuing the same story adds nothing: it is still the last one.
-    await second.engine.play(episodeId: e02, listeners: [a], reason: .userSelected)
-    #expect(second.engine.sleepTimer.storiesStarted == 2)
-    await second.send(.ended)
-    #expect(!second.engine.isPlaying)
-    #expect(second.player.loads.count == 1)
     #expect(second.engine.sleepTimer.mode == .off)
-    #expect(store.run == nil)  // the stop forgets it
+    #expect(second.engine.sleepTimer.pendingRun == nil)
+    #expect(store.run == nil)
+    // The sibling's story an hour later isn't stopped by last night's run.
+    await second.engine.play(episodeId: e02, listeners: [a], reason: .userSelected)
+    await second.send(.ended)
+    #expect(second.engine.current?.id == s2e01)
+    #expect(second.engine.isPlaying)
   }
 
-  @Test func anotherStoryAfterARelaunchCountsLikeNext() async throws {
-    let store = FakeBedtimeStore()
-    let first = try await Harness(bedtimeStore: store)
-    await first.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
-    first.engine.sleepTimer.set(.stories(3))
-    let second = try await Harness(bedtimeStore: store)
-    #expect(second.engine.sleepTimer.storiesStarted == 1)
-    await second.engine.play(episodeId: s2e01, listeners: [a], reason: .userSelected)
-    #expect(second.engine.sleepTimer.storiesStarted == 2)
-    #expect(store.run?.storyId == s2e01)
-  }
-
-  @Test func aRunLeftForTooLongIsForgottenAtLaunch() async throws {
+  @Test func aSpeakerRunWaitsPendingAndTheFirstLocalStoryForgetsIt() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()
-    let first = try await Harness(bedtimeStore: store, bedtimeNow: { clock.date })
-    await first.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
-    first.engine.sleepTimer.set(.stories(2))
-    await first.engine.flush()
+    store.run = speakerRun(clock)
+    let h = try await Harness(bedtimeStore: store, bedtimeNow: { clock.date })
+    #expect(h.engine.sleepTimer.mode == .off)  // not armed by the launch
+    #expect(h.engine.sleepTimer.pendingRun != nil)
+    #expect(store.run != nil)
+
+    await h.engine.play(episodeId: s2e01, listeners: [a], reason: .userSelected)
+    #expect(h.engine.sleepTimer.pendingRun == nil)
+    #expect(store.run == nil)
+    #expect(h.engine.sleepTimer.mode == .off)
+    await h.send(.ended)  // nothing stops it: on to the next story
+    #expect(h.engine.current?.id == t01)
+    #expect(h.engine.isPlaying)
+  }
+
+  @Test func aSpeakerRunNobodyResumedIsForgottenAfterTheGrace() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    store.run = speakerRun(clock)
+    let h = try await Harness(bedtimeStore: store, bedtimeNow: { clock.date })
+    #expect(h.scheduler.pending.last?.seconds == SleepTimer.pendingRunGrace)
+    await h.scheduler.fireLast()
+    #expect(h.engine.sleepTimer.pendingRun == nil)
+    #expect(store.run == nil)
+    let next = try await Harness(bedtimeStore: store, bedtimeNow: { clock.date })
+    #expect(next.engine.sleepTimer.pendingRun == nil)  // not back at the next launch either
+  }
+
+  @Test func choosingATimerBeforeAnySessionResumesForgetsTheSavedRun() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    store.run = speakerRun(clock)
+    let h = try await Harness(bedtimeStore: store, bedtimeNow: { clock.date })
+    #expect(h.engine.sleepTimer.set(.stories(3)))
+    #expect(h.engine.sleepTimer.pendingRun == nil)
+    #expect(h.engine.sleepTimer.storiesStarted == 0)  // this run's own count, not the saved one
+    #expect(store.run?.storiesStarted == 0)
+  }
+
+  @Test func aSpeakerRunLeftForTooLongIsForgottenAtLaunch() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    store.run = speakerRun(clock)
     clock.advance(hours: SleepTimer.savedRunLifetime / 3600 - 0.1)
     let soon = try await Harness(bedtimeStore: store, bedtimeNow: { clock.date })
-    #expect(soon.engine.sleepTimer.mode == .stories(2))
+    #expect(soon.engine.sleepTimer.pendingRun != nil)
     clock.advance(hours: 0.2)
     let late = try await Harness(bedtimeStore: store, bedtimeNow: { clock.date })
-    #expect(late.engine.sleepTimer.mode == .off)
-    #expect(late.engine.sleepTimer.storiesStarted == 0)
+    #expect(late.engine.sleepTimer.pendingRun == nil)
     #expect(store.run == nil)
+  }
+
+  @Test func playingOnThePhoneAfterCastingEndsLeavesNoSpeakerQueueInTheSavedRun() async throws {
+    let store = FakeBedtimeStore()
+    let h = try await Harness(bedtimeStore: store)
+    await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    h.engine.sleepTimer.set(.stories(2))
+    await h.engine.flush()
+    let remote = FakeAudioPlayer()
+    await h.engine.switchPlayer(to: remote, kind: .remote)
+    await h.engine.switchPlayer(to: h.player, kind: .local)
+    #expect(store.run?.queueNonce == nil)
   }
 
   @Test func otherModesAndOffForgetTheSavedRun() async throws {

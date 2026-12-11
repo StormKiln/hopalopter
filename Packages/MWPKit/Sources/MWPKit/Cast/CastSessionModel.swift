@@ -359,15 +359,9 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     }
     let listeners = hooks.listeners()
     guard !listeners.isEmpty else { return }
-    let adopted = await engine.adoptRemote(
+    await engine.adoptRemote(
       episodeId: episode.id, listeners: listeners, position: place.position,
       playing: place.playing, queueNonce: receiver.item?.nonce)
-    // The engine took over the queue on the speaker as it is (a bedtime run's, stop flag and
-    // all) instead of loading one: follow its state from here.
-    if adopted, castPlayer.owns(receiver.item) {
-      castPlayer.adopt(
-        status, item: RemoteItem(episodeId: episode.id, itemId: receiver.item?.itemId))
-    }
   }
 
   private func stopWaitingForReceiver() {

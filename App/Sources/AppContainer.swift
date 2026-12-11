@@ -256,8 +256,10 @@ import os
 
   private static func makeSpeechRecognizer() -> any SpeechRecognizing {
     #if DEBUG
-      if let fake = DebugLaunch.fakeSpeech { return DebugFakeSpeechRecognizer(
-          words: fake, alternatives: DebugLaunch.fakeSpeechAlternatives) }
+      if let fake = DebugLaunch.fakeSpeech {
+        return DebugFakeSpeechRecognizer(
+          words: fake, alternatives: DebugLaunch.fakeSpeechAlternatives)
+      }
     #endif
     return SystemSpeechRecognizer()
   }
@@ -422,7 +424,9 @@ import os
   }
 
   func createProfile(name: String, symbol: String, colorHex: String) async throws -> Profile {
-    try await profileEdit { try await profiles.create(name: name, symbol: symbol, colorHex: colorHex) }
+    try await profileEdit {
+      try await profiles.create(name: name, symbol: symbol, colorHex: colorHex)
+    }
   }
 
   func updateProfile(_ p: Profile) async throws {

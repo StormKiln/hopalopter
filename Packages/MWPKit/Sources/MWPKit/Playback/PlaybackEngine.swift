@@ -551,6 +551,20 @@ import os
         }
       }
     }
+    // A bedtime run saved by the last launch is only taken up if this speaker is on its queue:
+    // our own queue tag, or a story the run's queue holds. Anything else (the receiver timed
+    // out and another sender or a later session owns it) is unrelated and forgets the run.
+    if let pending = sleepTimer.pendingRun {
+      let ours = queueNonce != nil && queueNonce == pending.queueNonce
+      let within = pending.storyId.flatMap { index.episode($0) }.map {
+        RemoteQueue.episodes(startingAt: $0, index: index).contains { $0.id == episode.id }
+      }
+      if ours || within == true {
+        sleepTimer.applyPendingRun()
+      } else {
+        sleepTimer.discardPendingRun()
+      }
+    }
     // A bedtime run kept across the relaunch: how far on the speaker is from the story it was on.
     var steps = 1
     if case .stories(let n) = sleepTimer.mode, let runId = sleepTimer.runStoryId,
@@ -566,6 +580,12 @@ import os
         steps = 0  // behind the run's story, or unknown: going back adds nothing
       }
     }
+    // Taking over the speaker's own queue sends nothing, so the queue rebuilt for it below only
+    // names the items the speaker reports back (by episode id). It runs from the adopted story
+    // for up to 50 items, which can be longer than what the speaker has left (its queue was
+    // capped at its own first story), and that is harmless: the extra items are never reported,
+    // and `updateUpcoming` treats a shorter capped tail as the same queue (no reload). Where the
+    // two really differ (flags), the next refresh sends one reload that puts the speaker right.
     var keepQueue: String?
     if let queueNonce, queueNonce == sleepTimer.queueNonce, case .stories = sleepTimer.mode,
       player is any RemoteQueueAttaching
@@ -644,7 +664,10 @@ import os
     player = newPlayer
     playerLost = false
     remoteSessionEnding = false
-    if kind == .local { localPlayer = newPlayer }
+    if kind == .local {
+      localPlayer = newPlayer
+      sleepTimer.queueSent(nonce: nil)  // no queue on a speaker any more
+    }
     activePlayerKind = kind
     newPlayer.rate = rate
   }
@@ -693,6 +716,9 @@ import os
     index: CatalogIndex, alreadyCredited: Set<String> = [], autoplay: Bool = true,
     userChose: Bool? = nil, runSteps: Int = 1, attachNonce: String? = nil
   ) async {
+    // A story starting here is not the speaker's run resuming (an adoption has already taken
+    // the saved run up, or forgotten it): a run saved by the last launch is over.
+    sleepTimer.discardPendingRun()
     // Resolve first: if there's nothing to play, the current story is left exactly as it is.
     // Offline, a story that isn't downloaded can't be played: say so, rather than loading a
     // stream that fails (and saving place 0 for a story that never played).
@@ -736,7 +762,7 @@ import os
           subtitle: itemMetadata.subtitle, artworkURL: itemMetadata.artworkURL)
         attacher.attach(
           queue: [first] + itemMetadata.upcoming, nonce: attachNonce, startAt: startAt,
-          onEvent: sink)
+          playing: autoplay, onEvent: sink)
       } else {
         try await player.load(url, startAt: startAt, metadata: itemMetadata, onEvent: sink)
       }

@@ -298,7 +298,9 @@ import Testing
     let (nonce, _) = try await firstLaunch(2, store: store, clock: clock)
 
     let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
-    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    // The launch alone arms nothing: the run is pending until the session resumes onto it.
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(rig.h.engine.sleepTimer.pendingRun != nil)
     await rig.send(
       resumed(rig, e02, 2, .playing(120), nonce: nonce, url: e02CDN))
     await rig.h.engine.flush()
@@ -359,19 +361,83 @@ import Testing
     #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
   }
 
-  /// Reloading (no nonce to match, e.g. a run saved without one) still keeps the stop: the
-  /// restored count builds the queue.
-  @Test func relaunchingWithoutAMatchingNonceStillSendsTheStop() async throws {
+  /// A queue with no tag we know (another sender's, or one that lost it) that holds the run's
+  /// stories is replaced by ours, built from the restored count, so it still has the stop.
+  @Test func relaunchingOntoAQueueWithNoTagStillSendsTheStop() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()
     _ = try await firstLaunch(2, store: store, clock: clock)
-    store.run?.queueNonce = nil
     let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
     await rig.send(resumed(rig, e02, 2, .playing(120), nonce: nil, url: e02CDN))
     await rig.h.engine.flush()
     #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
+    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
   }
 
+  // MARK: Stale runs: a saved run never stops an unrelated session
+
+  /// Killed while casting, and the receiver timed out: no session resumes. An hour later someone
+  /// plays a story on the phone for a sibling: nothing stops it after story 2.
+  @Test func aRunWhoseSpeakerNeverResumedDoesNotStopALaterLocalSession() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    _ = try await firstLaunch(2, store: store, clock: clock)
+    clock.advance(hours: 1)
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.h.engine.play(episodeId: e02, listeners: [a], reason: .userSelected)
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(store.run == nil)
+    await rig.h.send(.ended)
+    #expect(rig.h.engine.current?.id == s2e01)
+    #expect(rig.h.engine.isPlaying)
+  }
+
+  /// The grace passed with no session: a session that resumes later is somebody else's.
+  @Test func aSessionResumingAfterTheGraceDoesNotTakeUpTheSavedRun() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let (nonce, _) = try await firstLaunch(2, store: store, clock: clock)
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.h.scheduler.fireLast()
+    await rig.send(resumed(rig, e02, 2, .playing(120), nonce: nonce, url: e02CDN))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(rig.remote.queues.last?.map(\.autoplay).allSatisfy { $0 } == true)
+  }
+
+  /// A session resumes onto another story than the run's queue holds (the story before it, with
+  /// another sender's tag): unrelated, so the run is forgotten and plain playback goes on.
+  @Test func aSessionOnAStoryOutsideTheRunsQueueForgetsTheSavedRun() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    _ = try await firstLaunch(2, store: store, clock: clock)
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    let e01CDN = audioCDN.url(for: "legends/s1/e01.m4a")
+    await rig.send(resumed(rig, e01, 1, .playing(30), nonce: "someone-else", url: e01CDN))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(rig.h.engine.sleepTimer.pendingRun == nil)
+    #expect(store.run == nil)
+    #expect(rig.remote.queues.last?.map(\.autoplay).allSatisfy { $0 } == true)
+  }
+
+  // MARK: Taking over a queue is one step
+
+  /// No status can be taken for live between attaching and adopting: the first one that moves
+  /// to a later item is reported as catching up (the app was away).
+  @Test func attachingAQueueCatchesUpBeforeAnyLiveStatus() async throws {
+    let remote = FakeRemoteMedia()
+    let player = CastAudioPlayer(remote: remote, ticker: ManualTicker())
+    let log = EventLog()
+    let queue = (1...3).map { CastQueuePlayerTests.item($0) }
+    player.attach(queue: queue, nonce: "tag", startAt: 100, playing: true, onEvent: log.sink)
+    #expect(remote.adoptions.count == 1)
+    #expect(remote.queues.isEmpty)  // nothing sent
+    #expect(player.owns(RemoteItem(episodeId: "e1", nonce: "tag")))
+    remote.report(.playing(0), item: RemoteItem(episodeId: "e2", itemId: 2, nonce: "tag"))
+    #expect(
+      log.events.contains(.itemChanged(episodeId: "e2", finished: true, catchingUp: true)))
+  }
   /// The phone was dead through the run's end: the speaker is on the stop item, paused. The
   /// stop already happened, so the timer turns off and the story is adopted as it is.
   @Test func relaunchingAfterTheSpeakerStoppedAtTheStopItemEndsTheRun() async throws {

@@ -260,10 +260,11 @@ public struct RemoteItem: Sendable, Equatable {
   public var queueNonce: String? { nonce }
 
   /// Takes over the queue already on the receiver without loading it (the app was relaunched
-  /// and the receiver's queue is ours, by its nonce). `queue[0]` is the item it is on. Follow
-  /// with `adopt` for its status.
+  /// and the receiver's queue is ours, by its nonce). `queue[0]` is the item it is on, at
+  /// `startAt`, playing or not as reported. Adopts it in the same call (`adopt`), so no status
+  /// can be taken for live before the catch-up starts.
   public func attach(
-    queue items: [AudioQueueItem], nonce: String, startAt: Double,
+    queue items: [AudioQueueItem], nonce: String, startAt: Double, playing: Bool,
     onEvent: @escaping AudioEventSink
   ) {
     sink = onEvent
@@ -272,19 +273,14 @@ public struct RemoteItem: Sendable, Equatable {
     currentEpisodeId = items.first?.episodeId
     self.nonce = nonce
     wantsPlay = false
-    awaitedPlayState = nil
-    endedReported = false
-    stalledReported = false
-    failedReported = false
     itemFinishedSeen = false
-    catchingUp = false
-    isFrozen = false
-    ticker.stop()
     lastPosition = max(0, startAt)
-    pendingPosition = nil
     remote.onStatus = { [weak self] token, status, item in
       self?.handle(status, token: token, item: item, live: true)
     }
+    adopt(
+      playing ? .playing(lastPosition) : .paused(lastPosition),
+      item: RemoteItem(episodeId: items.first?.episodeId))
   }
 
   /// The audio key changed: reloads the queue under the new key, starting with the item the

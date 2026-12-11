@@ -146,9 +146,12 @@ public struct AudioItemMetadata: Sendable, Equatable, CustomStringConvertible,
   /// The tag of the queue last sent to the receiver (nil before the first load).
   var queueNonce: String? { get }
   /// Takes over the queue already on the receiver (`nonce`'s) as `queue`, whose first item is
-  /// the one it is on, without sending anything. Statuses of it follow through `onEvent`.
+  /// the one it is on, at `startAt` and `playing` as the receiver reported, without sending
+  /// anything. Like an adopted session, whatever the receiver did while the app was away counts
+  /// as played until a live status confirms the item. Statuses follow through `onEvent`.
   func attach(
-    queue: [AudioQueueItem], nonce: String, startAt: Double, onEvent: @escaping AudioEventSink)
+    queue: [AudioQueueItem], nonce: String, startAt: Double, playing: Bool,
+    onEvent: @escaping AudioEventSink)
 }
 
 /// Where the engine's player sends audio: this device, or a remote receiver (Cast).

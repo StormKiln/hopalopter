@@ -16,7 +16,6 @@ import UIKit
 
   init(engine: PlaybackEngine, catalog: CatalogStore) {
     self.engine = engine
-    lastSleepMode = engine.sleepTimer.mode  // a bedtime run kept across a relaunch
     let session = AudioSessionController(
       engine: engine, session: SystemAudioSession(), notifications: NotificationCenterSource())
     self.session = session
