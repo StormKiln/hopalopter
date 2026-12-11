@@ -295,9 +295,15 @@ public struct RemoteItem: Sendable, Equatable {
   }
 
   /// Replaces the items after the current one (the sleep timer changed), by reloading the queue
-  /// at the current place.
+  /// at the current place. Sends nothing when the receiver's queue already goes on with exactly
+  /// these items: a reload re-buffers the speaker and hides its statuses until it completes.
   public func updateUpcoming(_ upcoming: [AudioQueueItem], after episodeId: String) {
     guard let item, currentEpisodeId == episodeId else { return }
+    if let at = queue.firstIndex(where: { $0.episodeId == episodeId }),
+      Array(queue[(at + 1)...]) == upcoming
+    {
+      return
+    }
     reload(url: item.url, artworkURL: nil, upcoming: upcoming)
   }
 

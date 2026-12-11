@@ -70,6 +70,7 @@ struct NowPlayingView: View {
               .fixedSize(horizontal: false, vertical: true)
               .padding(.top, 6)
               .accessibilityIdentifier("nowplaying.castDevice")
+            StopCastingButton()
           }
           // The story's own words, under its title; a new story starts folded again.
           if let description = np.storyDescription {
@@ -442,20 +443,48 @@ private struct ExtrasRow: View {
   }
 }
 
-/// The Cast tile: a real button that opens the SDK's device chooser (`CastChooser`). The SDK's own
-/// button is only the icon (it shows the connection state, and the SDK hides it when there is no
+/// Under "Playing on …": stops the speaker from the phone (the story stays here, paused).
+private struct StopCastingButton: View {
+  @Environment(AppContainer.self) private var app
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    Button {
+      app.cast.send(.stopRequested)
+    } label: {
+      Label("Stop casting", systemImage: "stop.fill")
+        .font(.sans(13, .semibold, .footnote))
+        .foregroundStyle(palette.ink)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
+        .background(Capsule().fill(palette.surface).padding(.vertical, 6))
+        .contentShape(Capsule())
+    }
+    .buttonStyle(SquishButtonStyle())
+    .accessibilityHint("Stops the speaker. The story stays here, paused.")
+    .accessibilityIdentifier("nowplaying.stopCasting")
+  }
+}
+
+/// The Cast tile: a real button. With no Cast session it opens the SDK's device chooser
+/// (`CastChooser`); while casting, the app's own sheet (`CastSpeakersSheet`: move the story to
+/// another speaker, or stop), since the SDK's dialog can't switch speakers. The SDK's own button
+/// is only the icon (it shows the connection state, and the SDK hides it when there is no
 /// Wi-Fi), and takes no touches.
 private struct CastTile: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
   @State private var message: String?
+  @State private var choosingSpeaker = false
 
   var body: some View {
     // Filled while there is a Cast session, also while it reconnects.
     let connected = app.cast.statusLine != nil
     Button {
       RouteDebug.record("cast")
-      if !CastChooser.present() {
+      if connected {
+        choosingSpeaker = true
+      } else if !CastChooser.present() {
         message = "Speakers and TVs can\u{2019}t be searched for right now. Try again in a moment."
       }
     } label: {
@@ -470,6 +499,7 @@ private struct CastTile: View {
     .accessibilityLabel(CastButton.accessibilityLabel)
     .accessibilityValue(app.cast.statusLine ?? "")
     .accessibilityIdentifier("nowplaying.cast")
+    .sheet(isPresented: $choosingSpeaker) { CastSpeakersSheet() }
     .alert("Can\u{2019}t look for speakers", isPresented: .init(
       get: { message != nil }, set: { if !$0 { message = nil } })
     ) {

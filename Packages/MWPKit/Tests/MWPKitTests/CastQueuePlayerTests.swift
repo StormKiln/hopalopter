@@ -231,8 +231,25 @@ import Testing
     remote.report(.playing(0), item: RemoteItem(episodeId: "e2"))
     player.updateUpcoming([Self.item(3)], after: "e1")  // computed for the story it was on
     #expect(remote.queues.count == 1)
-    player.updateUpcoming([Self.item(3)], after: "e2")
+    var paused = Self.item(3)
+    paused.autoplay = false
+    player.updateUpcoming([paused], after: "e2")
     #expect(remote.queues.last?.map(\.episodeId) == ["e2", "e3"])
+    #expect(remote.queues.last?.map(\.autoplay) == [true, false])
+  }
+
+  /// Every reload is a moment where the speaker re-buffers and its statuses are dropped, so an
+  /// update that changes nothing (e.g. the timer turning itself off after the queue it stopped
+  /// was replaced) sends nothing.
+  @Test func anUpdateThatChangesNothingSendsNothing() async throws {
+    let (player, remote, _, log) = make()
+    try await player.load(first.url, startAt: 0, metadata: meta, onEvent: log.sink)
+    player.play()
+    player.updateUpcoming([Self.item(2), Self.item(3)], after: "e1")
+    #expect(remote.loads.count == 1)
+    remote.report(.playing(0), item: RemoteItem(episodeId: "e2"))
+    player.updateUpcoming([Self.item(3)], after: "e2")  // what follows e2 in the queue loaded
+    #expect(remote.loads.count == 1)
   }
 
   @Test func anUpdateWhilePausedReloadsPaused() async throws {

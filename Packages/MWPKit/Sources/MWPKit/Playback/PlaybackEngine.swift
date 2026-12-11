@@ -746,16 +746,9 @@ import os
   }
 
   private func itemDidEnd() async {
-    generation += 1
-    let finishing = recorder
-    recorder = nil
-    interruptedPlayThrough = nil
-    itemEnded = true
-    isPlaying = false
-    if let duration = current?.durationSec, duration > 0 { position = duration }
-    if let finishing { await finish(finishing) }
+    await endCurrentItem()
     if sleepTimer.mode == .endOfStory {
-      sleepTimer.set(.off)
+      await stopAfterStory(settlingOn: current.flatMap { catalog.index?.nextEpisode(after: $0.id) })
       return
     }
     if activePlayerKind == .remote, remoteSessionEnding {
@@ -776,6 +769,41 @@ import os
       return
     }
     await doNext()
+  }
+
+  /// The current story played to its end: its events are stale from here on and it is credited
+  /// once. Nothing else starts.
+  private func endCurrentItem() async {
+    generation += 1
+    let finishing = recorder
+    recorder = nil
+    interruptedPlayThrough = nil
+    itemEnded = true
+    isPlaying = false
+    if let duration = current?.durationSec, duration > 0 { position = duration }
+    if let finishing { await finish(finishing) }
+  }
+
+  /// The end-of-story timer stopped playback at the end of a story; the timer turns itself off.
+  ///
+  /// Here, the story that ended stays loaded (Play starts it again). On a speaker, `next` (the
+  /// story the speaker moves on to) is loaded there paused at 0:00: the speaker's queue goes on
+  /// without us, and whether it stopped by itself at the next item (the queue's autoplay-off
+  /// item) or played on (it didn't honour the flag, or the phone's pause reached it mid-load) is
+  /// up to the receiver. A load is the one command that leaves it in a known state, with the
+  /// phone following it: Play then plays that story there, and Pause pauses it. Leaving the
+  /// ended story current instead stopped the phone listening to a speaker that could still be
+  /// playing, so the phone showed Play over it and Play started the ended story over.
+  private func stopAfterStory(settlingOn next: Episode?) async {
+    // Off first: the story loaded below gets a queue without the stop.
+    sleepTimer.set(.off)
+    guard activePlayerKind == .remote, !remoteSessionEnding else { return }
+    // If nothing can be loaded below, the speaker must not play on regardless.
+    player.pause()
+    guard let next, let index = catalog.index else { return }
+    await start(
+      next, at: 0, reason: .sequentialAdvance, listeners: listeners, index: index,
+      autoplay: false)
   }
 
   /// A remote receiver went on to `id`, an item of the queue it was given, by itself: no load
@@ -802,22 +830,21 @@ import os
       await moveToItem(target)
       return
     }
-    let stopHere = sleepTimer.mode == .endOfStory
-    if stopHere {
-      // Stops where the story ended: the speaker has started the next one, so pause it. The
-      // story that ended is the one left loaded (Play starts it again), as without a queue.
-      player.pause()
-      await itemDidEnd()
-    } else {
-      let leaving = recorder
-      recorder = nil
-      // The player's own clock already belongs to the new item: use the last place heard.
-      if let leaving {
-        if finished { await finish(leaving) } else { await leave(leaving, at: position) }
-      }
+    if sleepTimer.mode == .endOfStory {
+      // Stops where the story ended, on the story the speaker moved to (`stopAfterStory`).
+      await endCurrentItem()
+      for skipped in ahead[1..<at] { await creditSkipped(skipped) }
+      await stopAfterStory(settlingOn: target)
+      return
+    }
+    let leaving = recorder
+    recorder = nil
+    // The player's own clock already belongs to the new item: use the last place heard.
+    if let leaving {
+      if finished { await finish(leaving) } else { await leave(leaving, at: position) }
     }
     for skipped in ahead[1..<at] { await creditSkipped(skipped) }
-    if !stopHere { await moveToItem(target) }
+    await moveToItem(target)
   }
 
   /// `episode` is now the current story, from 0:00, with a fresh recorder (its saved place is
