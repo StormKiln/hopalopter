@@ -299,6 +299,23 @@ import Testing
     #expect(!m.isPopupVisible)
   }
 
+  @Test func leavingTheForegroundEndsADragThatWasCancelled() {
+    let (m, sent) = make(volume: 0.4)
+    m.setAdjusting(true)  // the finger went down; the system then cancelled the drag
+    m.setLevel(0.5)
+    m.setLevel(0.9)  // inside the throttle: waiting to be sent
+    m.received(volume: 0.2, muted: false)
+    #expect(m.isAdjusting && m.level == 0.9)  // reports are held back while dragging
+    m.isForeground = false
+    #expect(!m.isAdjusting)
+    #expect(sent.volumes == [0.5, 0.9])  // the last value still reached the speaker
+    // Back in front, the receiver's reports are heard again.
+    m.isForeground = true
+    sent.advance(2)
+    m.received(volume: 0.2, muted: false)
+    #expect(abs(m.level - 0.2) < 0.0001)
+  }
+
   @Test func aSpeakerWithFixedVolumeNeverFlashesThePopup() {
     let (m, _) = make(traits: CastVolumeTraits(increment: 0))
     m.flashPopup()

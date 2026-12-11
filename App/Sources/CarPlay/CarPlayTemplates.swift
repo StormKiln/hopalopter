@@ -379,6 +379,10 @@ import UIKit
   /// topmost pushed list (a tap from a list that has since been covered or replaced doesn't
   /// count).
   private func isShowing(_ origin: CPListTemplate) -> Bool {
+    // A pop that was never reported must not leave lists tracked that are no longer there, or
+    // the Stories tab could never open a collection again.
+    let stack = interface.templates
+    openLists.removeAll { open in !stack.contains(where: { $0 === open.template }) }
     guard let top = openLists.last else { return origin === storiesList }
     return top.template === origin
   }

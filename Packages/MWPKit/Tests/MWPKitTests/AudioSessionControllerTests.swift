@@ -174,6 +174,16 @@ import Testing
     #expect(rig.session.calls.count == 4)
   }
 
+  @Test func aReleaseThatFailsLeavesTheCategoryAlone() async throws {
+    let rig = try await Rig()
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    await rig.controller.setVolumeWatch(true)
+    rig.session.deactivationFailure = NSError(domain: "x", code: 1)
+    await rig.controller.setVolumeWatch(false)
+    #expect(!rig.controller.isWatchingVolume)
+    #expect(rig.session.calls == ["watch", "active:true"])  // no release, no category
+  }
+
   @Test func volumeWatchLeavesAnActivePlaybackSessionAlone() async throws {
     let rig = try await Rig()
     await rig.controller.activate()  // playing here

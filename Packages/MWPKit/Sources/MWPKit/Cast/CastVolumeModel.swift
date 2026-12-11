@@ -78,7 +78,11 @@ public struct CastVolumeTraits: Sendable, Equatable {
   public private(set) var popupToken = 0
   /// The app is in the foreground and active (set by the app from the scene phase).
   public var isForeground = false {
-    didSet { if !wantsHardwareButtons { isPopupVisible = false } }
+    didSet {
+      if !wantsHardwareButtons { isPopupVisible = false }
+      // Leaving the foreground cancels a drag without telling the slider; reports must flow.
+      if oldValue && !isForeground { setAdjusting(false) }
+    }
   }
 
   public typealias Sleep = @Sendable (Duration) async throws -> Void

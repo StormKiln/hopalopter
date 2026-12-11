@@ -148,7 +148,10 @@ import os
     guard isWatchingVolume else { return }
     isWatchingVolume = false
     do { try session.releaseVolumeWatch() } catch {
+      // Still active as `.ambient`: leave the category alone (it can't change under an active
+      // session without surprises); the next play sets it again.
       log.error("audio session release after volume buttons failed: \(error)")
+      return
     }
     // Back to the playback category, so the next play (or Control Centre) never meets `.ambient`.
     do { try session.setCategory() } catch {

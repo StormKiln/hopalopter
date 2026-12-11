@@ -230,6 +230,9 @@ private struct CastVolumeSlider: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
   @Environment(\.nowPlayingSecondary) private var secondary
+  /// True while a finger is down. A gesture state, so it resets when the system cancels the
+  /// drag (a call, a sheet, the scene going inactive) as well as when the finger lifts.
+  @GestureState private var dragging = false
 
   var body: some View {
     let volume = app.castVolume
@@ -266,12 +269,13 @@ private struct CastVolumeSlider: View {
         .contentShape(Rectangle())
         .gesture(
           DragGesture(minimumDistance: 0)
+            .updating($dragging) { _, state, _ in state = true }
             .onChanged { v in
-              volume.setAdjusting(true)
               volume.setLevel(Float(min(1, max(0, v.location.x / w))))
             }
-            .onEnded { _ in volume.setAdjusting(false) }
         )
+        .onChange(of: dragging) { _, down in volume.setAdjusting(down) }
+        .onDisappear { volume.setAdjusting(false) }
         .animation(.spring(response: 0.25), value: volume.isAdjusting)
       }
       .frame(height: 44)
