@@ -46,7 +46,7 @@ struct HomeView: View {
     .background(palette.bg.ignoresSafeArea())
     .toolbar(.hidden, for: .navigationBar)
     .refreshable {
-      await app.catalog.load()
+      await app.reloadCatalog()
       await app.refreshModels()
     }
     .onChange(of: scenePhase) { _, phase in

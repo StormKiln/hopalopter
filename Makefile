@@ -36,13 +36,14 @@ app-build: app-generate
 	@$(MAKE) --no-print-directory app-check-plist
 
 # Siri ("play <story> on Magic Woods", App/Sources/Siri): the usage string, the intent and its media
-# category (KEY~TEXT: the value must contain TEXT). Without them Siri never offers the app.
-VOICE_PLIST_KEYS := NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSSiriUsageDescription INIntentsSupported~INPlayMediaIntent INSupportedMediaCategories~INMediaCategoryGeneral
+# category (KEY=TEXT: the value must contain TEXT), and multiple scenes, without which UIKit never
+# asks the app for its intent handler. Without these Siri never reaches the app.
+VOICE_PLIST_KEYS := NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSSiriUsageDescription INIntentsSupported=INPlayMediaIntent INSupportedMediaCategories=INMediaCategoryGeneral UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes=true
 
 # The built Debug Info.plist must carry the pinned API hosts (pairing refuses everything without),
 # ATS NSAllowsLocalNetworking (the local harness is plain http on 127.0.0.1), and the microphone
 # and speech recognition usage strings (voice search would crash at the first tap without them),
-# and the Siri keys.
+# the Siri keys and multiple scenes.
 app-check-plist:
 	@scripts/check-plist-keys.sh "$(APP_DERIVED)/Build/Products/Debug-iphonesimulator/MagicWoodsPlayer.app/Info.plist" $(VOICE_PLIST_KEYS)
 	@v=$$(/usr/libexec/PlistBuddy -c 'Print :MWPAllowedAPIHosts' "$(APP_DERIVED)/Build/Products/Debug-iphonesimulator/MagicWoodsPlayer.app/Info.plist" 2>&1) || { echo "MWPAllowedAPIHosts missing from built Debug Info.plist: $$v" >&2; exit 1; }; \

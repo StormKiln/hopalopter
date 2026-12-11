@@ -50,4 +50,26 @@ import Testing
     }
     #expect(rows.first?.artworkURL?.lastPathComponent == "e3.jpg")
   }
+
+  @Test @MainActor func theSearchRowTakesOneItemAndOneSectionFromTheLists() {
+    func section(_ n: Int) -> CarPlaySection {
+      CarPlaySection(
+        header: nil, items: [CarPlayItem(id: "c\(n)", title: "C\(n)", detail: nil, artworkURL: nil)]
+      )
+    }
+    let three = [section(1), section(2), section(3)]
+    let full = CarPlayLimits(maxItems: 3, maxSections: 3)
+    #expect(
+      CarPlaySearch.leavingRoomForSearchRow(three, limits: full).flatMap(\.items).map(\.id) == [
+        "c1", "c2",
+      ])
+    let roomy = CarPlayLimits(maxItems: 12, maxSections: 12)
+    #expect(CarPlaySearch.leavingRoomForSearchRow(three, limits: roomy) == three)
+    #expect(CarPlaySearch.leavingRoomForSearchRow(three, limits: .unlimited) == three)
+    #expect(
+      CarPlaySearch.leavingRoomForSearchRow(
+        three, limits: CarPlayLimits(maxItems: 1, maxSections: 1)
+      )
+      .isEmpty)
+  }
 }

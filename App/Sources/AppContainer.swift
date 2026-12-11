@@ -320,10 +320,8 @@ import os
   /// and retry downloads that failed under the old one.
   private func contentEndpointChanged() async {
     await catalog.reloadEndpoint()
-    if let index = catalog.index {
-      SiriVocabulary.update(from: index)
-      await resumer.resume(index: index)
-    }
+    updateSiriVocabulary()
+    if let index = catalog.index { await resumer.resume(index: index) }
     await refreshModels()
   }
 
@@ -423,7 +421,7 @@ import os
     guard !started else { return }
     started = true
     await catalog.load()
-    if let index = catalog.index { SiriVocabulary.update(from: index) }
+    updateSiriVocabulary()
     do {
       try await who.refresh()
     } catch {
@@ -443,6 +441,17 @@ import os
     #if DEBUG
       await DebugLaunch.applyStartScreen(to: self)
     #endif
+  }
+
+  /// Home's pull to refresh: loads the catalog again, and tells Siri if its titles changed.
+  func reloadCatalog() async {
+    await catalog.load()
+    updateSiriVocabulary()
+  }
+
+  /// After every catalog load: Siri hears the stories' names (see `SiriVocabulary`).
+  private func updateSiriVocabulary() {
+    if let index = catalog.index { SiriVocabulary.update(from: index) }
   }
 
   /// Siri can ask for a story before any screen has shown (the app is launched in the background

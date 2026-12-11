@@ -84,20 +84,16 @@ extension PlayRequest {
 }
 
 /// Tells Siri the stories' names, so "Whisker on the Lam" is heard as a title and not as words
-/// (and as the story in "Play <story> in Magic Woods").
-enum SiriVocabulary {
+/// (and as the story in "Play <story> in Magic Woods"). After every catalog load; only when the
+/// titles changed since it last told Siri.
+@MainActor enum SiriVocabulary {
+  private static var gate = SiriTitles()
+
   static func update(from index: CatalogIndex) {
-    var titles: [String] = []
-    var seen = Set<String>()
-    for collection in index.collections {
-      for season in index.seasons(inCollection: collection.id) {
-        for episode in index.episodes(inSeason: season.id) where seen.insert(episode.title).inserted
-        {
-          titles.append(episode.title)
-        }
-      }
-    }
+    let titles = SiriTitles.titles(in: index)
+    guard gate.needsUpdate(for: titles) else { return }
     INVocabulary.shared().setVocabularyStrings(
       NSOrderedSet(array: titles), of: .mediaAudiobookTitle)
+    MagicWoodsShortcuts.updateAppShortcutParameters()
   }
 }

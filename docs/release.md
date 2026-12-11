@@ -224,15 +224,17 @@ in CarPlay.
   Connect key enables it and regenerates the profile by itself (the first archive with it did). If
   signing instead fails with "doesn't include the com.apple.developer.siri entitlement": developer
   portal, Certificates, Identifiers & Profiles, Identifiers, the app's bundle id, **Capabilities**
-  tab, tick **SiriKit**, save, and archive again. `app-archive` checks the signed app carries both
+  tab, tick **SiriKit**, save, and archive again. `app-archive` also checks the signed app carries both
   `com.apple.developer.carplay-audio` and `com.apple.developer.siri`.
 - **Info.plist** (set in `project.yml`, checked by `make app-build`, `app-build-release` and
   `app-archive`): `NSSiriUsageDescription`, `INIntentsSupported` (`INPlayMediaIntent`) and
   `INSupportedMediaCategories` (`INMediaCategoryGeneral`: stories fit no music category). The
   media category is what opts the app in to Siri media control.
-- **Scenes:** `UIApplicationSupportsMultipleScenes` is `true`. UIKit asks the app delegate for an
-  in-app intent handler (`application(_:handlerFor:)`) only in apps that support multiple scenes,
-  and Apple's CarPlay guide asks for it too (the phone and the car are two scenes).
+- **Scenes:** `UIApplicationSupportsMultipleScenes` is `true` because UIKit asks the app delegate
+  for an in-app intent handler (`application(_:handlerFor:)`) only in apps that support multiple
+  scenes (Apple's docs for that method and for dispatching intents). On iPad that allows a second
+  window, so `SingleWindow` closes the newer one and shows "Magic Woods is already open in another
+  window" until it is gone. `make app-build`, `app-build-release` and `app-archive` check the key.
 - **Listeners:** nobody selected means nothing plays: Siri answers with a failure, and CarPlay
   switches to the Listeners tab (the phone shows Who's listening?), the same as tapping a story.
 - **First use:** Siri may ask the person once to allow it for the app (Settings, Siri, the app).

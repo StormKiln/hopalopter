@@ -81,9 +81,9 @@ targets:
         UILaunchScreen:
           UIColorName: LaunchBackground
         # The phone window scene is SwiftUI's (WindowGroup); only the CarPlay role is declared.
-        # Multiple scenes is on because Apple requires it for CarPlay (the phone and the car are
-        # two scenes) and because UIKit asks the app delegate for a SiriKit handler
-        # (`application(_:handlerFor:)`) only in apps that support multiple scenes.
+        # Multiple scenes is on for Siri: UIKit asks the app delegate for an in-app intent handler
+        # (`application(_:handlerFor:)`) only in apps that support multiple scenes (Apple, UIKit
+        # docs for that method). An iPad can then open a second window; `SingleWindow` closes it.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations:

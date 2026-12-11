@@ -11,8 +11,10 @@ struct MagicWoodsPlayerApp: App {
     WindowGroup {
       Group {
         if let container = delegate.host.container {
-          RootView().environment(container)
-            .onOpenURL { container.openPairingURL($0) }
+          SingleWindow {
+            RootView().environment(container)
+              .onOpenURL { container.openPairingURL($0) }
+          }
         } else {
           StoreErrorView { delegate.host.open() }
         }

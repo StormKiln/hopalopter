@@ -25,4 +25,16 @@ public struct CarPlaySearch: Sendable {
         artworkURL: artworkURL(found.episode, found.season, found.collection))
     }
   }
+
+  /// `sections` (already cut to the car's limits) cut again by one section and one item, for the
+  /// Search row that sits above them: with it the list still fits, and the cut falls on the last
+  /// collection instead of the car dropping the end of the list.
+  @MainActor public static func leavingRoomForSearchRow(
+    _ sections: [CarPlaySection], limits: CarPlayLimits
+  ) -> [CarPlaySection] {
+    CarPlayModel.capped(
+      sections,
+      to: CarPlayLimits(
+        maxItems: max(0, limits.maxItems - 1), maxSections: max(0, limits.maxSections - 1)))
+  }
 }

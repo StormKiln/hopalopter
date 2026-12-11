@@ -2,6 +2,7 @@ import CarPlay
 import MWPCore
 import MWPKit
 import UIKit
+import os
 
 /// Search by keyboard, for when the car is parked: a "Search" row in Stories that pushes
 /// `CPSearchTemplate` (allowed for audio apps from iOS 27, CarPlay Developer Guide, Templates).
@@ -20,6 +21,7 @@ import UIKit
   private var memo: (version: Int?, search: CarPlaySearch)?
   private var lastText = ""
   private let row: CPListItem
+  private let log = Logger(subsystem: "MagicWoods", category: "carplay")
 
   /// The row to show in the Stories list.
   var section: CPListSection { CPListSection(items: [row]) }
@@ -58,20 +60,40 @@ import UIKit
     let template = CPSearchTemplate()
     template.delegate = self
     lastText = ""
-    _ = try? await interface.pushTemplate(template, animated: true)
+    await push(template)
   }
 
-  private func items(for text: String) -> [CPListItem] {
+  private func push(_ template: CPTemplate) async {
+    do {
+      _ = try await interface.pushTemplate(template, animated: true)
+    } catch {
+      log.error("pushing \(type(of: template)) failed: \(error)")
+    }
+  }
+
+  private func rows(for text: String) -> [CarPlayItem] {
     guard let index = container.catalog.index else { return [] }
     let version = container.catalog.catalogVersion
     if memo?.version != version || memo == nil {
       memo = (version, CarPlaySearch(index))
     }
-    let rows =
-      memo?.search.rows(for: text, limit: max(0, container.carPlay.limits.maxItems)) ?? []
-    return rows.map { row in
+    return memo?.search.rows(for: text, limit: max(0, container.carPlay.limits.maxItems)) ?? []
+  }
+
+  /// The search template's rows: picking one reaches `searchTemplate(_:selectedResult:)`, the
+  /// only way (a row handler too would play it twice).
+  private func searchItems(for text: String) -> [CPListItem] {
+    rows(for: text).map { row in
       let item = CPListItem(text: row.title, detailText: row.detail)
       item.userInfo = row.id
+      return item
+    }
+  }
+
+  /// The results list's rows: a plain list, so each row's own handler is the only way.
+  private func listItems(for text: String) -> [CPListItem] {
+    rows(for: text).map { row in
+      let item = CPListItem(text: row.title, detailText: row.detail)
       item.handler = { [weak self] _, completion in
         Task {
           await self?.onPick(row.id)
@@ -89,7 +111,7 @@ extension CarPlaySearchController: CPSearchTemplateDelegate {
     completionHandler: @escaping ([CPListItem]) -> Void
   ) {
     lastText = searchText
-    completionHandler(items(for: searchText))
+    completionHandler(searchItems(for: searchText))
   }
 
   func searchTemplate(
@@ -105,10 +127,10 @@ extension CarPlaySearchController: CPSearchTemplateDelegate {
 
   /// The keyboard's search button: the stories found, as a list.
   func searchTemplateSearchButtonPressed(_ searchTemplate: CPSearchTemplate) {
-    let found = items(for: lastText)
-    let list = CPListTemplate(title: "Search", sections: [CPListSection(items: found)])
+    let list = CPListTemplate(
+      title: "Search", sections: [CPListSection(items: listItems(for: lastText))])
     list.emptyViewTitleVariants = ["No stories found"]
-    Task { _ = try? await interface.pushTemplate(list, animated: true) }
+    Task { await push(list) }
   }
 }
 

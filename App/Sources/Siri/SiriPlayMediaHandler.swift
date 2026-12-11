@@ -45,7 +45,8 @@ import MediaPlayer
 
   func confirm(intent: INPlayMediaIntent) async -> INPlayMediaIntentResponse {
     guard let playback else { return Self.response(.failure) }
-    return Self.response(await playback.blocker() == nil ? .ready : .failure)
+    guard let blocked = await playback.blocker() else { return Self.response(.ready) }
+    return Self.response(failureCode(for: blocked))
   }
 
   func handle(intent: INPlayMediaIntent) async -> INPlayMediaIntentResponse {
@@ -57,8 +58,18 @@ import MediaPlayer
       let response = Self.response(.success)
       if let title { response.nowPlayingInfo = [MPMediaItemPropertyTitle: title] }
       return response
-    case .nothingToPlay: return Self.response(.failureNoUnplayedContent)
-    case .nobodySelected, .notFound, .unavailable: return Self.response(.failure)
+    case let outcome: return Self.response(failureCode(for: outcome))
+    }
+  }
+
+  /// With nobody selected the phone shows Who's listening?: away from CarPlay Siri offers to open
+  /// the app for it. In the car the Listeners tab opens instead, so Siri just says it can't.
+  private func failureCode(for outcome: SiriPlayback.Outcome) -> INPlayMediaIntentResponseCode {
+    switch outcome {
+    case .nobodySelected:
+      return host.container?.isCarPlayConnected == true ? .failure : .failureRequiringAppLaunch
+    case .nothingToPlay: return .failureNoUnplayedContent
+    case .playing, .notFound, .unavailable: return .failure
     }
   }
 
