@@ -150,49 +150,70 @@ this manual run on real hardware before each release that touches Cast or playba
     session and keeps playing on the phone. The unit tests cover that case.)
 11. **Pairing guard.** Start pairing (Family → Connect) and, while it runs, try Play from the
     mini player. Nothing plays until pairing has finished.
-12. **Volume buttons and slider.** With the app in front, Cast to the speaker and play.
-    - Press the phone's volume up and down. The speaker's volume changes by one step each press
-      (about 5%), and a pill at the top shows the speaker's volume ("Speaker volume", the level
-      bar and a number) for about two seconds. The system's own volume bar does not appear, and
-      the phone's own volume does not move (check Control Centre's slider before and after).
-    - Press up to the top and down to the bottom: it stops at 100 and 0, with the pill still
-      showing. Mute and unmute on the speaker or Home app: the pill shows the muted icon.
+12. **Volume buttons and the volume popup.** With the app in front, Cast to the speaker and play.
+    The phone's volume buttons only ever change the phone's volume (as in Spotify). While casting,
+    a press also brings up a popup with a slider for the speaker's volume.
+    - Press the phone's volume up and down. The phone's volume changes (check Control Centre's
+      slider) and the system's own volume bar shows as normal. A card appears at the top with a
+      speaker (mute) button, a slider and the speaker's level. The speaker's volume does not
+      change by itself.
+    - Drag the card's slider: the speaker follows within about a second, the thumb stays under the
+      finger, and the card stays up while the finger is down. About 3 s after you let go (or after
+      the last press or tap on mute), it goes. Pressing a button again, or touching the card,
+      starts the 3 s again.
+    - Tap the card's mute button: the speaker mutes and the icon changes; tap again to unmute. On
+      a speaker that can't be muted the card has no mute button.
+    - Touch anywhere outside the card (a story row, a tab, a button): the card goes and the touch
+      still works. Check it again after using the keyboard (voice search typing, the search tab)
+      and after opening and closing a sheet. Swipe the card up (not on the slider): it goes.
+      Touches elsewhere on the screen are never blocked while it is up: scroll the story list
+      with the card showing.
+    - **Route changes.** Connect AirPods (or a car's Bluetooth) or plug in wired headphones, and
+      unplug them, while casting: the card does not appear by itself. Then press a button: it
+      does.
+    - Open a sheet (the speaker list, a story's description) and press a button: the card shows
+      over the sheet.
+    - The speaker's own volume changes (from another phone, the Home app or the speaker) move the
+      Now Playing slider, and the card's if it is showing, but never bring the card up.
     - Now Playing shows a volume slider under the transport buttons, with a speaker button on the
       left (tap to mute) and a loud icon on the right. Drag it: the speaker follows within about
-      a second, the thumb doesn't jump back while the finger is down, and no pill shows. Change
-      the volume with the buttons, from another phone and on the speaker: the slider follows.
-    - VoiceOver: the slider reads "Volume on <speaker>, 40 percent" and swipe up and down
-      changes it by one step; pressing the buttons announces the new volume.
+      a second, the thumb doesn't jump back while the finger is down, and no card shows.
+    - VoiceOver: when the card appears, VoiceOver moves onto its slider and says "Speaker volume
+      40 percent, adjustable" (once per appearance, not on every press while it is up).
+      Swipe up and down changes the volume by one step; the mute button reads "Mute"/"Unmute";
+      the two-finger scrub (escape) dismisses the card. While VoiceOver stays on the card it does
+      not time out; move VoiceOver away and it goes after 3 s.
+    - Dynamic Type at the largest accessibility size: the card's slider takes the full width with
+      the mute button and level below it; nothing is clipped, and the slider is still easy to hit.
     - Play another app's music (Spotify) on the phone first, then Cast and press the buttons: the
-      other app is neither ducked nor stopped by this app, and the buttons change the speaker.
-    - Lock the phone, or switch to another app: the buttons change the phone's volume again (the
-      speaker is not touched), and the other app's audio isn't stopped. Come back: the buttons
-      change the speaker again, with no new Cast tap. Cast → Stop casting: the buttons change the
-      phone's volume and the slider is gone.
+      other app is neither ducked nor stopped by this app.
+    - Lock the phone, or switch to another app: a press shows no card (the app doesn't watch the
+      volume then) and the other app's audio isn't stopped. Come back and press: the card shows
+      again, with no new Cast tap. Cast → Stop casting: a press shows no card and the slider is
+      gone.
     - **Second cast.** Cast, tap Cast → Stop casting, cast again (the same speaker, then
-      another), and press the buttons: the speaker's volume changes and the pill shows, as on
-      the first cast. Repeat after a call or Siri while casting, and after unplugging the
-      headphones or the car's Bluetooth. (A watch that failed to start after the first cast
-      shows as buttons that change the phone's volume.)
-    - Drag the slider quickly end to end: the speaker follows without stuttering, the thumb
-      stays under the finger, and after you let go it stays where you left it (it doesn't jump
-      back to an earlier value or show the pill). Swipe the slider up or down rapidly with
-      VoiceOver: the same.
-    - A speaker with fixed volume (a TV or soundbar that sets it itself): no slider, and the
-      buttons stay on the phone.
-    - A call or Siri while casting, then back to the app: the buttons change the speaker again.
+      another), and press the buttons: the card shows, as on the first cast. Repeat after a call
+      or Siri while casting, and after unplugging the headphones or the car's Bluetooth. (A watch
+      that failed to start after the first cast shows as presses that bring up no card.)
+    - A speaker with fixed volume (a TV or soundbar that sets it itself): no slider, and a press
+      shows no card.
     - Layout, on the smallest phone you have (an SE if possible) with the largest Dynamic Type
       size too: "Playing on …" and **Stop casting** under the title, the volume slider under the
       transport buttons, all visible or reachable by scrolling, nothing overlapping or clipped.
-    Record the speaker model. **Buttons that change the phone's volume while the app is in front
-    and casting, a system volume bar showing, or a stopped or ducked other app, fail this step.**
+    Record the speaker model. **Buttons that change the speaker's volume by themselves, no card on
+    a press, a card that blocks touches outside it, or a stopped or ducked other app, fail this
+    step.**
 
-    **Outside the app (not supported).** Neither iOS nor the Cast SDK offers a way to take the
-    volume buttons from the lock screen or the background. The SDK's buttons only work while the
-    app's audio session is active and the app is in front, and `MPRemoteCommandCenter` has no
-    volume command. Holding a silent playback session to catch them in the background would make
-    this app the system's Now Playing app, stop other apps' audio and cost battery, so it isn't
-    done (see `AudioSessionController.setVolumeWatch`).
+    **Known limitation.** At the phone's maximum or minimum volume a press changes nothing, so
+    iOS reports no change and no card shows (turn the phone's volume to the middle to check the
+    card). The app doesn't work around it: the usual trick of nudging the volume back to detect
+    the press would change the phone's volume.
+
+    **Outside the app (not supported).** The card only shows while the app is in front. iOS gives
+    an app no way to see the volume buttons from the lock screen or the background; a silent
+    playback session held for that would make this app the system's Now Playing app, stop other
+    apps' audio and cost battery, so it isn't done (see `AudioSessionController.setVolumeWatch`,
+    which keeps only a quiet `.ambient` session, and only while the app is in front and casting).
 
 Write down the device model, iOS version, receiver model and firmware, and the result of each
 step in the release notes or PR.

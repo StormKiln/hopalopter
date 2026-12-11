@@ -76,6 +76,10 @@ import os
   @ObservationIgnored private let castBridge: GoogleCastBridge
   @ObservationIgnored private var castController: CastController?
   @ObservationIgnored private var castVolumeHUD: CastVolumeHUD?
+  @ObservationIgnored private var phoneVolume: PhoneVolumeObserver?
+  /// Counts the changes of whether the phone's volume is watched, so a slow one that finishes
+  /// after a newer one is ignored.
+  @ObservationIgnored private var volumeWatchGeneration = 0
 
   /// Launch work (catalog, first profile read) finished: screens can decide what to show.
   private(set) var isReady = false
@@ -273,13 +277,19 @@ import os
     hooks.listeners = { [weak self] in self?.selection.selectedIds ?? [] }
     cast.hooks = hooks
     castController = CastController(model: cast, volume: castVolume, bridge: castBridge)
+    phoneVolume = PhoneVolumeObserver { [castVolume] in castVolume.phoneVolumeButtonPressed() }
+    // Activating the quiet session (also again after a call or voice search) can move the
+    // reported volume: that is not a press.
+    audio.session.onVolumeWatchActivated = { [weak self] in self?.phoneVolume?.rebaseline() }
     watchHardwareVolumeButtons()
-    castVolumeHUD = CastVolumeHUD(model: castVolume)
+    castVolumeHUD = CastVolumeHUD(
+      model: castVolume, deviceName: { [weak self] in self?.cast.deviceName })
   }
 
   /// While a speaker is connected and the app is in front, the audio session is kept active
-  /// (quietly: `AudioSessionController.setVolumeWatch`) so the system delivers the phone's
-  /// volume buttons to the Cast SDK.
+  /// (quietly: `AudioSessionController.setVolumeWatch`) so the system reports the phone's
+  /// volume, and a press of its buttons (a change of that volume) shows the speaker's volume
+  /// popup. The buttons themselves are left to the system: they change the phone's volume.
   private func watchHardwareVolumeButtons() {
     withObservationTracking {
       _ = castVolume.wantsHardwareButtons
@@ -287,7 +297,13 @@ import os
       Task { @MainActor in
         guard let self else { return }
         self.watchHardwareVolumeButtons()  // re-arm before awaiting, so no change is missed
-        await self.audio.session.setVolumeWatch(self.castVolume.wantsHardwareButtons)
+        let wants = self.castVolume.wantsHardwareButtons
+        self.volumeWatchGeneration += 1
+        let generation = self.volumeWatchGeneration
+        await self.audio.session.setVolumeWatch(wants)
+        // A newer change has taken over while this waited: its outcome is the one that counts.
+        guard generation == self.volumeWatchGeneration else { return }
+        if wants { self.phoneVolume?.start() } else { self.phoneVolume?.stop() }
       }
     }
   }

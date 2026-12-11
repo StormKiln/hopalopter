@@ -82,7 +82,8 @@ struct SingleWindow<Content: View>: View {
   }
 }
 
-@MainActor private enum WindowRegistry {
+/// Which window scene holds the app (also read by the volume popup, to show up in that one).
+@MainActor enum WindowRegistry {
   static var claims = WindowClaims()
 }
 

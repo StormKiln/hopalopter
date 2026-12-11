@@ -139,28 +139,34 @@ import Testing
 
   // MARK: Following the receiver
 
-  @Test func theSliderFollowsChangesMadeElsewhereAndFlashesThePopup() {
+  @Test func theSliderFollowsChangesMadeElsewhereWithoutAPopup() {
     let (m, sent) = make(volume: 0.4)
     m.received(volume: 0.45, muted: false)
     #expect(abs(m.level - 0.45) < 0.0001)
-    #expect(m.isPopupVisible)
+    #expect(!m.isPopupVisible)
     #expect(sent.volumes.isEmpty)  // never sent back
-    m.hidePopup(token: m.popupToken)
-    #expect(!m.isPopupVisible)
-    m.received(volume: 0.45, muted: false)  // nothing changed: no popup
-    #expect(!m.isPopupVisible)
     m.received(volume: 0.45, muted: true)  // muted elsewhere
-    #expect(m.isMuted && m.isPopupVisible)
+    #expect(m.isMuted && !m.isPopupVisible)
   }
 
-  @Test func theEchoOfAnOwnChangeNeverFlashesThePopup() {
+  @Test func aPopupThatIsShowingStaysInSyncWithTheSpeaker() {
+    let (m, _) = make(volume: 0.4)
+    m.phoneVolumeButtonPressed()
+    m.received(volume: 0.7, muted: false)  // changed on the speaker itself
+    #expect(abs(m.level - 0.7) < 0.0001 && abs(m.sliderValue - 0.7) < 0.0001)
+    m.received(volume: 0.7, muted: true)
+    #expect(m.isMuted && m.sliderValue == 0)
+    #expect(m.isPopupVisible)  // and it didn't hide or restart anything
+  }
+
+  @Test func theEchoOfAnOwnChangeIsNotShownAsAChange() {
     let (m, _) = make(volume: 0.4)
     m.setLevel(0.7)
     m.received(volume: 0.7, muted: false)
-    #expect(!m.isPopupVisible)
-    // A later change by someone else does.
+    #expect(m.level == 0.7 && !m.isPopupVisible)
+    // A later change by someone else moves the slider, still without a popup.
     m.received(volume: 0.6, muted: false)
-    #expect(m.isPopupVisible)
+    #expect(abs(m.level - 0.6) < 0.0001 && !m.isPopupVisible)
   }
 
   @Test func whatTheReceiverReportsWhileDraggingIsIgnored() {
@@ -227,7 +233,7 @@ import Testing
     #expect(m.level == 0.8 && !m.isPopupVisible)
     // Then it is someone else's change again.
     m.received(volume: 0.3, muted: false)
-    #expect(abs(m.level - 0.3) < 0.0001 && m.isPopupVisible)
+    #expect(abs(m.level - 0.3) < 0.0001 && !m.isPopupVisible)
   }
 
   @Test func reportsAreEchoesOnlyForASecondAfterTheLastSend() {
@@ -238,7 +244,7 @@ import Testing
     #expect(m.level == 0.5 && !m.isPopupVisible)
     sent.advance(0.2)  // the echo never came (the speaker rounded it): the window is over
     m.received(volume: 0.45, muted: false)
-    #expect(abs(m.level - 0.45) < 0.0001 && m.isPopupVisible)
+    #expect(abs(m.level - 0.45) < 0.0001 && !m.isPopupVisible)
   }
 
   @Test func rapidVoiceOverStepsAreThrottledToo() async {
@@ -287,15 +293,17 @@ import Testing
 
   // MARK: Popup only where it can be seen
 
-  @Test func theBackgroundNeverFlashesThePopupAndLeavingClearsIt() {
+  @Test func theBackgroundNeverShowsThePopupAndLeavingClearsIt() {
     let (m, _) = make(volume: 0.4, foreground: false)
+    m.phoneVolumeButtonPressed()  // a press while the app is behind
+    #expect(!m.isPopupVisible)
     m.received(volume: 0.7, muted: false)  // changed on the speaker while the app is behind
     #expect(abs(m.level - 0.7) < 0.0001)  // the slider still follows
     #expect(!m.isPopupVisible)
     m.isForeground = true
-    m.received(volume: 0.6, muted: false)
+    m.phoneVolumeButtonPressed()
     #expect(m.isPopupVisible)
-    m.isForeground = false  // locked or switched away with the pill up
+    m.isForeground = false  // locked or switched away with the popup up
     #expect(!m.isPopupVisible)
   }
 
@@ -316,22 +324,132 @@ import Testing
     #expect(abs(m.level - 0.2) < 0.0001)
   }
 
-  @Test func aSpeakerWithFixedVolumeNeverFlashesThePopup() {
+  @Test func aSpeakerWithFixedVolumeNeverShowsThePopup() {
     let (m, _) = make(traits: CastVolumeTraits(increment: 0))
-    m.flashPopup()
+    m.phoneVolumeButtonPressed()
     #expect(!m.isPopupVisible)
   }
 
-  // MARK: Popup timer
-
-  @Test func aLaterFlashOwnsTheHideTimer() {
-    let (m, _) = make()
-    m.flashPopup()
-    let first = m.popupToken
-    m.flashPopup()
-    m.hidePopup(token: first)  // the first flash's timer fires late
-    #expect(m.isPopupVisible)
-    m.hidePopup(token: m.popupToken)
+  @Test func noSessionNeverShowsThePopupAndEndingOneClearsIt() {
+    let (m, _) = make(connected: false)
+    m.phoneVolumeButtonPressed()
     #expect(!m.isPopupVisible)
+    m.sessionStarted(volume: 0.4, muted: false, traits: CastVolumeTraits())
+    m.phoneVolumeButtonPressed()
+    #expect(m.isPopupVisible)
+    m.sessionEnded()
+    #expect(!m.isPopupVisible)
+  }
+
+  // MARK: Popup
+
+  @Test func aPhoneButtonPressShowsThePopupAndAnnouncesIt() {
+    let (m, sent) = make(volume: 0.4)
+    let before = m.popupToken
+    m.phoneVolumeButtonPressed()
+    #expect(m.isPopupVisible)
+    #expect(m.popupToken != before)  // the view announces the volume on each press
+    #expect(sent.volumes.isEmpty)  // the press never touches the speaker
+  }
+
+  @Test func thePopupHidesThreeSecondsAfterThePress() async {
+    let (m, sent) = make()
+    m.phoneVolumeButtonPressed()
+    await eventually { !sent.sleeper.pending.isEmpty }
+    #expect(sent.sleeper.pending == [.seconds(3)])
+    sent.sleeper.fire(.seconds(3))
+    await eventually { !m.isPopupVisible }
+    #expect(!m.isPopupVisible)
+  }
+
+  @Test func eachPressAndEachInteractionRestartsTheHideTimer() async {
+    let (m, sent) = make(volume: 0.4)
+    let timers: () -> Int = { sent.sleeper.pending.filter { $0 == .seconds(3) }.count }
+    let cancelled: () -> Int = { sent.sleeper.cancelled.filter { $0 == .seconds(3) }.count }
+    /// Lets the cancelled timer go and the new one start.
+    func settle() async { for _ in 0..<100 { await Task.yield() } }
+    m.phoneVolumeButtonPressed()
+    await settle()
+    #expect(timers() == 1 && cancelled() == 0)
+    // Each of these must cancel the running timer and start a new one: a no-op fails.
+    let interactions: [(String, @MainActor () -> Void)] = [
+      ("a second press", { m.phoneVolumeButtonPressed() }),
+      ("mute", { m.toggleMuted() }),
+      ("a touch", { m.keepPopup() }),
+      ("the slider", { m.setLevel(0.9) }),
+    ]
+    for (n, (name, act)) in interactions.enumerated() {
+      act()
+      await settle()
+      #expect(timers() == 1, "\(name): one timer, not two")
+      #expect(cancelled() == n + 1, "\(name): the previous timer was cancelled")
+    }
+    // Only the newest timer is alive: it hides the popup.
+    sent.sleeper.fire(.seconds(3))
+    await eventually { !m.isPopupVisible }
+    #expect(!m.isPopupVisible)
+  }
+
+  @Test func thePopupIsHeldWhileVoiceOverIsOnItAndLetGoOnDismissal() async {
+    let (m, sent) = make()
+    let timers: () -> Int = { sent.sleeper.pending.filter { $0 == .seconds(3) }.count }
+    func settle() async { for _ in 0..<100 { await Task.yield() } }
+    m.phoneVolumeButtonPressed()
+    m.setPopupHeld(true)
+    await settle()
+    #expect(m.isPopupVisible && timers() == 0)
+    m.phoneVolumeButtonPressed()  // another press doesn't start a timer while held
+    await settle()
+    #expect(timers() == 0)
+    m.setPopupHeld(false)
+    await settle()
+    #expect(timers() == 1)
+    // Dismissed while held: the next popup times out as usual.
+    m.setPopupHeld(true)
+    m.hidePopup()
+    m.phoneVolumeButtonPressed()
+    await settle()
+    #expect(timers() == 1)
+  }
+
+  @Test func thePopupStaysWhileTheSliderIsDraggedAndHidesAfterLettingGo() async {
+    let (m, sent) = make(volume: 0.4)
+    m.phoneVolumeButtonPressed()
+    await eventually { sent.sleeper.pending.contains(.seconds(3)) }
+    m.setAdjusting(true)  // the finger goes down: the timer stops
+    await eventually { !sent.sleeper.pending.contains(.seconds(3)) }
+    #expect(!sent.sleeper.pending.contains(.seconds(3)))
+    sent.advance(10)
+    m.setLevel(0.6)
+    await eventually { !sent.sleeper.pending.contains(.seconds(3)) }
+    #expect(m.isPopupVisible && !sent.sleeper.pending.contains(.seconds(3)))
+    m.setAdjusting(false)  // let go: three more seconds
+    await eventually { sent.sleeper.pending.contains(.seconds(3)) }
+    sent.sleeper.fire(.seconds(3))
+    await eventually { !m.isPopupVisible }
+    #expect(!m.isPopupVisible)
+  }
+
+  @Test func theSlidersChangesReachTheSpeakerFromThePopup() {
+    let (m, sent) = make(volume: 0.4)
+    m.phoneVolumeButtonPressed()
+    m.setAdjusting(true)
+    m.setLevel(0.65)
+    m.setAdjusting(false)
+    #expect(sent.volumes == [0.65])
+    m.toggleMuted()
+    #expect(sent.muted == [true])
+  }
+
+  @Test func dismissingHidesThePopupAtOnce() async {
+    let (m, sent) = make()
+    m.phoneVolumeButtonPressed()
+    await eventually { sent.sleeper.pending.contains(.seconds(3)) }
+    m.hidePopup()
+    #expect(!m.isPopupVisible)
+    await eventually { !sent.sleeper.pending.contains(.seconds(3)) }  // its timer is gone
+    #expect(sent.sleeper.pending.isEmpty)
+    m.keepPopup()  // nothing showing: nothing to keep
+    #expect(!m.isPopupVisible && sent.sleeper.pending.isEmpty)
   }
 }

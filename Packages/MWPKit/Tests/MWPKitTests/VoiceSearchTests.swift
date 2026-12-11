@@ -102,6 +102,9 @@ import Testing
   private var waiters: [Waiter] = []
   private var nextId = 0
 
+  /// The durations of the waits that were cancelled, oldest first.
+  private(set) var cancelled: [Duration] = []
+
   /// The durations being waited on now, oldest first.
   var pending: [Duration] { waiters.map(\.duration) }
 
@@ -119,7 +122,9 @@ import Testing
 
   private func cancel(_ id: Int) {
     guard let i = waiters.firstIndex(where: { $0.id == id }) else { return }
-    waiters.remove(at: i).continuation.resume(throwing: CancellationError())
+    let waiter = waiters.remove(at: i)
+    cancelled.append(waiter.duration)
+    waiter.continuation.resume(throwing: CancellationError())
   }
 
   /// Lets every wait of exactly this length finish.
