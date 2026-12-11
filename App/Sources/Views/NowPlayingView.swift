@@ -57,8 +57,8 @@ struct NowPlayingView: View {
             .padding(.bottom, 4)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("nowplaying.title")
-          // Where the story lives, as a link back to it; it takes the subtitle's place (the
-          // subtitle only names the same collection and season, and adds the story's number).
+          // Where the story lives, as a link back to it; it takes the subtitle's place (the link
+          // names the same collection, season and story number).
           if let place = np.place {
             SeasonLink(place: place)
           } else {
@@ -163,8 +163,8 @@ struct NowPlayingView: View {
 
 // MARK: - Season link
 
-/// Under the title: where the story lives ("Legends of Magic Woods · Season 3 ›"). Tapping it
-/// closes Now Playing and opens that season, with the story in view, to pick another.
+/// Under the title: where the story lives ("Legends of Magic Woods · Season 3 · Story 10 ›").
+/// Tapping it closes Now Playing and opens that season, with the story in view, to pick another.
 private struct SeasonLink: View {
   let place: StoryPlace
   @Environment(AppContainer.self) private var app
@@ -186,6 +186,7 @@ private struct SeasonLink: View {
     }
     .buttonStyle(SquishButtonStyle())
     .accessibilityLabel(place.linkAccessibilityLabel)
+    .accessibilityInputLabels([place.linkText, place.menuTitle])
     .accessibilityIdentifier("nowplaying.season")
   }
 }

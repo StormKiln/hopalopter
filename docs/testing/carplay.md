@@ -1,7 +1,7 @@
 # CarPlay: manual test
 
 CI can't drive CarPlay. `CarPlayModel` (MWPKit) has unit tests for the lists (collections, seasons, stories), the caps,
-the empty states, the single-season shortcut, the list the album/artist button opens (`levelForCurrentStory`) and the "nobody selected" routing (`CarPlayModelTests`). The templates and scene in
+the empty states, the single-season shortcut, the list the album/artist button opens (`levelsForCurrentStory`) and the "nobody selected" routing (`CarPlayModelTests`). The templates and scene in
 `App/Sources/CarPlay/` need this manual run.
 
 ## Where to run it
@@ -67,14 +67,16 @@ DevContent: `make app-devfixture` or `make app-devcontent`). Then open the CarPl
     Stories → Legends → Season 1 → a story → Now Playing → Back → Back: no crash, no blank
     screen.
 
-12. **Go to the season (Now Playing's album/artist button).** Play a story of Legends season 2.
-    On Now Playing the album/artist line is a button (the album reads "Legends of Magic Woods,
-    season 2"). Tap it: Now Playing is replaced by the season's stories list (titled "Season 2",
-    or the collection's title for a one-season collection), with the playing story marked. Tap
-    another story: it plays and Now Playing opens. Back from the list lands on the tabs. Tap the
-    button again, then quickly tap a collection in Stories: the collection's list wins (the
-    last navigation ends up on screen, never both). The stack is the tabs and the list, so the
-    template depth limit isn't near.
+12. **Go to the season (Now Playing's album/artist button).** With nothing loaded the button is
+    off. Play a story of Legends season 2: on Now Playing the album/artist line becomes a button
+    (the album reads "Legends of Magic Woods, season 2"). Tap it: Now Playing is replaced by the
+    seasons list (titled "Legends of Magic Woods", Season 2 marked as playing) with Season 2's
+    stories above it (titled "Season 2", the playing story marked), like Stories → Legends →
+    Season 2. Back from the stories lands on the seasons, Back again on the tabs. For a
+    collection with one season (Tales) it goes straight to the stories, titled with the
+    collection. Tap another story: it plays and Now Playing opens. Tap the button, then quickly
+    tap a collection in Stories: only the last navigation ends up on screen, never both. The
+    stack is the tabs and two lists, the same depth as the drill-down.
 13. **Album/artist button after a disconnect.** Close the CarPlay display and open it again: the
     button still works (the observer is added on connect and removed on disconnect).
 

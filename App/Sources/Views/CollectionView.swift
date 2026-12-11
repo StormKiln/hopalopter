@@ -3,13 +3,13 @@ import MWPKit
 import SwiftUI
 
 /// A collection: blurred art header with the lantern cover, season chips, then its stories.
-/// A route that names a season opens on it, and one that names a story scrolls to it.
+/// "Go to Season" asks its model for a season and a story; the story is scrolled to.
 struct CollectionView: View {
-  let route: CollectionRoute
+  let collectionId: String
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
-
-  private var collectionId: String { route.id }
+  /// On screen now (a tab or the sidebar can leave it alive but hidden): only then does it scroll.
+  @State private var isVisible = false
 
   var body: some View {
     let model = app.collectionModel(collectionId)
@@ -18,11 +18,15 @@ struct CollectionView: View {
       ScrollView {
         content(model, collection)
       }
-      // The story to bring into view, once it is among the rows (the season may still be
-      // loading). Each request is new, so asking for the same story again scrolls again.
-      .onChange(of: revealTarget(model), initial: true) { _, target in
-        guard let target else { return }
-        scroll(to: target.episodeId, with: proxy)
+      // Scrolls to the story asked for once it is among the rows (its season may still be
+      // loading). The request is spent only after the scroll has run: a task that is cancelled
+      // first (the screen went away) leaves it for the next one.
+      .task(id: isVisible ? revealTarget(model) : nil) {
+        guard let target = isVisible ? revealTarget(model) : nil else { return }
+        // A lazy stack knows only the rows it has built: let it lay them out.
+        try? await Task.sleep(for: .milliseconds(100))
+        guard !Task.isCancelled else { return }
+        proxy.scrollTo(target.episodeId, anchor: .center)
         model.revealed(target)
       }
     }
@@ -31,7 +35,14 @@ struct CollectionView: View {
     .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
     .toolbarBackground(.hidden, for: .navigationBar)
-    .task(id: route) { model.show(season: route.seasonId, episode: route.episodeId) }
+    .onAppear {
+      isVisible = true
+      model.screenDidAppear()
+    }
+    .onDisappear {
+      isVisible = false
+      model.screenDidDisappear()
+    }
     .task(id: app.modelsVersion) { await model.refresh() }
   }
 
@@ -40,14 +51,6 @@ struct CollectionView: View {
     guard let reveal = model.reveal, model.rows.contains(where: { $0.id == reveal.episodeId })
     else { return nil }
     return reveal
-  }
-
-  /// Scrolls after the rows have been laid out (a lazy stack knows only the rows it has built).
-  private func scroll(to id: String, with proxy: ScrollViewProxy) {
-    Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(100))
-      proxy.scrollTo(id, anchor: .center)
-    }
   }
 
   private func content(_ model: CollectionModel, _ collection: StoryCollection?) -> some View {
@@ -123,6 +126,7 @@ private struct CollectionHero: View {
             .foregroundStyle(palette.ink)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("collection.title")
           Text(byline)
             .font(.sans(14, .regular, .subheadline))
             .foregroundStyle(palette.inkSoft)

@@ -228,20 +228,17 @@ struct MainView: View {
     .onChange(of: app.collectionRequest, initial: true) { _, request in
       guard let request else { return }
       app.collectionRequest = nil
-      show(request.route)
+      show(request.place)
     }
   }
 
-  /// "Go to Season": the collection, in Home's stack (Home also opens collections, and is where
+  /// "Go to Season": the collection in Home's stack (Home also opens collections, and is where
   /// the app starts in one; the stack is replaced, so Back goes to Home). On iPad it also
-  /// selects Home in the sidebar. A route already on screen doesn't change the stack, so the
-  /// season and story are applied by hand then.
-  private func show(_ route: CollectionRoute) {
-    let path = NavigationPath([route])
-    if paths[.home] == path {
-      app.collectionModel(route.id).show(season: route.seasonId, episode: route.episodeId)
-    }
-    paths[.home] = path
+  /// selects Home in the sidebar. The season and story are asked of the collection's model
+  /// once, here, so coming back to the screen later (another tab, the sidebar) doesn't repeat it.
+  private func show(_ place: StoryPlace) {
+    app.collectionModel(place.collectionId).show(season: place.seasonId, episode: place.episodeId)
+    paths[.home] = NavigationPath([CollectionRoute(id: place.collectionId)])
     section = .home
   }
 
@@ -299,7 +296,7 @@ struct MainView: View {
         }
       }
       .navigationDestination(for: CollectionRoute.self) { route in
-        CollectionView(route: route)
+        CollectionView(collectionId: route.id)
       }
     }
   }

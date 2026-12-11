@@ -216,14 +216,17 @@ public enum CarPlayStoryAction: Sendable, Equatable {
     }
   }
 
-  /// The list of the loaded story's season (what the Now Playing album/artist button opens):
-  /// the stories of that season, with the story marked as playing. Nil with nothing loaded or
+  /// The lists of the loaded story's season, top first (what the Now Playing album/artist
+  /// button opens): the collection's seasons, then the season's stories with the story marked
+  /// as playing; just the stories for a collection with one season. Nil with nothing loaded or
   /// when the story isn't in the catalog.
-  public var levelForCurrentStory: CarPlayLevel? {
+  public var levelsForCurrentStory: [CarPlayLevel]? {
     guard let episode = engine.current, let index = catalog.index,
       let season = index.season(episode.seasonId)
     else { return nil }
-    return .stories(seasonId: season.id)
+    let stories = CarPlayLevel.stories(seasonId: season.id)
+    guard index.seasons(inCollection: season.collectionId).count > 1 else { return [stories] }
+    return [.seasons(collectionId: season.collectionId), stories]
   }
 
   /// The collection a level belongs to.

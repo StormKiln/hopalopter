@@ -2,23 +2,9 @@ import MWPCore
 import MWPKit
 import SwiftUI
 
-/// Where a collection card or story opens. A route from "Go to Season" also names the season to
-/// show and the story to scroll to.
+/// Where a collection card or story opens.
 struct CollectionRoute: Hashable {
   let id: String
-  var seasonId: String?
-  var episodeId: String?
-
-  init(id: String, seasonId: String? = nil, episodeId: String? = nil) {
-    self.id = id
-    self.seasonId = seasonId
-    self.episodeId = episodeId
-  }
-
-  /// The story's collection, on the story's season, scrolled to the story.
-  init(_ place: StoryPlace) {
-    self.init(id: place.collectionId, seasonId: place.seasonId, episodeId: place.episodeId)
-  }
 }
 
 /// Home: greeting and listeners, the arched Continue card, Up next, Collections, Heard the most.

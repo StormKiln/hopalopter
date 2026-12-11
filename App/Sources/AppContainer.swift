@@ -86,13 +86,13 @@ import os
   /// Shows "Who's listening?" full screen (launch with no saved selection).
   var needsWhoListening = false
   var showNowPlaying = false
-  /// A request to show a collection screen (with a season and a story): "Go to Season" from
+  /// A request to show a story's collection, on its season, scrolled to it: "Go to Season" from
   /// Now Playing or the mini player. The main view takes it and clears it.
   var collectionRequest: CollectionRequest?
 
   struct CollectionRequest: Equatable, Identifiable {
     let id = UUID()
-    let route: CollectionRoute
+    let place: StoryPlace
   }
   /// Family edits are unlocked until this time (the grown-up check).
   var grownUpUntil: Date?
@@ -607,7 +607,7 @@ import os
   func goToCurrentSeason() {
     guard let place = nowPlaying.place else { return }
     showNowPlaying = false
-    collectionRequest = CollectionRequest(route: CollectionRoute(place))
+    collectionRequest = CollectionRequest(place: place)
   }
 
   // MARK: Playback

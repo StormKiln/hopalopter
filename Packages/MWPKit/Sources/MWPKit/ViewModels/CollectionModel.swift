@@ -110,12 +110,19 @@ struct StoryProgress: Sendable, Equatable {
   }
 
   /// A story to bring into view (the screen scrolls to it), and which request this is: asking
-  /// for the same story twice is two requests.
+  /// for the same story twice is two requests. It is cleared when the screen has scrolled, when
+  /// another season is picked, and when no screen of this collection is left.
   public struct Reveal: Sendable, Equatable {
     public var episodeId: String
     public var serial: Int
   }
   public private(set) var reveal: Reveal?
+
+  /// How long a request outlives the last screen of this collection: a screen replacing
+  /// another (a tab switch, "Go to Season" from a collection that is open elsewhere) appears
+  /// about when the old one goes.
+  @ObservationIgnored var revealGrace: Duration = .milliseconds(600)
+  @ObservationIgnored private var screensOnShow = 0
 
   public var selectedSeason: SeasonChip? { seasons.first { $0.id == selectedSeasonId } }
 
@@ -133,6 +140,20 @@ struct StoryProgress: Sendable, Equatable {
   public func selectSeason(_ id: String) {
     guard seasons.contains(where: { $0.id == id }) else { return }
     selectedSeasonId = id
+    reveal = nil  // a story of another season isn't wanted any more
+  }
+
+  /// A screen of this collection came on screen / went off. When the last one has gone, a
+  /// request that was never scrolled to is dropped, so coming back later doesn't jump.
+  public func screenDidAppear() { screensOnShow += 1 }
+
+  public func screenDidDisappear() {
+    screensOnShow = max(0, screensOnShow - 1)
+    guard screensOnShow == 0, reveal != nil else { return }
+    Task { @MainActor [weak self, grace = revealGrace] in
+      try? await Task.sleep(for: grace)
+      if let self, self.screensOnShow == 0 { self.reveal = nil }
+    }
   }
 
   /// Opens a season (now, or once the seasons load: it overrides the default and an earlier pick)

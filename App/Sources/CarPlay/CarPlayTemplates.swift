@@ -11,11 +11,12 @@ import UIKit
 /// collection with one season skips the seasons list), or Search → its results list, and Now
 /// Playing is pushed from the root (anything already pushed is popped first), so it is never
 /// deeper than root + 1. Now Playing's album/artist button also pops to the root and pushes the
-/// loaded story's season (its stories), so that list is root + 1.
-/// `CarPlayModel.maxTemplateDepth` is the audio limit (5, root included); a push that would pass
-/// it, or that CarPlay refuses, shows the stories in place of the list it was tapped in. Lists
-/// follow the model through observation and are updated in place, never re-pushed; a change that
-/// only moves the playing indicator touches just that flag.
+/// loaded story's collection like the drill-down does (its seasons, then the season's stories),
+/// so that is root + 2 too. `CarPlayModel.maxTemplateDepth` is the audio limit (5, root
+/// included); a push that would pass it, or that CarPlay refuses, shows the stories in place of
+/// the list it was tapped in. Lists follow the model through observation and are updated in
+/// place, never re-pushed; a change that only moves the playing indicator touches just that
+/// flag.
 ///
 /// The Listeners tab is a listener chooser (like the phone's "Who's listening?"): while it is
 /// shown, toggles wait and are applied once when it is left, so picking never stops the story.
@@ -111,8 +112,8 @@ import UIKit
         self?.selectListenersTab()
       },
       showNowPlaying: { [weak self] in await self?.showNowPlaying() })
-    // The album/artist button on Now Playing opens the loaded story's season.
-    CPNowPlayingTemplate.shared.isAlbumArtistButtonEnabled = true
+    // The album/artist button on Now Playing opens the loaded story's season (`render()` turns
+    // it on while a story is loaded).
     CPNowPlayingTemplate.shared.add(self)
     observe()
     Task {
@@ -127,6 +128,7 @@ import UIKit
   func disconnect() {
     connected = false
     CPNowPlayingTemplate.shared.remove(self)
+    CPNowPlayingTemplate.shared.isAlbumArtistButtonEnabled = false
     container.carPlayActions = nil
     openLists = []
     setChoosingListeners(false)
@@ -162,6 +164,11 @@ import UIKit
   }
 
   private func render() {
+    // The album/artist button has somewhere to go only while a story is loaded.
+    let hasSeason = model.levelsForCurrentStory != nil
+    if CPNowPlayingTemplate.shared.isAlbumArtistButtonEnabled != hasSeason {
+      CPNowPlayingTemplate.shared.isAlbumArtistButtonEnabled = hasSeason
+    }
     renderContinue()
     renderCollections()
     renderListeners()
@@ -417,25 +424,47 @@ import UIKit
   /// Replaces any other pushed list (pops to the root first).
   private func openCollection(_ id: String, from origin: CPListTemplate) async {
     guard isShowing(origin), let level = model.firstLevel(forCollection: id) else { return }
-    await open(level)
+    await open([level])
   }
 
-  /// Now Playing's album/artist button: the loaded story's season, its story marked as playing.
-  /// Replaces whatever is pushed, Now Playing included (Back lands on the tabs).
+  /// Now Playing's album/artist button: the loaded story's season, like the drill-down gets
+  /// there (the collection's seasons, then its stories with the story marked as playing; just the
+  /// stories for a collection with one season). Replaces whatever is pushed, Now Playing
+  /// included (Back goes to the seasons, then the tabs).
   private func openCurrentSeason() async {
-    guard connected, let level = model.levelForCurrentStory else { return }
-    await open(level)
+    guard connected, let levels = model.levelsForCurrentStory else { return }
+    await open(levels)
   }
 
-  /// Pops to the root, then pushes `level`'s list. Gives up when another navigation started
-  /// while it read the rows or popped.
-  private func open(_ level: CarPlayLevel) async {
+  /// Pops to the root, then pushes a list for each of `levels` (a collection's first level, or
+  /// its seasons and then one season's stories). Gives up when another navigation started
+  /// while it read the rows, popped or pushed.
+  private func open(_ levels: [CarPlayLevel]) async {
     let token = beginNavigation()
-    let sections = await model.sections(for: level)
+    var lists: [[CarPlaySection]] = []
+    for level in levels { lists.append(await model.sections(for: level)) }
     guard connected, token == navigation else { return }
     await popToRoot()
     guard connected, token == navigation else { return }
-    await push(level, sections)
+    for (i, level) in levels.enumerated() {
+      // Only the last list is animated in: the lists under it are just there to go Back to.
+      let animated = i == levels.count - 1
+      if i > 0, let above = openLists.last?.template {
+        // The stack can't take another list (or CarPlay refuses it): the stories take the place
+        // of the seasons in the list on screen, as when a season is opened there.
+        guard CarPlayModel.canPush(onStackOfDepth: interface.templates.count) else {
+          showInPlace(level, lists[i], of: above)
+          return
+        }
+        guard await push(level, lists[i], animated: animated) else {
+          showInPlace(level, lists[i], of: above)
+          return
+        }
+      } else if !(await push(level, lists[i], animated: animated)) {
+        return
+      }
+      guard connected, token == navigation else { return }
+    }
   }
 
   /// Opens a season's stories above its seasons list. Does nothing unless that list is the one
@@ -457,13 +486,15 @@ import UIKit
 
   /// Pushes a list for `level`; false when CarPlay refused it (nothing is tracked then).
   @discardableResult
-  private func push(_ level: CarPlayLevel, _ sections: [CarPlaySection]) async -> Bool {
+  private func push(
+    _ level: CarPlayLevel, _ sections: [CarPlaySection], animated: Bool = true
+  ) async -> Bool {
     let list = CPListTemplate(title: model.title(for: level), sections: [])
     list.updateSections(sections.map { section($0, at: level, in: list) })
     list.emptyViewTitleVariants = [CarPlayModel.storiesEmpty.title]
     openLists.append((level, list))
     do {
-      _ = try await interface.pushTemplate(list, animated: true)
+      _ = try await interface.pushTemplate(list, animated: animated)
       return true
     } catch {
       openLists.removeAll { $0.template === list }
