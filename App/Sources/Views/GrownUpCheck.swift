@@ -12,31 +12,55 @@ import SwiftUI
 /// - For VoiceOver and Switch Control, an "Unlock changes" action that asks to confirm, so one
 ///   stray double-tap by a child can't unlock.
 /// - "Changes unlocked" / "Changes locked" announced when the gate opens or locks.
-/// - `onUnlocked` runs after each unlock (a hold or the confirmed action), for one-shot uses
-///   such as leaving kid mode.
+/// - The gate locks itself when its unlock runs out, so the screen, the card and the
+///   announcement change at that moment.
+/// - `onUnlocked` runs when it goes from locked to unlocked (a hold or the confirmed action),
+///   for one-shot uses such as leaving kid mode.
 ///
 /// It publishes the hold in `\.grownUpHold` (when the press began, and the copy). `GrownUpCard`
 /// is one way to show the state; a screen with its own look can read the environment and draw
 /// `GrownUpProgressLine` or its own progress.
 struct GrownUpCopy {
-  var lockedTitle = "For grown-ups"
-  var unlockedTitle = "Changes unlocked"
+  var lockedTitle: String
+  var unlockedTitle: String
   var lockedHint: String
   var unlockedHint: String
-  var lockButton = "Lock"
-  var actionName = "Unlock changes"
-  var confirmTitle = "Unlock changes?"
+  var lockButton: String
+  var actionName: String
+  var confirmTitle: String
   var confirmMessage: String
-  var confirmButton = "Unlock"
-  var unlockedAnnouncement = "Changes unlocked"
-  var lockedAnnouncement = "Changes locked"
+  var confirmButton: String
+  var unlockedAnnouncement: String
+  var lockedAnnouncement: String
+
+  init(
+    lockedTitle: String = "For grown-ups", unlockedTitle: String = "Changes unlocked",
+    lockedHint: String, unlockedHint: String, lockButton: String = "Lock",
+    actionName: String = "Unlock changes", confirmTitle: String = "Unlock changes?",
+    confirmMessage: String, confirmButton: String = "Unlock",
+    unlockedAnnouncement: String = "Changes unlocked", lockedAnnouncement: String = "Changes locked"
+  ) {
+    self.lockedTitle = lockedTitle
+    self.unlockedTitle = unlockedTitle
+    self.lockedHint = lockedHint
+    self.unlockedHint = unlockedHint
+    self.lockButton = lockButton
+    self.actionName = actionName
+    self.confirmTitle = confirmTitle
+    self.confirmMessage = confirmMessage
+    self.confirmButton = confirmButton
+    self.unlockedAnnouncement = unlockedAnnouncement
+    self.lockedAnnouncement = lockedAnnouncement
+  }
 
   /// The copy for guarding changes, with the gate's own durations in the sentences.
   init(changesGuardedBy gate: GrownUpGate) {
     let window = GrownUpGate.spoken(gate.unlockWindow)
-    lockedHint = "Press and hold here for \(GrownUpGate.spoken(gate.holdDuration)) to make changes."
-    unlockedHint = "Editing locks again after \(window)."
-    confirmMessage = "Only a grown-up should do this. It stays unlocked for \(window)."
+    self.init(
+      lockedHint:
+        "Press and hold here for \(GrownUpGate.spoken(gate.holdDuration)) to make changes.",
+      unlockedHint: "Editing locks again after \(window).",
+      confirmMessage: "Only a grown-up should do this. It stays unlocked for \(window).")
   }
 }
 
@@ -45,6 +69,9 @@ struct GrownUpHoldState {
   /// When the press being held began; nil when none is.
   var pressStart: Date?
   var copy: GrownUpCopy
+  /// Asks to unlock the way VoiceOver and Switch Control do: opens the confirmation. A card
+  /// offers it as its own action.
+  var requestUnlock: @MainActor () -> Void
 }
 
 private struct GrownUpHoldKey: EnvironmentKey {
@@ -83,7 +110,10 @@ private struct GrownUpHold: ViewModifier {
   func body(content: Content) -> some View {
     let copy = copy ?? GrownUpCopy(changesGuardedBy: gate)
     content
-      .environment(\.grownUpHold, GrownUpHoldState(pressStart: pressStart, copy: copy))
+      .environment(
+        \.grownUpHold,
+        GrownUpHoldState(pressStart: pressStart, copy: copy, requestUnlock: { confirming = true })
+      )
       .simultaneousGesture(
         LongPressGesture(minimumDuration: gate.holdDuration)
           .updating($pressStart) { _, start, _ in
@@ -93,17 +123,30 @@ private struct GrownUpHold: ViewModifier {
           // gets here.
           .onEnded { _ in unlock() }
       )
-      // A container with the action on it, as the old banner was: bare actions on a plain stack
-      // pushed the Search screen's accessibility audit into "Potentially inaccessible text".
+      // The action on a container, as the old banner had it, so it is offered wherever the
+      // modifier is used. (Bare actions on a plain stack made the Search screen's accessibility
+      // audit report "Potentially inaccessible text" here; as a container it stays clean.) A
+      // container's actions may not reach its children, so `GrownUpCard` offers it too.
       .accessibilityElement(children: .contain)
       .accessibilityActions {
-        Button(copy.actionName) { confirming = true }
+        if !gate.isUnlocked() {
+          Button(copy.actionName) { confirming = true }
+        }
       }
       .confirmationDialog(copy.confirmTitle, isPresented: $confirming, titleVisibility: .visible) {
         Button(copy.confirmButton) { unlock() }
         Button("Cancel", role: .cancel) {}
       } message: {
         Text(copy.confirmMessage)
+      }
+      // Expiry is a state change: lock at the instant it comes, so what the gate guards, the
+      // card and the announcement all change together. (`isUnlocked` checks the clock too, as a
+      // backstop.)
+      .task(id: gate) {
+        guard let end = gate.expiry else { return }
+        do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
+        guard gate.expiry == end else { return }
+        withAnimation(grownUpAnimation(reduceMotion: reduceMotion)) { gate.lock() }
       }
       .onChange(of: gate) { old, new in
         let was = old.isUnlocked()
@@ -116,8 +159,10 @@ private struct GrownUpHold: ViewModifier {
   }
 
   private func unlock() {
+    let wasLocked = !gate.isUnlocked()
     withAnimation(grownUpAnimation(reduceMotion: reduceMotion)) { gate.unlock() }
-    onUnlocked?()
+    // Holding again while unlocked only extends the window.
+    if wasLocked { onUnlocked?() }
   }
 }
 
@@ -133,7 +178,8 @@ struct GrownUpCard: View {
     TimelineView(.animation(minimumInterval: 1, paused: !gate.expires())) { _ in
       GrownUpCardContent(
         gate: $gate, unlocked: gate.isUnlocked(),
-        copy: hold?.copy ?? GrownUpCopy(changesGuardedBy: gate), pressStart: hold?.pressStart)
+        copy: hold?.copy ?? GrownUpCopy(changesGuardedBy: gate), pressStart: hold?.pressStart,
+        requestUnlock: hold?.requestUnlock)
     }
   }
 }
@@ -143,6 +189,7 @@ private struct GrownUpCardContent: View {
   let unlocked: Bool
   let copy: GrownUpCopy
   let pressStart: Date?
+  let requestUnlock: (@MainActor () -> Void)?
   @Environment(\.palette) private var palette
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -186,6 +233,11 @@ private struct GrownUpCardContent: View {
     // Locked, the card is one element VoiceOver can land on; unlocked, its Lock button must stay
     // reachable.
     .accessibilityElement(children: unlocked ? .contain : .combine)
+    .accessibilityActions {
+      if !unlocked, let requestUnlock {
+        Button(copy.actionName, action: requestUnlock)
+      }
+    }
   }
 }
 

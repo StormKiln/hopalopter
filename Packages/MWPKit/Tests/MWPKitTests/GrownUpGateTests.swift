@@ -60,6 +60,20 @@ import Testing
     #expect(!gate.isUnlocked(at: later(10)))
   }
 
+  @Test func expiryIsWhenTheUnlockEnds() {
+    var gate = GrownUpGate(holdDuration: 2, unlockWindow: 300)
+    #expect(gate.expiry == nil)
+    gate.unlock(at: t0)
+    #expect(gate.expiry == later(300))
+    gate.unlock(until: later(10))
+    #expect(gate.expiry == later(10))
+    gate.unlock(until: nil)
+    #expect(gate.expiry == nil)  // open-ended: nothing to wait for
+    gate.unlock(at: t0)
+    gate.lock()
+    #expect(gate.expiry == nil)
+  }
+
   @Test func unlockingAgainRestartsTheWindow() {
     var gate = GrownUpGate(holdDuration: 2, unlockWindow: 300)
     gate.unlock(at: t0)

@@ -27,10 +27,12 @@ today (2 seconds to hold, 5 minutes unlocked).
 
 1. VoiceOver on, Family tab: the locked card is one element, "For grown-ups, Press and hold here
    for 2 seconds to make changes", and **Unlock changes** is in its actions (Actions rotor; for
-   Switch Control, the item's menu). The action is a modifier-level one, so check it is also
-   offered on other elements of the page.
+   Switch Control, the item's menu). The card offers it itself; the page container carries it
+   too, so check the action is listed once on the card, not twice, and that it is not offered
+   while unlocked.
 2. Choosing it asks "Unlock changes?" ("Only a grown-up should do this. It stays unlocked for 5
    minutes."). **Cancel** leaves it locked. **Unlock** unlocks and VoiceOver says "Changes
    unlocked".
-3. Unlocked, the card's **Lock** button is reachable; locking says "Changes locked". (Running
-   out after 5 minutes is silent.)
+3. Unlocked, the card's **Lock** button is reachable; locking says "Changes locked".
+4. Leave it unlocked for 5 minutes (or wait it out): at that moment the card, the rows and the
+   buttons below lock together and VoiceOver says "Changes locked".

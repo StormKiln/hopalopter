@@ -35,10 +35,16 @@ public struct GrownUpGate: Equatable, Sendable {
     }
   }
 
+  /// When the unlock ends; nil while locked or when it has no end. Something should lock the gate
+  /// at this instant so what it guards changes then (`isUnlocked` is only the backstop).
+  public var expiry: Instant? {
+    if case .unlocked(let end) = state { return end }
+    return nil
+  }
+
   /// True while unlocked with an end to come, so something should be watching the clock.
   public func expires(at now: Instant = .now) -> Bool {
-    if case .unlocked(until: .some) = state { return isUnlocked(at: now) }
-    return false
+    expiry != nil && isUnlocked(at: now)
   }
 
   /// How much of the hold is done, 0 to 1.
