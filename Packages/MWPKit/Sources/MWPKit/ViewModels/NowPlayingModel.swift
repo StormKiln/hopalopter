@@ -101,12 +101,17 @@ public struct ListenerAvatar: Sendable, Equatable, Identifiable {
     canChangeRate ? nil : "Speed isn't available on speakers"
   }
 
-  /// "Sleep" when off, "End of story", "15 min".
+  /// "Sleep" when off, "End of story", "15 min", "2 stories", or "Story 1 of 2" once the run
+  /// has started.
   public var sleepLabel: String {
     switch engine.sleepTimer.mode {
     case .off: "Sleep"
     case .endOfStory: "End of story"
     case .minutes(let m): "\(m) min"
+    case .stories(let n):
+      engine.sleepTimer.storiesStarted > 0
+        ? "Story \(min(engine.sleepTimer.storiesStarted, n)) of \(n)"
+        : (n == 1 ? "1 story" : "\(n) stories")
     }
   }
   public var sleepIsActive: Bool { engine.sleepTimer.mode != .off }

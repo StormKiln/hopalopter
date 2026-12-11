@@ -146,6 +146,13 @@ public struct RemoteItem: Sendable, Equatable {
 
   public var rate: Float = 1
 
+  /// The speaker keeps its own volume (the phone's volume buttons change it, `CastVolumeModel`);
+  /// the bedtime fade doesn't reach it yet.
+  public var volume: Float {
+    get { 1 }
+    set {}
+  }
+
   public var currentTime: Double {
     if !isFrozen, pendingPosition == nil, !receiverIsOnAnotherItem, remote.position.isFinite,
       remote.position > 0

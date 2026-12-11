@@ -96,6 +96,9 @@ import os
   /// The current story played to its end (or failed): nothing is loaded to resume.
   @ObservationIgnored private var itemEnded = false
   @ObservationIgnored private var prefetchedCollections: Set<String> = []
+  /// The bedtime fade has lowered the active player's volume (it is put back to 1 at the end of
+  /// the fade, or as soon as anything else happens).
+  @ObservationIgnored private var volumeLowered = false
 
   public init(
     player: any AudioPlayer, catalog: CatalogStore, endpoint: any ContentEndpointProvider,
@@ -240,11 +243,20 @@ import os
     await enqueue { await self.doReturnToLocalPlayer() }.value
   }
 
-  /// The sleep timer was set, cleared or fired: a receiver plays on through its queue without
-  /// us, so what it was told to play after this story has to follow (`RemoteQueue.items`).
+  /// The sleep timer was set, cleared or fired. A fade in progress ends at once. A `.stories`
+  /// run starts counting with the story that is loaded now (queued, so a story still loading
+  /// counts, not the one it replaces). A receiver plays on through its queue without us, so what
+  /// it was told to play after this story has to follow (`RemoteQueue.items`).
   private func sleepTimerChanged() {
-    guard activePlayerKind == .remote else { return }
-    enqueue(awaited: false) { await self.doRefreshRemoteQueue() }
+    restoreVolume()
+    enqueue(awaited: false) { await self.doTimerChanged() }
+  }
+
+  private func doTimerChanged() async {
+    if case .stories = sleepTimer.mode, sleepTimer.storiesStarted == 0, isLoaded, let current {
+      sleepTimer.storyStarted(current.id)
+    }
+    await doRefreshRemoteQueue()
   }
 
   private func doRefreshRemoteQueue() async {
@@ -255,7 +267,8 @@ import os
       activePlayerKind == .remote, current?.id == episode.id, isLoaded
     else { return }
     let items = RemoteQueue.items(
-      startingAt: episode, index: index, endpoint: endpoint, sleepTimer: sleepTimer.mode)
+      startingAt: episode, index: index, endpoint: endpoint, sleepTimer: sleepTimer.mode,
+      storyNumber: sleepTimer.storiesStarted)
     updater.updateUpcoming(Array(items.dropFirst()), after: episode.id)
   }
 
@@ -385,7 +398,10 @@ import os
     } else if currentTime > Self.previousRestartThreshold {
       await performSeek(to: 0)
     } else if let previous = index.previousEpisode(before: current.id) {
-      await start(previous, at: 0, reason: .sequentialAdvance, listeners: listeners, index: index)
+      // Going back never adds a story to a bedtime run.
+      await start(
+        previous, at: 0, reason: .sequentialAdvance, listeners: listeners, index: index,
+        runSteps: 0)
     } else {
       await performSeek(to: 0)
     }
@@ -394,6 +410,7 @@ import os
   private func doPause() async {
     guard current != nil, !itemEnded else { return }
     player.pause()
+    restoreVolume()
     isPlaying = false
     await doFlush()
   }
@@ -408,8 +425,10 @@ import os
       return
     }
     player.rate = rate
-    player.play()
     isPlaying = true
+    // Resuming inside a bedtime's last minute starts at the volume for that place.
+    applyFade(at: currentTime)
+    player.play()
   }
 
   private func doSkip(_ seconds: Double) async {
@@ -429,6 +448,7 @@ import os
   private func doStop(keepListeners: Bool) async {
     if current != nil, !itemEnded {
       player.pause()
+      restoreVolume()
       let p = currentTime
       if p.isFinite { position = p }
       if let recorder { await leave(recorder, at: p) }
@@ -536,13 +556,15 @@ import os
       fail(Self.castNeedsInternetMessage)
       return false
     }
-    let itemMetadata = await metadata(for: episode, kind: kind)
+    let itemMetadata = await metadata(
+      for: episode, kind: kind, storyNumber: sleepTimer.storyNumber(afterStarting: episode.id))
 
     let lost = oldPlayerLost || playerLost
     let wasPlaying = isPlaying && !lost
     var p = lost ? position : player.currentTime
     if !p.isFinite { p = position }
     if !lost { player.pause() }
+    restoreVolume()
     isPlaying = false
     // From here on the old player's events are stale.
     generation += 1
@@ -630,7 +652,7 @@ import os
   private func start(
     _ episode: Episode, at startAt: Double, reason: StartReason, listeners ids: [String],
     index: CatalogIndex, alreadyCredited: Set<String> = [], autoplay: Bool = true,
-    userChose: Bool? = nil
+    userChose: Bool? = nil, runSteps: Int = 1
   ) async {
     // Resolve first: if there's nothing to play, the current story is left exactly as it is.
     // Offline, a story that isn't downloaded can't be played: say so, rather than loading a
@@ -643,11 +665,14 @@ import os
       fail(activePlayerKind == .remote ? Self.castNeedsInternetMessage : Self.notDownloadedMessage)
       return
     }
-    let itemMetadata = await metadata(for: episode, kind: activePlayerKind)
+    let itemMetadata = await metadata(
+      for: episode, kind: activePlayerKind,
+      storyNumber: sleepTimer.storyNumber(afterStarting: episode.id, steps: runSteps))
 
     // Tear down the current item: its events are stale from here on; save its place.
     generation += 1
     let gen = generation
+    restoreVolume()
     let previous = recorder
     recorder = nil
     if current != nil, !itemEnded {
@@ -678,6 +703,7 @@ import os
     recorder = fresh
     creditedThisPlayThrough = alreadyCredited.intersection(ids)
     interruptedPlayThrough = nil
+    sleepTimer.storyStarted(episode.id, steps: runSteps)
     current = episode
     listeners = ids
     position = startAt
@@ -708,6 +734,7 @@ import os
     case .time(let t):
       guard t.isFinite else { return }
       position = t
+      applyFade(at: t)
       if let recorder {
         do { try await recorder.tick(position: t) } catch { log.error("tick failed: \(error)") }
       }
@@ -717,6 +744,7 @@ import os
       // Not the story's end: save the last known place, drop the dead item's later events and
       // wait for `replaceLocalPlayer` to load it on a fresh player (same recorder).
       log.error("media services lost under the current item")
+      restoreVolume()
       generation += 1
       playerLost = true
       isPlaying = false
@@ -728,6 +756,7 @@ import os
       await doFlush(at: p.isFinite && p > 0 ? p : position)
       generation += 1
       player.pause()
+      restoreVolume()
       await rememberInterruptedPlayThrough()
       recorder = nil
       itemEnded = true
@@ -747,8 +776,13 @@ import os
 
   private func itemDidEnd() async {
     await endCurrentItem()
-    if sleepTimer.mode == .endOfStory {
-      await stopAfterStory(settlingOn: current.flatMap { catalog.index?.nextEpisode(after: $0.id) })
+    // Stops here: end of story; the last story of a bedtime run; or a run with no story left
+    // (the library ended before the count did: stopping there leaves nothing armed).
+    let next = current.flatMap { catalog.index?.nextEpisode(after: $0.id) }
+    var isStoriesRun = false
+    if case .stories = sleepTimer.mode { isStoriesRun = true }
+    if sleepTimer.mode == .endOfStory || sleepTimer.isOnLastStory || (isStoriesRun && next == nil) {
+      await stopAfterStory(settlingOn: next)
       return
     }
     if activePlayerKind == .remote, remoteSessionEnding {
@@ -766,6 +800,7 @@ import os
     if let current, let next = catalog.index?.nextEpisode(after: current.id),
       await cannotPlayOffline(next)
     {
+      if isStoriesRun { sleepTimer.set(.off) }  // the run can't go on: nothing stays armed
       return
     }
     await doNext()
@@ -780,11 +815,14 @@ import os
     interruptedPlayThrough = nil
     itemEnded = true
     isPlaying = false
+    // The item is over, so nothing is heard when the volume comes back (a bedtime fade ended).
+    restoreVolume()
     if let duration = current?.durationSec, duration > 0 { position = duration }
     if let finishing { await finish(finishing) }
   }
 
-  /// The end-of-story timer stopped playback at the end of a story; the timer turns itself off.
+  /// The end-of-story timer (or the last story of a `.stories` run) stopped playback at the end
+  /// of a story; the timer turns itself off.
   ///
   /// Here, the story that ended stays current (Play starts it again). On a speaker, `next` (the
   /// story the speaker moves on to) is loaded there paused at 0:00: the speaker's queue goes on
@@ -819,10 +857,13 @@ import os
   /// as finished: we can't tell otherwise, and a receiver only goes through a queue by itself
   /// at a natural end (this happens when the app was suspended and catches up).
   ///
-  /// With the end-of-story timer set, a move seen live is the stop (`stopAfterStory`). A move
-  /// found while `catchingUp` already happened on the speaker, which stopped there by itself or
-  /// has since been played again from its own controls: the timer has done its work and only
-  /// turns off, and the phone follows whatever the speaker does now (no pause, no reload).
+  /// With the end-of-story timer set, a move seen live is the stop (`stopAfterStory`). So is a
+  /// move onto the story the `.stories(n)` timer holds the speaker at (the one after the Nth);
+  /// moves before that are the run going on, and count their stories. A move found while
+  /// `catchingUp` already happened on the speaker, which stopped there by itself or has since
+  /// been played again from its own controls: the timer has done its work and only turns off,
+  /// and the phone follows whatever the speaker does now (no pause, no reload). A catching-up
+  /// move that is still inside the run keeps the timer, with the count moved on.
   private func receiverMoved(to id: String, finished: Bool, catchingUp: Bool) async {
     guard let episode = current, !itemEnded, id != episode.id, let index = catalog.index,
       let target = index.episode(id)
@@ -832,12 +873,18 @@ import os
       // The player's own clock already belongs to the new item: use the last place heard.
       if let old = recorder { await leave(old, at: position) }
       recorder = nil
-      await moveToItem(target)
+      await moveToItem(target, steps: 0)  // going back adds no story to a bedtime run
       return
     }
-    if sleepTimer.mode == .endOfStory, catchingUp {
+    let heldByTimer: Bool
+    switch sleepTimer.mode {
+    case .endOfStory: heldByTimer = true
+    case .stories(let n): heldByTimer = sleepTimer.storyNumber(afterStarting: id, steps: at) > n
+    case .off, .minutes: heldByTimer = false
+    }
+    if heldByTimer, catchingUp {
       sleepTimer.set(.off)
-    } else if sleepTimer.mode == .endOfStory {
+    } else if heldByTimer {
       // Stops where the story ended, on the story the speaker moved to (`stopAfterStory`).
       await endCurrentItem()
       for skipped in ahead[1..<at] { await creditSkipped(skipped) }
@@ -851,12 +898,12 @@ import os
       if finished { await finish(leaving) } else { await leave(leaving, at: position) }
     }
     for skipped in ahead[1..<at] { await creditSkipped(skipped) }
-    await moveToItem(target)
+    await moveToItem(target, steps: at)
   }
 
   /// `episode` is now the current story, from 0:00, with a fresh recorder (its saved place is
-  /// overwritten right away). The player isn't touched.
-  private func moveToItem(_ episode: Episode) async {
+  /// overwritten right away). The player isn't touched. A bedtime run moves on `steps` stories.
+  private func moveToItem(_ episode: Episode, steps: Int = 1) async {
     creditedThisPlayThrough = []
     interruptedPlayThrough = nil
     do {
@@ -872,6 +919,7 @@ import os
       fail(Self.startFailedMessage)
       return
     }
+    sleepTimer.storyStarted(episode.id, steps: steps)
     current = episode
     position = 0
     itemEnded = false
@@ -922,6 +970,7 @@ import os
   }
 
   private func performSeek(to seconds: Double) async {
+    restoreVolume()
     await player.seek(to: seconds)
     position = seconds
     if let recorder {
@@ -929,6 +978,42 @@ import os
         log.error("tick after seek failed: \(error)")
       }
     }
+  }
+
+  // MARK: - Bedtime fade
+
+  /// The bedtime fade may run: the story playing here is the last of a `.stories` run (its count
+  /// reached, or the library's last story, where the run ends anyway). Never on a speaker, which
+  /// keeps its own volume.
+  private var fadeApplies: Bool {
+    guard activePlayerKind == .local, isPlaying, !playerLost, !itemEnded, let current,
+      case .stories = sleepTimer.mode
+    else { return false }
+    return sleepTimer.isOnLastStory || catalog.index?.nextEpisode(after: current.id) == nil
+  }
+
+  /// Sets the volume for the place `t` of the story if the fade applies; otherwise makes sure
+  /// nothing is left lowered. Driven by the player's position ticks.
+  private func applyFade(at t: Double) {
+    guard fadeApplies, let duration = current?.durationSec else {
+      restoreVolume()
+      return
+    }
+    let volume = BedtimeFade.volume(position: t, duration: duration, rate: rate)
+    if volume < 1 {
+      player.volume = volume
+      volumeLowered = true
+    } else {
+      restoreVolume()
+    }
+  }
+
+  /// Back to full volume, at once: after the fade ended, was cancelled (pause, seek, Previous,
+  /// the timer changed) or moved away (another story or player). Does nothing if it wasn't lowered.
+  private func restoreVolume() {
+    guard volumeLowered else { return }
+    volumeLowered = false
+    player.volume = 1
   }
 
   // MARK: - Helpers
@@ -966,7 +1051,9 @@ import os
   /// What a remote receiver shows: the story title, "Collection, season N" and artwork (the
   /// episode's, else its season's, else its collection's) via the content endpoint, plus, for a
   /// remote player, the story's id and the stories after it (`RemoteQueue`).
-  private func metadata(for episode: Episode, kind: PlayerKind) async -> AudioItemMetadata {
+  private func metadata(
+    for episode: Episode, kind: PlayerKind, storyNumber: Int
+  ) async -> AudioItemMetadata {
     let current = await endpoint.current()
     var meta = Self.itemMetadata(for: episode, index: catalog.index, endpoint: current)
     guard kind == .remote else { return meta }
@@ -976,7 +1063,8 @@ import os
     if let index = catalog.index, let current {
       meta.upcoming = Array(
         RemoteQueue.items(
-          startingAt: episode, index: index, endpoint: current, sleepTimer: sleepTimer.mode
+          startingAt: episode, index: index, endpoint: current, sleepTimer: sleepTimer.mode,
+          storyNumber: storyNumber
         ).dropFirst())
     }
     return meta

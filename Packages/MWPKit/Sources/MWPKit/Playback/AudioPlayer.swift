@@ -127,6 +127,9 @@ public struct AudioItemMetadata: Sendable, Equatable, CustomStringConvertible,
   var currentTime: Double { get }
   /// Rate used whenever playback runs; setting it while paused does not start playback.
   var rate: Float { get set }
+  /// Output volume, 0 (silent) to 1 (full): the bedtime fade lowers it. Remote receivers keep
+  /// their own volume and ignore it.
+  var volume: Float { get set }
 }
 
 /// A remote player that can change what it plays after the current item without touching the

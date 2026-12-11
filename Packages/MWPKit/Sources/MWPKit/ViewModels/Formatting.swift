@@ -3,6 +3,11 @@ import MWPCore
 
 /// Copy formats shared by the view models. Pure functions, no locale or SwiftUI.
 public enum StoryText {
+  /// "After 2 stories": a sleep-timer choice.
+  public static func sleepStories(_ n: Int) -> String {
+    n == 1 ? "After 1 story" : "After \(n) stories"
+  }
+
   /// "Ivy", "Ivy and Theo", "Ivy, Theo and Mum".
   public static func joinedNames(_ names: [String]) -> String {
     switch names.count {

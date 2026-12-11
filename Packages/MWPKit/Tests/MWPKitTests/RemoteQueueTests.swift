@@ -141,4 +141,37 @@ import Testing
         startingAt: last, index: index, endpoint: audioCDN, sleepTimer: .endOfStory
       ).count == 1)
   }
+
+  /// `.stories(n)`: the story playing is number `storyNumber`; the receiver stops on reaching the
+  /// first story after the Nth (the same flag end of story puts on the second item).
+  @Test func theStoriesTimerFlagsTheFirstStoryAfterTheNth() throws {
+    let index = Self.index(seasons: 1, perSeason: 5)
+    let start = try #require(index.episode("big-s1-e2"))  // e2 e3 e4 e5 other
+    func autoplay(_ n: Int, number: Int = 1, from episode: Episode? = nil) -> [Bool] {
+      RemoteQueue.items(
+        startingAt: episode ?? start, index: index, endpoint: audioCDN,
+        sleepTimer: .stories(n), storyNumber: number
+      ).map(\.autoplay)
+    }
+    #expect(autoplay(1) == [true, false, true, true, true])  // as end of story
+    #expect(autoplay(2) == [true, true, false, true, true])
+    #expect(autoplay(3) == [true, true, true, false, true])
+    #expect(autoplay(9) == [true, true, true, true, true])  // the library ends first
+    // Further into the run: the stop is the same story, counted from where the run is.
+    #expect(autoplay(3, number: 2) == [true, true, false, true, true])
+    #expect(autoplay(3, number: 3) == [true, false, true, true, true])
+    // Past the count (Next after the last story): this story is the last.
+    #expect(autoplay(2, number: 4) == [true, false, true, true, true])
+    // Number 0 (nothing counted yet) is read as the first story.
+    #expect(autoplay(2, number: 0) == [true, true, false, true, true])
+    // Nothing follows the library's last story: nothing to flag, and no crash.
+    let last = try #require(index.episode("other-s1-e1"))
+    #expect(autoplay(2, from: last) == [true])
+    // The story is still never dropped from the queue.
+    #expect(
+      RemoteQueue.items(
+        startingAt: start, index: index, endpoint: audioCDN, sleepTimer: .stories(2),
+        storyNumber: 1
+      ).count == 5)
+  }
 }

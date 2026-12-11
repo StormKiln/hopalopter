@@ -24,10 +24,15 @@ public enum RemoteQueue {
   /// The sleep timer can't be left to the phone: with the app suspended nothing would stop a
   /// queue of 50 stories. `.endOfStory` makes the receiver pause on reaching the second item;
   /// `.minutes` sends nothing after the story (the phone's timer may never get to run), so the
-  /// speaker stops at the end of this story.
+  /// speaker stops at the end of this story. `.stories(n)` is end of story moved up the queue:
+  /// the receiver pauses on reaching the first story after the Nth. `storyNumber` is the number
+  /// of `episode` in the run (the engine's `SleepTimer.storiesStarted`; 0 or 1 for the first),
+  /// so n - storyNumber more stories play after it. At or past n it is the last story: the stop
+  /// is the second item, as for end of story. The stories after the stop stay in the queue (as
+  /// for end of story), for someone who plays on from the speaker.
   public static func items(
     startingAt episode: Episode, index: CatalogIndex, endpoint: ContentEndpoint,
-    sleepTimer: SleepTimerMode = .off
+    sleepTimer: SleepTimerMode = .off, storyNumber: Int = 1
   ) -> [AudioQueueItem] {
     var items = episodes(startingAt: episode, index: index).map {
       item(for: $0, index: index, endpoint: endpoint)
@@ -36,6 +41,9 @@ public enum RemoteQueue {
     case .off: break
     case .endOfStory: if items.count > 1 { items[1].autoplay = false }
     case .minutes: items.removeSubrange(1...)
+    case .stories(let n):
+      let stop = max(1, n - max(1, storyNumber) + 1)
+      if items.count > stop { items[stop].autoplay = false }
     }
     return items
   }

@@ -25,6 +25,11 @@ import Testing
   private(set) var playingAtUpdates: [Bool] = []
   var currentTime: Double = 0
   var rate: Float = 1
+  /// Every volume the engine set, in order (a fade shows as a series of values).
+  private(set) var volumes: [Float] = []
+  var volume: Float = 1 {
+    didSet { volumes.append(volume) }
+  }
   var loadError: (any Error)?
   /// Runs inside `load` (i.e. inside an engine command).
   var onLoad: (() -> Void)?
@@ -221,9 +226,12 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     contentEndpoint: ContentEndpoint? = audioCDN, files: FakeFiles = FakeFiles(),
     endpointProvider: (any ContentEndpointProvider)? = nil,
     deviceId: @escaping @MainActor () -> String = { "dev" },
-    isOnline: @escaping @MainActor () -> Bool = { true }
+    isOnline: @escaping @MainActor () -> Bool = { true },
+    catalogDirectory: URL? = nil
   ) async throws {
-    let fixtureDir = try #require(Bundle.module.url(forResource: "catalog", withExtension: "json"))
+    let fixtureDir =
+      try catalogDirectory
+      ?? #require(Bundle.module.url(forResource: "catalog", withExtension: "json"))
       .deletingLastPathComponent()
     catalog = CatalogStore(
       provider: FixedProvider(endpoint: ContentEndpoint(cdnBase: fixtureDir, audioKey: "")),

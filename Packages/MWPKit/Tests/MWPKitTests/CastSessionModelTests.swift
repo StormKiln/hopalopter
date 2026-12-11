@@ -8,6 +8,7 @@ import Testing
   struct LoadFailed: Error {}
   var currentTime: Double = 0
   var rate: Float = 1
+  var volume: Float = 1
   private(set) var reloads = 0
   func load(
     _ url: URL, startAt: Double, metadata: AudioItemMetadata?, onEvent: @escaping AudioEventSink

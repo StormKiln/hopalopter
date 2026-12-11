@@ -372,10 +372,19 @@ private struct ExtrasRow: View {
     LazyVGrid(columns: columns, spacing: 10) {
       Menu {
         Picker("Sleep timer", selection: sleepBinding) {
-          Text("Off").tag(-1)
-          Text("End of story").tag(0)
+          Text("Off").tag(SleepTimerMode.off)
+          Text("End of story").tag(SleepTimerMode.endOfStory)
           ForEach(SleepTimerMode.minuteOptions, id: \.self) { m in
-            Text("\(m) minutes").tag(m)
+            Text("\(m) minutes").tag(SleepTimerMode.minutes(m))
+          }
+          // The family's bedtime: this story and the next one, then it stops (and fades).
+          Text(StoryText.sleepStories(2)).tag(SleepTimerMode.stories(2))
+        }
+        Menu("After 3 or more stories") {
+          Picker("Stop after stories", selection: sleepBinding) {
+            ForEach(SleepTimerMode.storyChoices.dropFirst(), id: \.self) { n in
+              Text(StoryText.sleepStories(n)).tag(SleepTimerMode.stories(n))
+            }
           }
         }
       } label: {
@@ -412,19 +421,10 @@ private struct ExtrasRow: View {
     #endif
   }
 
-  /// The picker's tag: -1 off, 0 end of story, else minutes.
-  private var sleepBinding: Binding<Int> {
+  private var sleepBinding: Binding<SleepTimerMode> {
     Binding(
-      get: {
-        switch app.engine.sleepTimer.mode {
-        case .off: -1
-        case .endOfStory: 0
-        case .minutes(let m): m
-        }
-      },
-      set: { tag in
-        app.audio.setSleepTimer(tag < 0 ? .off : tag == 0 ? .endOfStory : .minutes(tag))
-      })
+      get: { app.engine.sleepTimer.mode },
+      set: { app.audio.setSleepTimer($0) })
   }
 
   private var rateBinding: Binding<Float> {
@@ -489,8 +489,10 @@ private struct CastTile: View {
     .accessibilityValue(app.cast.statusLine ?? "")
     .accessibilityIdentifier("nowplaying.cast")
     .sheet(isPresented: $choosingSpeaker) { CastSpeakersSheet() }
-    .alert("Can\u{2019}t look for speakers", isPresented: .init(
-      get: { message != nil }, set: { if !$0 { message = nil } })
+    .alert(
+      "Can\u{2019}t look for speakers",
+      isPresented: .init(
+        get: { message != nil }, set: { if !$0 { message = nil } })
     ) {
       Button("OK", role: .cancel) {}
     } message: {
