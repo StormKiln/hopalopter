@@ -3,39 +3,36 @@ import Testing
 
 @testable import MWPKit
 
-/// The grown-up check: press and hold for `holdDuration`, unlocked for `unlockWindow`.
+/// The grown-up check: press and hold for `holdDuration`, unlocked for `unlockWindow`. That a
+/// press released early does not unlock is the gesture's own rule, covered by
+/// `SmokeTests.testGrownUpHoldUnlocksFamilyAndLockLocksAgain`.
 @Suite struct GrownUpGateTests {
-  let t0 = Date(timeIntervalSinceReferenceDate: 1_000)
+  let t0 = ContinuousClock.Instant.now
+
+  func later(_ seconds: Double) -> ContinuousClock.Instant { t0.advanced(by: .seconds(seconds)) }
 
   @Test func startsLockedWithTheFamilyDefaults() {
     let gate = GrownUpGate()
     #expect(gate.holdDuration == 2)
     #expect(gate.unlockWindow == 300)
     #expect(!gate.isUnlocked(at: t0))
+    #expect(!gate.expires(at: t0))
   }
 
-  @Test func releasedEarlyDoesNotUnlock() {
+  @Test func unlockingOpensForTheWindow() {
     var gate = GrownUpGate(holdDuration: 2, unlockWindow: 300)
-    let unlocked = gate.release(heldFor: 1.99, at: t0)
-    #expect(!unlocked)
-    #expect(!gate.isUnlocked(at: t0))
-    #expect(gate.unlockedUntil == nil)
-  }
-
-  @Test func heldTheFullTimeUnlocks() {
-    var gate = GrownUpGate(holdDuration: 2, unlockWindow: 300)
-    let unlocked = gate.release(heldFor: 2, at: t0)
-    #expect(unlocked)
+    gate.unlock(at: t0)
     #expect(gate.isUnlocked(at: t0))
-    #expect(gate.unlockedUntil == t0.addingTimeInterval(300))
+    #expect(gate.expires(at: t0))
   }
 
   @Test func unlockExpiresAfterTheWindow() {
     var gate = GrownUpGate(holdDuration: 2, unlockWindow: 300)
     gate.unlock(at: t0)
-    #expect(gate.isUnlocked(at: t0.addingTimeInterval(299.9)))
-    #expect(!gate.isUnlocked(at: t0.addingTimeInterval(300)))
-    #expect(!gate.isUnlocked(at: t0.addingTimeInterval(301)))
+    #expect(gate.isUnlocked(at: later(299.9)))
+    #expect(!gate.isUnlocked(at: later(300)))
+    #expect(!gate.isUnlocked(at: later(301)))
+    #expect(!gate.expires(at: later(301)))
   }
 
   @Test func explicitLockEndsTheUnlock() {
@@ -43,24 +40,39 @@ import Testing
     gate.unlock(at: t0)
     gate.lock()
     #expect(!gate.isUnlocked(at: t0))
-    #expect(gate.unlockedUntil == nil)
+    #expect(!gate.expires(at: t0))
   }
 
-  @Test func durationsAreParameters() {
-    var gate = GrownUpGate(holdDuration: 3, unlockWindow: 30)
-    let early = gate.release(heldFor: 2.9, at: t0)
-    #expect(!early)
-    let full = gate.release(heldFor: 3, at: t0)
-    #expect(full)
-    #expect(gate.isUnlocked(at: t0.addingTimeInterval(29)))
-    #expect(!gate.isUnlocked(at: t0.addingTimeInterval(30)))
+  @Test func openEndedUnlockStaysUnlockedUntilLocked() {
+    var gate = GrownUpGate()
+    gate.unlock(until: nil)
+    #expect(gate.isUnlocked(at: t0))
+    #expect(gate.isUnlocked(at: later(86_400)))
+    #expect(!gate.expires(at: t0))
+    gate.lock()
+    #expect(!gate.isUnlocked(at: later(86_400)))
+  }
+
+  @Test func unlockUntilAGivenInstant() {
+    var gate = GrownUpGate()
+    gate.unlock(until: later(10))
+    #expect(gate.isUnlocked(at: later(9)))
+    #expect(!gate.isUnlocked(at: later(10)))
   }
 
   @Test func unlockingAgainRestartsTheWindow() {
     var gate = GrownUpGate(holdDuration: 2, unlockWindow: 300)
     gate.unlock(at: t0)
-    gate.unlock(at: t0.addingTimeInterval(200))
-    #expect(gate.isUnlocked(at: t0.addingTimeInterval(400)))
+    gate.unlock(at: later(200))
+    #expect(gate.isUnlocked(at: later(400)))
+  }
+
+  @Test func gatesAreIndependent() {
+    var family = GrownUpGate()
+    let bedtime = GrownUpGate(holdDuration: 3, unlockWindow: 30)
+    family.unlock(at: t0)
+    #expect(family.isUnlocked(at: t0))
+    #expect(!bedtime.isUnlocked(at: t0))
   }
 
   @Test func progressIsClampedToZeroAndOne() {
@@ -71,11 +83,24 @@ import Testing
     #expect(gate.holdProgress(heldFor: 9) == 1)
   }
 
+  @Test func progressWaitsOutTapsAndScrollStarts() {
+    let gate = GrownUpGate()
+    #expect(!gate.showsProgress(heldFor: 0.1))
+    #expect(!gate.showsProgress(heldFor: 0.29))
+    #expect(gate.showsProgress(heldFor: 0.3))
+  }
+
   @Test func spokenDurationsMatchTheOriginalCopy() {
     #expect(GrownUpGate.spoken(2) == "2 seconds")
     #expect(GrownUpGate.spoken(1) == "1 second")
     #expect(GrownUpGate.spoken(300) == "5 minutes")
     #expect(GrownUpGate.spoken(60) == "1 minute")
     #expect(GrownUpGate.spoken(90) == "90 seconds")
+  }
+
+  @Test func spokenDurationsKeepAFraction() {
+    #expect(GrownUpGate.spoken(1.5) == "1.5 seconds")
+    #expect(GrownUpGate.spoken(0.5) == "0.5 seconds")
+    #expect(GrownUpGate.spoken(2.04) == "2 seconds")
   }
 }

@@ -98,8 +98,9 @@ import os
     let id = UUID()
     let place: StoryPlace
   }
-  /// The grown-up check: Family edits are unlocked while it is open.
-  var grownUp = GrownUpGate()
+  /// Family's grown-up check: its edits are unlocked while this is open. Each guarded thing has its
+  /// own gate; this one belongs to Family alone.
+  var familyGate = GrownUpGate()
   /// Bumped when Home should reload (selection, playback or profile changes).
   private(set) var modelsVersion = 0
   /// Set by DEBUG `-StartScreen`; read once by the main view.
@@ -691,6 +692,6 @@ enum StartScreen: String {
 #if DEBUG
   extension AppContainer {
     /// Unlocks the grown-up check (DEBUG launch arguments only).
-    func debugUnlock() { grownUp.unlock(at: Date()) }
+    func debugUnlock() { familyGate.unlock() }
   }
 #endif

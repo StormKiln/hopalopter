@@ -177,20 +177,23 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(element(app, "mini.title").isHittable)
   }
 
-  /// The grown-up check on Family: a short press does nothing, holding for 2 seconds unlocks, and
-  /// Lock puts it back. (The gate's rules are unit tested in MWPKit; this is the gesture itself.)
+  /// The grown-up check on Family: a short press does nothing, holding for 2 seconds anywhere on
+  /// the page (here the Listeners header, not the card) unlocks, and Lock puts it back. The gate's
+  /// rules are unit tested in MWPKit; this is the gesture itself, including release before 2 s.
   func testGrownUpHoldUnlocksFamilyAndLockLocksAgain() {
     let app = launch(["-StartScreen", "family"])
     chooseListeners(app)
     let locked = app.descendants(matching: .any)
       .matching(NSPredicate(format: "label BEGINSWITH 'For grown-ups'")).firstMatch
     XCTAssertTrue(locked.waitForExistence(timeout: 10), "the grown-up card did not show")
+    let unlocked = app.staticTexts["Changes unlocked"]
 
     locked.press(forDuration: 1)
-    XCTAssertTrue(locked.exists, "a 1 second press unlocked changes")
+    XCTAssertFalse(unlocked.waitForExistence(timeout: 2), "a 1 second press unlocked changes")
 
-    locked.press(forDuration: 2.5)
-    let unlocked = app.staticTexts["Changes unlocked"]
+    let header = app.staticTexts["Listeners"].firstMatch
+    XCTAssertTrue(header.exists, "no Listeners header to hold")
+    header.press(forDuration: 2.5)
     XCTAssertTrue(unlocked.waitForExistence(timeout: 5), "holding for 2 seconds did not unlock")
 
     app.buttons["Lock"].tap()

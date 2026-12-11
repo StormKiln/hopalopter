@@ -13,7 +13,7 @@ struct FamilyView: View {
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 10)) { context in
-      let unlocked = app.grownUp.isUnlocked(at: context.date)
+      let unlocked = app.familyGate.isUnlocked()
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
           Text("Family")
@@ -23,12 +23,12 @@ struct FamilyView: View {
             .padding(.bottom, 14)
             .accessibilityAddTraits(.isHeader)
 
-          GrownUpCard(gate: Bindable(app).grownUp, unlocked: unlocked)
+          GrownUpCard(gate: Bindable(app).familyGate)
 
           if !unlocked, app.pendingPairingURL != nil {
             Text(
               "To join your family, press and hold the box above for "
-                + "\(GrownUpGate.spoken(app.grownUp.holdDuration))."
+                + "\(GrownUpGate.spoken(app.familyGate.holdDuration))."
             )
             .font(.sans(15, .semibold, .subheadline))
             .foregroundStyle(palette.ink)
@@ -108,7 +108,7 @@ struct FamilyView: View {
         .frame(maxWidth: 720)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        .grownUpHold(Bindable(app).grownUp)
+        .grownUpHold(Bindable(app).familyGate)
       }
     }
     .background(palette.bg.ignoresSafeArea())
@@ -118,7 +118,7 @@ struct FamilyView: View {
     .sheet(isPresented: $addingDevice) { AddDeviceView() }
     .onAppear(perform: takePendingLink)
     .onChange(of: app.pendingPairingURL) { takePendingLink() }
-    .onChange(of: app.grownUp) { takePendingLink() }
+    .onChange(of: app.familyGate) { takePendingLink() }
     .onChange(of: app.isPairing) { takePendingLink() }
     #if DEBUG
       .task(id: app.sync.status) {
@@ -132,7 +132,7 @@ struct FamilyView: View {
 
   /// A `mwp://pair` link waits for the grown-up check, then opens Connect to confirm it.
   private func takePendingLink() {
-    guard let url = app.pendingPairingURL, app.grownUp.isUnlocked(at: Date()),
+    guard let url = app.pendingPairingURL, app.familyGate.isUnlocked(),
       !app.isPairing
     else {
       return

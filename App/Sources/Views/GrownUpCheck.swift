@@ -1,17 +1,23 @@
 import MWPKit
 import SwiftUI
 
-/// The grown-up check, for any screen that guards changes behind it (Family today; kid mode and
-/// bedtime control locking next). Two pieces share one `GrownUpGate` (the rules, in MWPKit):
+/// The grown-up check, for any screen that guards something behind it (Family today; kid mode
+/// and bedtime control locking next). Each guarded thing owns its own `GrownUpGate` (the rules,
+/// in MWPKit), so unlocking one never unlocks another.
 ///
-/// - `.grownUpHold($gate)` goes on the screen's content. A press held for the gate's
-///   `holdDuration` anywhere on it unlocks. It runs beside the content's own buttons and
-///   scrolling, which still work.
-/// - `GrownUpCard` goes somewhere inside that content. It shows locked or unlocked, the hold's
-///   progress, a Lock button, and the alternative for VoiceOver and Switch Control: an
-///   "Unlock changes" action that asks to confirm, so one stray double-tap can't unlock.
+/// `.grownUpHold($gate, copy:, onUnlocked:)` goes on the screen's content and is the whole
+/// check, so every use gets all of it:
+/// - A press held for the gate's `holdDuration` anywhere on the content unlocks. It runs beside
+///   the content's own buttons and scrolling, which still work.
+/// - For VoiceOver and Switch Control, an "Unlock changes" action that asks to confirm, so one
+///   stray double-tap by a child can't unlock.
+/// - "Changes unlocked" / "Changes locked" announced when the gate opens or locks.
+/// - `onUnlocked` runs after each unlock (a hold or the confirmed action), for one-shot uses
+///   such as leaving kid mode.
 ///
-/// The card reads `unlocked` from its parent, which already redraws on a timeline to catch expiry.
+/// It publishes the hold in `\.grownUpHold` (when the press began, and the copy). `GrownUpCard`
+/// is one way to show the state; a screen with its own look can read the environment and draw
+/// `GrownUpProgressLine` or its own progress.
 struct GrownUpCopy {
   var lockedTitle = "For grown-ups"
   var unlockedTitle = "Changes unlocked"
@@ -22,6 +28,8 @@ struct GrownUpCopy {
   var confirmTitle = "Unlock changes?"
   var confirmMessage: String
   var confirmButton = "Unlock"
+  var unlockedAnnouncement = "Changes unlocked"
+  var lockedAnnouncement = "Changes locked"
 
   /// The copy for guarding changes, with the gate's own durations in the sentences.
   init(changesGuardedBy gate: GrownUpGate) {
@@ -32,22 +40,30 @@ struct GrownUpCopy {
   }
 }
 
-private struct GrownUpHoldStartKey: EnvironmentKey {
-  static let defaultValue: Date? = nil
+/// What `.grownUpHold` publishes to the views inside it.
+struct GrownUpHoldState {
+  /// When the press being held began; nil when none is.
+  var pressStart: Date?
+  var copy: GrownUpCopy
+}
+
+private struct GrownUpHoldKey: EnvironmentKey {
+  static let defaultValue: GrownUpHoldState? = nil
 }
 
 extension EnvironmentValues {
-  /// When the press being held for the grown-up check began; nil when none is.
-  fileprivate var grownUpHoldStart: Date? {
-    get { self[GrownUpHoldStartKey.self] }
-    set { self[GrownUpHoldStartKey.self] = newValue }
+  var grownUpHold: GrownUpHoldState? {
+    get { self[GrownUpHoldKey.self] }
+    set { self[GrownUpHoldKey.self] = newValue }
   }
 }
 
 extension View {
-  /// Unlocks `gate` when the content is pressed and held for its `holdDuration`.
-  func grownUpHold(_ gate: Binding<GrownUpGate>) -> some View {
-    modifier(GrownUpHold(gate: gate))
+  /// The grown-up check for this content (see above). `copy` defaults to the changes wording.
+  func grownUpHold(
+    _ gate: Binding<GrownUpGate>, copy: GrownUpCopy? = nil, onUnlocked: (() -> Void)? = nil
+  ) -> some View {
+    modifier(GrownUpHold(gate: gate, copy: copy, onUnlocked: onUnlocked))
   }
 }
 
@@ -58,41 +74,77 @@ private func grownUpAnimation(reduceMotion: Bool) -> Animation {
 
 private struct GrownUpHold: ViewModifier {
   @Binding var gate: GrownUpGate
+  let copy: GrownUpCopy?
+  let onUnlocked: (() -> Void)?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @GestureState private var pressStart: Date?
+  @State private var confirming = false
 
   func body(content: Content) -> some View {
+    let copy = copy ?? GrownUpCopy(changesGuardedBy: gate)
     content
-      .environment(\.grownUpHoldStart, pressStart)
+      .environment(\.grownUpHold, GrownUpHoldState(pressStart: pressStart, copy: copy))
       .simultaneousGesture(
         LongPressGesture(minimumDuration: gate.holdDuration)
           .updating($pressStart) { _, start, _ in
             if start == nil { start = Date() }
           }
-          .onEnded { _ in
-            // The gesture only ends this way once the press has been held the full time.
-            withAnimation(grownUpAnimation(reduceMotion: reduceMotion)) {
-              gate.release(heldFor: gate.holdDuration, at: Date())
-            }
-          }
+          // Ends only once the press has been held the full time; an earlier release never
+          // gets here.
+          .onEnded { _ in unlock() }
       )
+      // A container with the action on it, as the old banner was: bare actions on a plain stack
+      // pushed the Search screen's accessibility audit into "Potentially inaccessible text".
+      .accessibilityElement(children: .contain)
+      .accessibilityActions {
+        Button(copy.actionName) { confirming = true }
+      }
+      .confirmationDialog(copy.confirmTitle, isPresented: $confirming, titleVisibility: .visible) {
+        Button(copy.confirmButton) { unlock() }
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text(copy.confirmMessage)
+      }
+      .onChange(of: gate) { old, new in
+        let was = old.isUnlocked()
+        let now = new.isUnlocked()
+        guard was != now else { return }
+        AccessibilityNotification.Announcement(
+          now ? copy.unlockedAnnouncement : copy.lockedAnnouncement
+        ).post()
+      }
+  }
+
+  private func unlock() {
+    withAnimation(grownUpAnimation(reduceMotion: reduceMotion)) { gate.unlock() }
+    onUnlocked?()
   }
 }
 
+/// The lock card: locked or unlocked, its wording, and Lock. Presentation only; the hold, the
+/// VoiceOver action and the announcements belong to `.grownUpHold` on the content around it.
+/// It watches the clock itself while an unlock is running down, so it needs nothing from its
+/// parent.
 struct GrownUpCard: View {
   @Binding var gate: GrownUpGate
+  @Environment(\.grownUpHold) private var hold
+
+  var body: some View {
+    TimelineView(.animation(minimumInterval: 1, paused: !gate.expires())) { _ in
+      GrownUpCardContent(
+        gate: $gate, unlocked: gate.isUnlocked(),
+        copy: hold?.copy ?? GrownUpCopy(changesGuardedBy: gate), pressStart: hold?.pressStart)
+    }
+  }
+}
+
+private struct GrownUpCardContent: View {
+  @Binding var gate: GrownUpGate
   let unlocked: Bool
-  private let copy: GrownUpCopy
+  let copy: GrownUpCopy
+  let pressStart: Date?
   @Environment(\.palette) private var palette
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.grownUpHoldStart) private var holdStart
-  @State private var confirming = false
-
-  init(gate: Binding<GrownUpGate>, unlocked: Bool, copy: GrownUpCopy? = nil) {
-    _gate = gate
-    self.unlocked = unlocked
-    self.copy = copy ?? GrownUpCopy(changesGuardedBy: gate.wrappedValue)
-  }
 
   var body: some View {
     HStack(spacing: 14) {
@@ -125,33 +177,23 @@ struct GrownUpCard: View {
     .padding(16)
     .background(RoundedRectangle(cornerRadius: 24).fill(palette.surface))
     .overlay {
-      if let holdStart {
-        GrownUpProgress(start: holdStart, gate: gate)
+      if let pressStart, !unlocked {
+        GrownUpProgressLine(start: pressStart, gate: gate)
+          .clipShape(RoundedRectangle(cornerRadius: 24))
       }
     }
     .sensoryFeedback(.success, trigger: unlocked) { _, now in now }
-    // Locked, the card is one element VoiceOver can land on and run the action from; unlocked,
-    // its Lock button must stay reachable.
+    // Locked, the card is one element VoiceOver can land on; unlocked, its Lock button must stay
+    // reachable.
     .accessibilityElement(children: unlocked ? .contain : .combine)
-    .accessibilityActions {
-      if !unlocked {
-        Button(copy.actionName) { confirming = true }
-      }
-    }
-    .confirmationDialog(copy.confirmTitle, isPresented: $confirming, titleVisibility: .visible) {
-      Button(copy.confirmButton) {
-        withAnimation(grownUpAnimation(reduceMotion: reduceMotion)) { gate.unlock(at: Date()) }
-      }
-      Button("Cancel", role: .cancel) {}
-    } message: {
-      Text(copy.confirmMessage)
-    }
   }
 }
 
-/// A line along the card's bottom edge that fills as the hold nears its end. With Reduce Motion
-/// it moves in steps rather than continuously.
-private struct GrownUpProgress: View {
+/// A line along the bottom edge of whatever it overlays that fills as a hold nears its end. It
+/// shows only while the gate is locked and after `GrownUpGate.progressDelay`, so a tap or the
+/// start of a scroll doesn't flash it. With Reduce Motion it moves in steps rather than
+/// continuously.
+struct GrownUpProgressLine: View {
   let start: Date
   let gate: GrownUpGate
   @Environment(\.palette) private var palette
@@ -159,19 +201,21 @@ private struct GrownUpProgress: View {
 
   var body: some View {
     TimelineView(.animation(minimumInterval: reduceMotion ? 0.5 : nil)) { context in
-      let progress = gate.holdProgress(heldFor: context.date.timeIntervalSince(start))
-      GeometryReader { geometry in
-        VStack(spacing: 0) {
-          Spacer(minLength: 0)
-          HStack(spacing: 0) {
-            Rectangle().fill(palette.firefly).frame(width: geometry.size.width * progress)
+      let held = context.date.timeIntervalSince(start)
+      if gate.showsProgress(heldFor: held), !gate.isUnlocked() {
+        GeometryReader { geometry in
+          VStack(spacing: 0) {
             Spacer(minLength: 0)
+            HStack(spacing: 0) {
+              Rectangle().fill(palette.firefly)
+                .frame(width: geometry.size.width * gate.holdProgress(heldFor: held))
+              Spacer(minLength: 0)
+            }
+            .frame(height: 4)
           }
-          .frame(height: 4)
         }
       }
     }
-    .clipShape(RoundedRectangle(cornerRadius: 24))
     .allowsHitTesting(false)
     .accessibilityHidden(true)
   }

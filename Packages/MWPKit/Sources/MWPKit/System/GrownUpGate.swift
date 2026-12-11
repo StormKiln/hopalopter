@@ -1,24 +1,44 @@
 import Foundation
 
 /// The grown-up check's rules, with no UI: how long a press must be held, how long the unlock
-/// lasts, and whether it is open now. The app keeps one gate (Family, kid mode and bedtime
-/// control locking share it) and the SwiftUI hold gesture drives it. The clock is always passed
-/// in, so expiry is testable.
+/// lasts, and whether it is open now. Each guarded thing owns its own gate (Family has one, kid
+/// mode and a bedtime control lock get theirs), so unlocking one never unlocks another. The
+/// SwiftUI hold gesture drives it. The clock is always passed in and expiry is a monotonic
+/// instant, so it is testable and a change of the wall clock can't extend or end an unlock.
 public struct GrownUpGate: Equatable, Sendable {
+  public typealias Instant = ContinuousClock.Instant
+
   /// Seconds a press must be held to unlock.
   public let holdDuration: TimeInterval
-  /// Seconds an unlock lasts.
+  /// Seconds an unlock by `unlock(at:)` lasts.
   public let unlockWindow: TimeInterval
-  /// When the unlock ends; nil while locked.
-  public private(set) var unlockedUntil: Date?
+  /// How long into a hold before its progress is worth showing: a tap or the start of a scroll
+  /// should not flash it.
+  public static let progressDelay: TimeInterval = 0.3
+
+  private enum State: Equatable, Sendable {
+    case locked
+    /// Until the instant, or with no end (nil) until `lock()`.
+    case unlocked(until: Instant?)
+  }
+  private var state = State.locked
 
   public init(holdDuration: TimeInterval = 2, unlockWindow: TimeInterval = 5 * 60) {
     self.holdDuration = holdDuration
     self.unlockWindow = unlockWindow
   }
 
-  public func isUnlocked(at now: Date) -> Bool {
-    (unlockedUntil ?? .distantPast) > now
+  public func isUnlocked(at now: Instant = .now) -> Bool {
+    switch state {
+    case .locked: false
+    case .unlocked(let end): end.map { $0 > now } ?? true
+    }
+  }
+
+  /// True while unlocked with an end to come, so something should be watching the clock.
+  public func expires(at now: Instant = .now) -> Bool {
+    if case .unlocked(until: .some) = state { return isUnlocked(at: now) }
+    return false
   }
 
   /// How much of the hold is done, 0 to 1.
@@ -27,29 +47,34 @@ public struct GrownUpGate: Equatable, Sendable {
     return min(max(held / holdDuration, 0), 1)
   }
 
-  /// A press ended after `held` seconds. Unlocks only if it was held the full time; returns
-  /// whether it did.
-  @discardableResult
-  public mutating func release(heldFor held: TimeInterval, at now: Date) -> Bool {
-    guard held >= holdDuration else { return false }
-    unlock(at: now)
-    return true
+  /// Whether a hold of `held` seconds has gone on long enough to show its progress.
+  public func showsProgress(heldFor held: TimeInterval) -> Bool {
+    held >= Self.progressDelay
   }
 
-  /// Unlocks for the window (a held press, or the VoiceOver action once confirmed).
-  public mutating func unlock(at now: Date) {
-    unlockedUntil = now.addingTimeInterval(unlockWindow)
+  /// Unlocks for the window (a completed hold, or the VoiceOver action once confirmed).
+  public mutating func unlock(at now: Instant = .now) {
+    unlock(until: now.advanced(by: .seconds(unlockWindow)))
+  }
+
+  /// Unlocks until `end`; nil keeps it unlocked until `lock()` (a bedtime run, say).
+  public mutating func unlock(until end: Instant?) {
+    state = .unlocked(until: end)
   }
 
   /// Locks again at once.
   public mutating func lock() {
-    unlockedUntil = nil
+    state = .locked
   }
 
-  /// A length of time for the on-screen copy: "2 seconds", "1 minute", "90 seconds".
+  /// A length of time for the on-screen copy: "2 seconds", "1 minute", "1.5 seconds".
   public static func spoken(_ seconds: TimeInterval) -> String {
-    let whole = Int(seconds.rounded())
-    let (n, unit) = whole >= 60 && whole % 60 == 0 ? (whole / 60, "minute") : (whole, "second")
-    return "\(n) \(unit)\(n == 1 ? "" : "s")"
+    if seconds >= 60, seconds.truncatingRemainder(dividingBy: 60) == 0 {
+      let n = Int(seconds / 60)
+      return "\(n) minute\(n == 1 ? "" : "s")"
+    }
+    let tenths = (seconds * 10).rounded() / 10
+    let n = tenths.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(tenths))" : "\(tenths)"
+    return "\(n) second\(n == "1" ? "" : "s")"
   }
 }
