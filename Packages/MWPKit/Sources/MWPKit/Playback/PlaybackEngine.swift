@@ -656,17 +656,17 @@ import os
     // If that queue was built from a play list, the list comes back with the run (its ids were
     // saved with it): the engine goes on following the list, in order, from the story the
     // speaker is on. A list that can't be restored (a story has left the catalog, or the
-    // speaker is on a story outside it) is not guessed at: the run goes on in library order, and
-    // the queue is loaded again below (never taken over by its tag) so it has the stop in the
-    // place library order puts it.
+    // speaker is on a story outside it) is not guessed at as a list: the queue is loaded again
+    // below (never taken over by its tag), in library order from the story the speaker is on,
+    // with the stop where library order puts it. How far the speaker is along the run still
+    // comes from the saved ids, ghosts included (`storiesOn`): the speaker's queue held them.
     var restoredList: PlayList?
     if let pending = sleepTimer.pendingRun {
       let saved = Self.restoreList(pending.listIds, containing: episode, index: index)
       let ours = queueNonce != nil && queueNonce == pending.queueNonce
       let within = pending.storyId.flatMap { index.episode($0) }.map {
-        RemoteQueue.episodes(startingAt: $0, index: index, list: saved).contains {
-          $0.id == episode.id
-        }
+        Self.storiesOn(from: $0, to: episode, index: index, list: saved, savedIds: pending.listIds)
+          != nil
       }
       if ours || within == true {
         sleepTimer.applyPendingRun()
@@ -680,8 +680,9 @@ import os
     if case .stories(let n) = sleepTimer.mode, let runId = sleepTimer.runStoryId,
       let runEpisode = index.episode(runId)
     {
-      if let at = RemoteQueue.episodes(startingAt: runEpisode, index: index, list: restoredList)
-        .firstIndex(where: { $0.id == episode.id })
+      if let at = Self.storiesOn(
+        from: runEpisode, to: episode, index: index, list: restoredList,
+        savedIds: sleepTimer.queueListIds)
       {
         steps = at
         // On the stop item or beyond: the speaker stopped there while the app was away.
@@ -711,6 +712,25 @@ import os
       // must not bring that collection back.
       userChose: false, runSteps: steps, attachNonce: keepQueue, list: restoredList)
     return isLoaded
+  }
+
+  /// How many stories on from `runStory` the speaker's `episode` is in the queue the run sent,
+  /// or nil if it is behind it or not in it. With a restored `list` or no saved list, that queue
+  /// is the list's or the library's. With `savedIds` but no restored list (a story has left the
+  /// catalog), it is the saved ids' own order, counted by position: the speaker's queue held
+  /// every one of them, whether or not the catalog still knows it.
+  private static func storiesOn(
+    from runStory: Episode, to episode: Episode, index: CatalogIndex, list: PlayList?,
+    savedIds: [String]?
+  ) -> Int? {
+    if list == nil, let savedIds {
+      guard let from = savedIds.firstIndex(of: runStory.id),
+        let to = savedIds.firstIndex(of: episode.id), to >= from
+      else { return nil }
+      return to - from
+    }
+    return RemoteQueue.episodes(startingAt: runStory, index: index, list: list)
+      .firstIndex { $0.id == episode.id }
   }
 
   /// The play list saved with a bedtime run: `ids` in order, if every story is still in the

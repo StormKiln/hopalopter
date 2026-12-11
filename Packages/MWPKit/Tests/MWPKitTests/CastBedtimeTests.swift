@@ -548,6 +548,68 @@ import Testing
     #expect(try await rig.h.listens(a, e02) == 0)
   }
 
+  /// The speaker is a story ahead of the run's story in a list that has lost a story, and library
+  /// order puts the two the other way round: the run still counts the story as the list's next
+  /// (the speaker's queue was the list's), so the count moves on and the reloaded queue stops
+  /// where the count says, not a full run later.
+  @Test func aSpeakerAheadInAListThatCannotBeRestoredIsCountedByTheSavedOrder() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let nonce = try await listFirstLaunch([s2e01, e01, e02], 3, store: store, clock: clock)
+    store.run?.listIds = [s2e01, e01, ghost]
+
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, e01, 2, .playing(100), nonce: nonce, url: e01CDN))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.playList == nil)
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(rig.h.engine.sleepTimer.mode == .stories(3))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)  // e01 is the second story of the run
+    // Story 3 is e02: the stop is the item after it, which library order makes s2e01. (Before
+    // the count followed the saved order the run stayed on story 1 and played one story more.)
+    #expect(rig.remote.adoptions.isEmpty)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [e01, e02, s2e01, t01])
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, true, false, true])
+    for id in [s2e01, e01, e02, t01] { #expect(try await rig.h.listens(a, id) == 0) }
+  }
+
+  /// The same, where the unrestorable list's order puts the speaker's story last in library
+  /// order: the run must not read as "the speaker stopped long ago" and switch itself off.
+  @Test func aSpeakerAheadInAListThatCannotBeRestoredKeepsTheRunArmed() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let nonce = try await listFirstLaunch([e01, t01, e02], 3, store: store, clock: clock)
+    store.run?.listIds = [e01, t01, ghost]
+
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, t01, 2, .playing(100), nonce: nonce, url: t01CDN))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.current?.id == t01)
+    #expect(rig.h.engine.sleepTimer.mode == .stories(3))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [t01])  // the library's last story
+    #expect(try await rig.h.listens(a, e01) == 0)
+  }
+
+  /// And with room in the library for the stop: story 2 of 2 is on the speaker, so the reloaded
+  /// queue stops on the item after it.
+  @Test func aSpeakerAheadInAListThatCannotBeRestoredStillGetsTheStopInTheReloadedQueue()
+    async throws
+  {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let nonce = try await listFirstLaunch([e01, e02, t01], 2, store: store, clock: clock)
+    store.run?.listIds = [e01, e02, ghost]
+
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, e02, 2, .playing(100), nonce: nonce, url: e02CDN))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [e02, s2e01, t01])
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
+  }
+
   /// A run saved before lists existed has no list in it: it is in library order.
   @Test func aRunSavedWithoutAListDecodesAsLibraryOrder() throws {
     let old = Data(

@@ -255,9 +255,12 @@ this manual run on real hardware before each release that touches Cast or playba
     exactly one listen, a story that is next in the library but not in the list gets none, the
     tile counts the list's stories, and the speaker stops on the item after the third and Now
     Playing shows it paused. Only a run with **After N stories** brings the list back: without
-    one, a list is not kept across a force-quit (Continue offers the story that was playing). If a story of the list has since left the catalog, the app goes on in
-    library order from the story the speaker is on and loads the queue again with the stop; no
-    story that did not play gets a listen.
+    one, a list is not kept across a force-quit (Continue offers the story that was playing).
+    If a story of the list has since left the catalog, the list is not restored: the app goes on
+    in library order from the story the speaker is on, still counting stories by the list's saved
+    order (a speaker one list story ahead reads "Story 2 of 3"), and loads the queue again with
+    the stop after the Nth story. No story that did not play gets a listen, and the timer is not
+    switched off early.
     See also [play-list.md](play-list.md). **A speaker that plays a story that isn't in the
     list, or the list in another order, a story credited without having played, or a timer that
     stays armed after the speaker stopped, blocks the build.**
