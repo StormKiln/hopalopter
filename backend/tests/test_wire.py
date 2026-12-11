@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -277,3 +278,86 @@ def test_surrogates_rejected_in_every_string_field(bad: str):
             }
         )
     parse_op(prof(name="emoji \U0001f600 ok"))  # a real astral char is not a surrogate
+
+
+# Shared with the Swift client (SyncOpTests): both decode and re-encode these ops identically.
+FAVOURITE_FIXTURE = Path(__file__).parents[2] / "docs" / "sync-wire-fixtures" / "favourite.json"
+
+
+def fav(
+    ms: int = 1000, dev: str = A, on: object = True, profile: str = "p1", episode: str = "e1"
+) -> Op:
+    return Op(
+        "favourite",
+        {
+            "profileId": profile,
+            "episodeId": episode,
+            "isFavourite": on,
+            "updatedAt": format_ms(ms),
+            "deviceId": dev,
+        },
+    )
+
+
+def test_favourite_fixture_roundtrips_identically():
+    fixture = json.loads(FAVOURITE_FIXTURE.read_text())
+    assert len(fixture) == 2
+    for obj in fixture:
+        op = parse_op(obj)
+        assert op.type == "favourite"
+        assert dump_op(op) == obj
+        assert canon(op) == json.dumps(obj, sort_keys=True, separators=(",", ":"))
+    assert [parse_op(o).data["isFavourite"] for o in fixture] == [True, False]
+
+
+def test_favourite_keys_and_lww():
+    op = parse_op(dump_op(fav()))
+    assert item_key(op) == "FAVOURITE#p1#e1"
+    assert lww_key(op) == f"{1000:015d}#{A}"
+    assert lww_key(fav(ms=1000, dev=Z)) < lww_key(fav(ms=1000, dev=F))
+    assert lww_key(fav(ms=9)) < lww_key(fav(ms=10))
+    # The heart state is not part of the ordering: an un-heart is an ordinary write.
+    assert lww_key(fav(on=True)) == lww_key(fav(on=False))
+
+
+def test_favourite_unheart_is_valid_and_preserved():
+    assert dump_op(parse_op(dump_op(fav(on=False))))["data"]["isFavourite"] is False
+
+
+@pytest.mark.parametrize("bad", [None, "true", 1, 0, "", [], {}])
+def test_favourite_is_favourite_must_be_bool(bad: object):
+    with pytest.raises(WireError):
+        parse_op(dump_op_unvalidated(fav(on=bad)))
+
+
+def test_favourite_missing_is_favourite_rejected():
+    data = {k: v for k, v in fav().data.items() if k != "isFavourite"}
+    with pytest.raises(WireError):
+        parse_op({"type": "favourite", "data": data})
+
+
+def test_favourite_missing_or_bad_other_fields_rejected():
+    base = fav().data
+    for key in base:
+        with pytest.raises(WireError):
+            parse_op({"type": "favourite", "data": {k: v for k, v in base.items() if k != key}})
+    for bad in [{"deviceId": A.upper()}, {"updatedAt": "nope"}, {"profileId": ""}]:
+        with pytest.raises(WireError):
+            parse_op({"type": "favourite", "data": {**base, **bad}})
+
+
+@pytest.mark.parametrize("field", ["profileId", "episodeId"])
+def test_favourite_ids_reject_hash_and_overlong(field: str):
+    def with_id(value: str) -> dict:
+        return {"type": "favourite", "data": {**fav().data, field: value}}
+
+    for bad in ["a#b", "x" * 129, "a\ud800b"]:
+        with pytest.raises(WireError):
+            parse_op(with_id(bad))
+    parse_op(with_id("x" * 128))
+
+
+def test_favourite_key_cannot_collide_across_profile_and_episode():
+    a = fav(profile="a", episode="b")
+    b = fav(profile="a", episode="c")
+    assert item_key(a) != item_key(b)

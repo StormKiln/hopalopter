@@ -134,3 +134,67 @@ def test_updated_item_appears_once_at_new_seq(repo: Repo) -> None:
     assert [o.data["positionSec"] for o in ops] == [2.0]
     ops, _, _ = repo.changes_since(FAM, 0)
     assert [o.data["positionSec"] for o in ops] == [2.0]
+
+
+def fav(ms: int, dev: str = LOW, on: bool = True, ep: str = "e1", profile: str = "p1") -> Op:
+    return Op(
+        "favourite",
+        {
+            "profileId": profile,
+            "episodeId": ep,
+            "isFavourite": on,
+            "updatedAt": f"2026-12-07T19:00:{ms // 1000:02d}.{ms % 1000:03d}Z",
+            "deviceId": dev,
+        },
+    )
+
+
+def stored_fav(repo: Repo, fam: str, ep: str = "e1") -> bool:
+    ops, _, _ = repo.changes_since(fam, 0)
+    (op,) = [o for o in ops if o.type == "favourite" and o.data["episodeId"] == ep]
+    return op.data["isFavourite"]
+
+
+def test_favourite_later_wins_and_unheart_is_a_write(repo: Repo) -> None:
+    repo.create_family(FAM, 0)
+    assert repo.apply(FAM, fav(2000, on=True)) is True
+    assert repo.apply(FAM, fav(1000, on=False)) is False  # older un-heart loses
+    assert stored_fav(repo, FAM) is True
+    assert repo.apply(FAM, fav(3000, on=False)) is True  # newer un-heart wins, not a delete
+    assert stored_fav(repo, FAM) is False
+    assert repo.apply(FAM, fav(4000, on=True)) is True
+    assert stored_fav(repo, FAM) is True
+
+
+def test_favourite_equal_ms_greater_device_wins_any_order(repo: Repo) -> None:
+    repo.create_family("a", 0)
+    repo.create_family("b", 0)
+    low, high = fav(1000, LOW, on=True), fav(1000, HIGH, on=False)
+    assert repo.apply("a", low) is True
+    assert repo.apply("a", high) is True
+    assert repo.apply("b", high) is True
+    assert repo.apply("b", low) is False
+    assert stored_fav(repo, "a") is stored_fav(repo, "b") is False
+
+
+def test_favourite_replay_is_noop(repo: Repo) -> None:
+    repo.create_family(FAM, 0)
+    op = fav(1000)
+    assert repo.apply(FAM, op) is True
+    _, cursor, _ = repo.changes_since(FAM, 0)
+    assert repo.apply(FAM, op) is False
+    assert repo.changes_since(FAM, cursor) == ([], cursor, False)
+
+
+def test_favourite_keyed_per_profile_and_episode(repo: Repo) -> None:
+    repo.create_family(FAM, 0)
+    for op in [fav(1000), fav(1000, profile="p2"), fav(1000, ep="e2")]:
+        assert repo.apply(FAM, op) is True
+    assert len(repo.changes_since(FAM, 0)[0]) == 3
+
+
+def test_favourite_and_progress_do_not_collide(repo: Repo) -> None:
+    repo.create_family(FAM, 0)
+    assert repo.apply(FAM, prog(1000)) is True
+    assert repo.apply(FAM, fav(1000)) is True
+    assert {o.type for o in repo.changes_since(FAM, 0)[0]} == {"progress", "favourite"}

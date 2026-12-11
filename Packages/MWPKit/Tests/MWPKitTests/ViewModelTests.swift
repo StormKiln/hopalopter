@@ -177,6 +177,13 @@ private actor HeldListenStore: FamilyStore {
     try await inner.state(profileId: profileId)
   }
   func upsert(_ s: ProfileState) async throws { try await inner.upsert(s) }
+  func favourite(profileId: String, episodeId: String) async throws -> Favourite? {
+    try await inner.favourite(profileId: profileId, episodeId: episodeId)
+  }
+  func setFavourite(_ f: Favourite) async throws { try await inner.setFavourite(f) }
+  func favourites(profileId: String) async throws -> [Favourite] {
+    try await inner.favourites(profileId: profileId)
+  }
   func insert(_ e: ListenEvent) async throws { try await inner.insert(e) }
   func listenCount(profileId: String, episodeId: String) async throws -> Int {
     if holding { await withCheckedContinuation { waiters.append($0) } }

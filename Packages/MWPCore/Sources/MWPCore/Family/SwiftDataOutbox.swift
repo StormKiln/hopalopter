@@ -3,8 +3,12 @@ import SwiftData
 
 /// An `Outbox` that can also be drained by the sync engine.
 public protocol SyncOutbox: Outbox {
-  func pending(limit: Int) async throws -> [(seq: Int, op: SyncOp)]
-  func acknowledge(through seq: Int) async throws
+  /// Up to `limit` queued, non-quarantined ops in `seq` order, skipping those whose
+  /// `SyncOp.wireType` is in `holding` (they stay queued, untouched, and do not count towards
+  /// `limit`). The engine holds back an op type the server has not said it accepts.
+  func pending(limit: Int, holding: Set<String>) async throws -> [(seq: Int, op: SyncOp)]
+  /// Removes the non-quarantined rows up to `seq`, except those whose type is in `holding`.
+  func acknowledge(through seq: Int, holding: Set<String>) async throws
   /// Marks one row quarantined: excluded from `pending`, never removed by `acknowledge`, counted
   /// by `quarantinedCount`. Unknown or already-quarantined `seq` is a no-op.
   func quarantine(seq: Int) async throws
@@ -12,6 +16,16 @@ public protocol SyncOutbox: Outbox {
   /// Rewrites `deviceId` in every non-quarantined row (undecodable rows get quarantined, as in
   /// `pending`). Keeps `seq` order and listen ids. Returns the number of rows rewritten.
   func rewriteDeviceId(to newId: String) async throws -> Int
+}
+
+extension SyncOutbox {
+  public func pending(limit: Int) async throws -> [(seq: Int, op: SyncOp)] {
+    try await pending(limit: limit, holding: [])
+  }
+
+  public func acknowledge(through seq: Int) async throws {
+    try await acknowledge(through: seq, holding: [])
+  }
 }
 
 extension SyncOp {
@@ -22,6 +36,7 @@ extension SyncOp {
     case .profile(let v): "profile\u{1F}\(v.id)"
     case .progress(let v): "progress\u{1F}\(v.profileId)\u{1F}\(v.episodeId)"
     case .state(let v): "state\u{1F}\(v.profileId)"
+    case .favourite(let v): "favourite\u{1F}\(v.profileId)\u{1F}\(v.episodeId)"
     case .listen: nil
     }
   }
@@ -32,6 +47,7 @@ extension SyncOp {
     case .profile(let v): (v.updatedAt, v.deviceId)
     case .progress(let v): (v.updatedAt, v.deviceId)
     case .state(let v): (v.updatedAt, v.deviceId)
+    case .favourite(let v): (v.updatedAt, v.deviceId)
     case .listen: nil
     }
   }
@@ -59,6 +75,9 @@ extension SyncOp {
     case .listen(var v):
       v.deviceId = newId
       return .listen(v)
+    case .favourite(var v):
+      v.deviceId = newId
+      return .favourite(v)
     }
   }
 }
@@ -66,8 +85,9 @@ extension SyncOp {
 /// Persistent queue of `SyncOp`s awaiting upload. `seq` comes from a never-deleted counter row,
 /// starting at 1, so it is strictly increasing across drains and relaunches.
 ///
-/// Compaction: appending a profile, progress or state op deletes the pending (non-quarantined)
-/// ops with the same key that it wins over (`Merge.wins`), then inserts it with a new `seq`.
+/// Compaction: appending a profile, progress, state or favourite op deletes the pending
+/// (non-quarantined) ops with the same key that it wins over (`Merge.wins`), then inserts it with
+/// a new `seq`.
 /// Rows are never changed in place, so an in-flight batch's `acknowledge(through:)` can never
 /// delete a newer op. Listens are never compacted.
 ///
@@ -106,12 +126,15 @@ extension SyncOp {
     try modelContext.save()
   }
 
-  public func pending(limit: Int) async throws -> [(seq: Int, op: SyncOp)] {
+  public func pending(limit: Int, holding: Set<String>) async throws -> [(
+    seq: Int, op: SyncOp
+  )] {
     guard limit > 0 else { return [] }
     var out: [(seq: Int, op: SyncOp)] = []
     var changed = false
     var after = Int.min
-    // Pages of at most the rows still wanted; another page only when some were undecodable.
+    // Pages of at most the rows still wanted; another page only when some were undecodable
+    // or held back.
     while out.count < limit {
       let floor = after
       var page = FetchDescriptor<OutboxRecord>(
@@ -122,7 +145,7 @@ extension SyncOp {
       for row in rows {
         after = row.seq
         if let op = try? SyncOp.decoder.decode(SyncOp.self, from: row.payload) {
-          out.append((seq: row.seq, op: op))
+          if !holding.contains(op.wireType) { out.append((seq: row.seq, op: op)) }
         } else {
           row.quarantined = true
           changed = true
@@ -134,9 +157,23 @@ extension SyncOp {
     return out
   }
 
-  public func acknowledge(through seq: Int) async throws {
-    try modelContext.delete(
-      model: OutboxRecord.self, where: #Predicate { $0.seq <= seq && !$0.quarantined })
+  public func acknowledge(through seq: Int, holding: Set<String>) async throws {
+    if holding.isEmpty {
+      try modelContext.delete(
+        model: OutboxRecord.self, where: #Predicate { $0.seq <= seq && !$0.quarantined })
+    } else {
+      let rows = try modelContext.fetch(
+        FetchDescriptor<OutboxRecord>(predicate: #Predicate { $0.seq <= seq && !$0.quarantined }))
+      for row in rows {
+        // An undecodable row is not held: it goes, as it does without `holding`.
+        if let op = try? SyncOp.decoder.decode(SyncOp.self, from: row.payload),
+          holding.contains(op.wireType)
+        {
+          continue
+        }
+        modelContext.delete(row)
+      }
+    }
     try modelContext.save()
   }
 

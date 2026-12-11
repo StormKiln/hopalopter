@@ -18,6 +18,7 @@ extension SyncOp {
     case .progress(let v): v.deviceId
     case .state(let v): v.deviceId
     case .listen(let v): v.deviceId
+    case .favourite(let v): v.deviceId
     }
   }
 }
@@ -42,9 +43,19 @@ public struct StuckOp: Equatable, Sendable {
 /// `lastSyncedAt`. The cursor is saved only after the whole page is applied, so a run killed in
 /// between re-applies the page next time, which is idempotent (LWW and listen ids). It goes on
 /// while the server says `hasMore` or the outbox still has ops.
+///
+/// Ops of a type in `gatedOpTypes` are held back (left queued, not quarantined) until the server
+/// has named the type in a `/sync` response, so a build that sends favourites can never have one
+/// refused by a backend that predates them. What the server said is forgotten at the start of
+/// every run (it may have been rolled back), so each run's first request goes without them and
+/// they follow in the next request once the response names the type. If a backend refuses one
+/// anyway, the engine asks again once before it quarantines the op.
 @MainActor @Observable public final class SyncEngine {
   public static let uploadBatch = 100
   public static let maxAttempts = 5
+  /// Op types an older backend refuses with `invalid_op`, which fails the whole batch. They are
+  /// not uploaded (they stay queued) until a `/sync` response lists them in `opTypes`.
+  static let gatedOpTypes: Set<String> = ["favourite"]
 
   public private(set) var status: SyncStatus
   /// Undecodable changes skipped since launch (diagnostics only).
@@ -81,6 +92,10 @@ public struct StuckOp: Equatable, Sendable {
   /// Callbacks owed to the app, delivered by `drive()` once `runTask` is cleared.
   @ObservationIgnored private var pendingRemoteChanges = false
   @ObservationIgnored private var pendingEndpoint: ContentEndpoint?
+  /// `opTypes` of the last `/sync` response (nil: not heard yet, or an older backend that does
+  /// not say). Never saved and forgotten at the start of every run (`exchange`), so a backend
+  /// that was rolled back is never trusted on what it said earlier.
+  @ObservationIgnored private var serverOpTypes: Set<String>?
 
   public init(
     api: SyncAPI, credentials: any SyncCredentialsStoring, outbox: any SyncOutbox,
@@ -199,6 +214,7 @@ public struct StuckOp: Equatable, Sendable {
     }
     revokedToken = nil
     stuckOp = nil
+    serverOpTypes = nil
     status = .idle(lastSyncedAt: nil)
     _ = try? await outbox.rewriteDeviceId(to: creds.deviceId)
     onPaired?(creds.deviceId)
@@ -212,6 +228,7 @@ public struct StuckOp: Equatable, Sendable {
     generation += 1
     runTask?.cancel()
     credentials.clear()
+    serverOpTypes = nil
     revokedToken = nil
     stuckOp = nil
     status = .notConnected
@@ -277,14 +294,17 @@ public struct StuckOp: Equatable, Sendable {
     var c = start
     var needFeed = true  // the first request always reads the feed
     var failures = 0
+    var reprobed = false  // a gated op was refused once: ask the backend again before blaming it
+    serverOpTypes = nil
     while true {
       try Task.checkCancellation()
-      var batch = try await outbox.pending(limit: Self.uploadBatch)
+      let held = Self.gatedOpTypes.subtracting(serverOpTypes ?? [])
+      var batch = try await outbox.pending(limit: Self.uploadBatch, holding: held)
       // Two passes: an op appended (with the old id) between a rewrite and the re-read gets
       // the second one. Never upload a foreign id: the server would reject it for good.
       for _ in 0..<2 where batch.contains(where: { $0.op.deviceId != c.deviceId }) {
         _ = try await outbox.rewriteDeviceId(to: c.deviceId)
-        batch = try await outbox.pending(limit: Self.uploadBatch)
+        batch = try await outbox.pending(limit: Self.uploadBatch, holding: held)
       }
       guard batch.allSatisfy({ $0.op.deviceId == c.deviceId }) else {
         throw RunError.rewriteFailed
@@ -303,6 +323,15 @@ public struct StuckOp: Equatable, Sendable {
         if code == "device_mismatch" && batch[index].op.deviceId == c.deviceId {
           throw RunError.stuck(StuckOp(seq: batch[index].seq, code: code))
         }
+        // A gated op may have been refused because the backend lost the type (rolled back since
+        // it last said): forget what it said and hold the op until a response names the type
+        // again. Only if it still names the type and refuses the op again is the op at fault.
+        if Self.gatedOpTypes.contains(batch[index].op.wireType), !reprobed {
+          reprobed = true
+          serverOpTypes = nil
+          needFeed = true
+          continue
+        }
         try await outbox.quarantine(seq: batch[index].seq)
         continue
       } catch let e as SyncAPIError where e.isRetryable {
@@ -316,7 +345,8 @@ public struct StuckOp: Equatable, Sendable {
       failures = 0
 
       // The server has these ops now, whatever happens next.
-      if let last = batch.last { try await outbox.acknowledge(through: last.seq) }
+      if let last = batch.last { try await outbox.acknowledge(through: last.seq, holding: held) }
+      serverOpTypes = response.opTypes
       guard response.cursor >= c.cursor, !response.hasMore || response.cursor > c.cursor else {
         throw SyncAPIError.badResponse("cursor")
       }

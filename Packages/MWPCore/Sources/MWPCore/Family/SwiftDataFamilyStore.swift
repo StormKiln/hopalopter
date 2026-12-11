@@ -78,6 +78,42 @@ import SwiftData
     try modelContext.save()
   }
 
+  public func favourite(profileId: String, episodeId: String) async throws -> Favourite? {
+    try fetchFavourite(profileId, episodeId)?.value
+  }
+
+  private func fetchFavourite(_ profileId: String, _ episodeId: String) throws
+    -> FavouriteRecord?
+  {
+    try modelContext.fetch(
+      FetchDescriptor<FavouriteRecord>(
+        predicate: #Predicate { $0.profileId == profileId && $0.episodeId == episodeId })
+    ).first
+  }
+
+  public func setFavourite(_ f: Favourite) async throws {
+    if let old = try fetchFavourite(f.profileId, f.episodeId) {
+      guard Merge.wins((f.updatedAt, f.deviceId), over: (old.updatedAt, old.deviceId)) else {
+        return
+      }
+      old.apply(f)
+    } else {
+      modelContext.insert(FavouriteRecord(f))
+    }
+    try modelContext.save()
+  }
+
+  public func favourites(profileId: String) async throws -> [Favourite] {
+    let tombstones = try modelContext.fetchCount(
+      FetchDescriptor<ProfileRecord>(
+        predicate: #Predicate { $0.id == profileId && $0.deleted }))
+    if tombstones > 0 { return [] }
+    let rows = try modelContext.fetch(
+      FetchDescriptor<FavouriteRecord>(
+        predicate: #Predicate { $0.profileId == profileId && $0.isFavourite }))
+    return rows.map(\.value).sorted { $0.episodeId < $1.episodeId }
+  }
+
   public func insert(_ e: ListenEvent) async throws {
     let id = e.id
     let existing = try modelContext.fetchCount(

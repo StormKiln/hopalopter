@@ -85,6 +85,33 @@ import SwiftData
   }
 }
 
+@Model final class FavouriteRecord {
+  #Unique<FavouriteRecord>([\.profileId, \.episodeId])
+  var profileId: String = ""
+  var episodeId: String = ""
+  var isFavourite: Bool = false
+  var updatedAt: Date = Date(timeIntervalSince1970: 0)
+  var deviceId: String = ""
+
+  init(_ f: Favourite) {
+    profileId = f.profileId
+    episodeId = f.episodeId
+    apply(f)
+  }
+
+  func apply(_ f: Favourite) {
+    isFavourite = f.isFavourite
+    updatedAt = f.updatedAt
+    deviceId = f.deviceId
+  }
+
+  var value: Favourite {
+    Favourite(
+      profileId: profileId, episodeId: episodeId, isFavourite: isFavourite, updatedAt: updatedAt,
+      deviceId: deviceId)
+  }
+}
+
 @Model final class ListenRecord {
   #Unique<ListenRecord>([\.id])
   var id: UUID = UUID()

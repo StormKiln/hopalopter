@@ -10,6 +10,18 @@ public enum SyncOp: Codable, Sendable, Equatable {
   case progress(EpisodeProgress)
   case state(ProfileState)
   case listen(ListenEvent)
+  case favourite(Favourite)
+
+  /// The `type` string on the wire.
+  public var wireType: String {
+    switch self {
+    case .profile: "profile"
+    case .progress: "progress"
+    case .state: "state"
+    case .listen: "listen"
+    case .favourite: "favourite"
+    }
+  }
 
   private enum CodingKeys: String, CodingKey { case type, data }
 
@@ -21,6 +33,7 @@ public enum SyncOp: Codable, Sendable, Equatable {
     case "progress": self = .progress(try c.decode(EpisodeProgress.self, forKey: .data))
     case "state": self = .state(try c.decode(ProfileState.self, forKey: .data))
     case "listen": self = .listen(try c.decode(ListenEvent.self, forKey: .data))
+    case "favourite": self = .favourite(try c.decode(Favourite.self, forKey: .data))
     default:
       throw DecodingError.dataCorruptedError(
         forKey: .type, in: c, debugDescription: "Unknown SyncOp type '\(type)'")
@@ -29,19 +42,13 @@ public enum SyncOp: Codable, Sendable, Equatable {
 
   public func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(wireType, forKey: .type)
     switch self {
-    case .profile(let v):
-      try c.encode("profile", forKey: .type)
-      try c.encode(v, forKey: .data)
-    case .progress(let v):
-      try c.encode("progress", forKey: .type)
-      try c.encode(v, forKey: .data)
-    case .state(let v):
-      try c.encode("state", forKey: .type)
-      try c.encode(v, forKey: .data)
-    case .listen(let v):
-      try c.encode("listen", forKey: .type)
-      try c.encode(ListenWire(v), forKey: .data)
+    case .profile(let v): try c.encode(v, forKey: .data)
+    case .progress(let v): try c.encode(v, forKey: .data)
+    case .state(let v): try c.encode(v, forKey: .data)
+    case .listen(let v): try c.encode(ListenWire(v), forKey: .data)
+    case .favourite(let v): try c.encode(v, forKey: .data)
     }
   }
 

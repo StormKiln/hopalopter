@@ -84,6 +84,21 @@ def progress(dev: dict[str, Any], pos: float = 10, at: str = "2026-01-01T00:00:0
     }
 
 
+def favourite(
+    dev: dict[str, Any], on: Any = True, at: str = "2026-01-01T00:00:00.000Z", ep: str = "e1"
+) -> dict:
+    return {
+        "type": "favourite",
+        "data": {
+            "profileId": "p1",
+            "episodeId": ep,
+            "isFavourite": on,
+            "updatedAt": at,
+            "deviceId": dev["deviceId"],
+        },
+    }
+
+
 def test_round_trip_between_two_devices(env: Any) -> None:
     a = pair(env)
     code_status, code_body = call("/pair/codes", {}, token=a["token"])
@@ -327,3 +342,78 @@ def test_audio_key_rotation_picked_up_after_ttl(env: Any) -> None:
     assert h.AUDIO_KEY_TTL_S == 300
     assert call("/sync", {"ops": [], "cursor": 0}, token=a["token"])[1]["audioKey"] == "rotated"
     assert pair(env)["audioKey"] == "rotated"
+
+
+def test_favourite_round_trips_with_canonical_json(env: Any) -> None:
+    a, b = pair(env), None
+    code = call("/pair/codes", {}, token=a["token"])[1]["code"]
+    b = call("/pair/redeem", {"code": code, "deviceName": "iPhone"})[1]
+    op = favourite(a, True)
+    status, resp = call("/sync", {"ops": [op], "cursor": 0}, token=a["token"])
+    assert status == 200 and resp["applied"] == 1
+    status, resp = call("/sync", {"ops": [], "cursor": 0}, token=b["token"])
+    assert status == 200 and resp["changes"] == [op]
+    # Un-hearting is a write that replaces the heart, not a delete.
+    off = favourite(a, False, at="2026-01-01T00:00:01.000Z")
+    assert call("/sync", {"ops": [off], "cursor": 0}, token=a["token"])[1]["applied"] == 1
+    status, resp = call("/sync", {"ops": [], "cursor": 0}, token=b["token"])
+    assert resp["changes"] == [off]
+
+
+def test_favourite_and_progress_in_one_batch_both_apply(env: Any) -> None:
+    a = pair(env)
+    ops = [favourite(a), progress(a, 7)]
+    status, resp = call("/sync", {"ops": ops, "cursor": 0}, token=a["token"])
+    assert status == 200 and resp["applied"] == 2
+    got = call("/sync", {"ops": [], "cursor": 0}, token=a["token"])[1]["changes"]
+    assert sorted(c["type"] for c in got) == ["favourite", "progress"]
+
+
+def test_favourite_older_write_does_not_replace_newer(env: Any) -> None:
+    a = pair(env)
+    newer = favourite(a, False, at="2026-01-01T00:00:05.000Z")
+    older = favourite(a, True, at="2026-01-01T00:00:01.000Z")
+    assert call("/sync", {"ops": [newer], "cursor": 0}, token=a["token"])[1]["applied"] == 1
+    assert call("/sync", {"ops": [older], "cursor": 0}, token=a["token"])[1]["applied"] == 0
+    assert call("/sync", {"ops": [], "cursor": 0}, token=a["token"])[1]["changes"] == [newer]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d.pop("isFavourite"),
+        lambda d: d.update(isFavourite="true"),
+        lambda d: d.update(isFavourite=1),
+        lambda d: d.update(profileId="a#b"),
+        lambda d: d.update(episodeId="a#b"),
+        lambda d: d.update(episodeId="x" * 129),
+    ],
+)
+def test_invalid_favourite_rejected_with_index_and_nothing_applied(env: Any, mutate: Any) -> None:
+    a = pair(env)
+    bad = favourite(a, ep="e2")
+    mutate(bad["data"])
+    status, body = call("/sync", {"ops": [progress(a), bad], "cursor": 0}, token=a["token"])
+    assert (status, body) == (400, {"error": "invalid_op", "index": 1})
+    assert call("/sync", {"ops": [], "cursor": 0}, token=a["token"])[1]["changes"] == []
+
+
+def test_favourite_from_another_device_is_device_mismatch(env: Any) -> None:
+    a, b = pair(env), pair(env)
+    status, body = call("/sync", {"ops": [favourite(b)], "cursor": 0}, token=a["token"])
+    assert (status, body) == (400, {"error": "device_mismatch", "index": 0})
+
+
+def test_favourite_dated_over_a_day_ahead_rejected(env: Any) -> None:
+    a = pair(env)
+    far = favourite(a, at="2999-01-01T00:00:00.000Z")
+    status, body = call("/sync", {"ops": [far], "cursor": 0}, token=a["token"])
+    assert (status, body) == (400, {"error": "invalid_op", "index": 0})
+
+
+def test_sync_advertises_supported_op_types(env: Any) -> None:
+    """Clients hold `favourite` ops until the server names the type here (older servers omit it)."""
+    a = pair(env)
+    status, resp = call("/sync", {"ops": [], "cursor": 0}, token=a["token"])
+    assert status == 200
+    assert resp["opTypes"] == ["profile", "progress", "state", "listen", "favourite"]

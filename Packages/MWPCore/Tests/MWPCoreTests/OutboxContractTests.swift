@@ -29,6 +29,9 @@ private func allOps(dev: String) -> [SyncOp] {
     .listen(
       ListenEvent(
         id: listenId, profileId: "p1", episodeId: "e1", completedAt: t(4), deviceId: dev)),
+    .favourite(
+      Favourite(
+        profileId: "p1", episodeId: "e1", isFavourite: true, updatedAt: t(5), deviceId: dev)),
   ]
 }
 
@@ -60,9 +63,9 @@ private func allOps(dev: String) -> [SyncOp] {
   func rewriteChangesEveryOpKindAndKeepsOrderAndListenId(_ make: OutboxFactory) async throws {
     let box = try make()
     for op in allOps(dev: "old") { try await box.append(op) }
-    #expect(try await box.rewriteDeviceId(to: "new") == 4)
+    #expect(try await box.rewriteDeviceId(to: "new") == 5)
     let rows = try await box.pending(limit: 10)
-    #expect(rows.map(\.seq) == [1, 2, 3, 4])
+    #expect(rows.map(\.seq) == [1, 2, 3, 4, 5])
     #expect(rows.map(\.op) == allOps(dev: "new"))
     guard case .listen(let l) = rows[3].op else {
       Issue.record("expected listen")
@@ -178,5 +181,64 @@ private func allOps(dev: String) -> [SyncOp] {
     for n in 1...7 { try await box.append(stateOp(n)) }
     try await box.quarantine(seq: 2)
     #expect(try await box.pending(limit: 3).map(\.seq) == [1, 3, 4])
+  }
+
+  // MARK: Favourites: compaction and holding back
+
+  private static func heartOp(_ ep: String, _ on: Bool, at: Double, profile: String = "p1")
+    -> SyncOp
+  {
+    .favourite(
+      Favourite(
+        profileId: profile, episodeId: ep, isFavourite: on, updatedAt: t(at), deviceId: "d"))
+  }
+
+  @Test(arguments: outboxFactories)
+  func appendCompactsFavouritesPerProfileAndStory(_ make: OutboxFactory) async throws {
+    let box = try make()
+    try await box.append(Self.heartOp("e1", true, at: 1))  // 1: superseded by 4
+    try await box.append(Self.heartOp("e1", true, at: 2, profile: "p2"))  // 2: other profile
+    try await box.append(Self.heartOp("e2", true, at: 3))  // 3: other story
+    try await box.append(Self.heartOp("e1", false, at: 4))  // 4
+    let rows = try await box.pending(limit: 10)
+    #expect(rows.map(\.seq) == [2, 3, 4])
+    #expect(rows.last?.op == Self.heartOp("e1", false, at: 4))
+  }
+
+  @Test(arguments: outboxFactories)
+  func holdingBackAKindSkipsItWithoutLosingItOrStarvingTheRest(_ make: OutboxFactory)
+    async throws
+  {
+    let box = try make()
+    for n in 1...5 { try await box.append(Self.heartOp("e\(n)", true, at: Double(n))) }  // 1-5
+    try await box.append(stateOp(6))  // 6
+    try await box.append(Self.listenOp(7))  // 7
+    let held: Set<String> = ["favourite"]
+    // The limit counts only rows that can be sent, so held rows never crowd out the rest.
+    let batch = try await box.pending(limit: 2, holding: held)
+    #expect(batch.map(\.seq) == [6, 7])
+    try await box.acknowledge(through: batch.last!.seq, holding: held)
+    #expect(try await box.pending(limit: 10, holding: held).isEmpty)
+    // The held hearts are still queued, in order, and go out once nothing is held.
+    #expect(try await box.pending(limit: 10).map(\.seq) == [1, 2, 3, 4, 5])
+    #expect(try await box.quarantinedCount() == 0)
+  }
+
+  @Test(arguments: outboxFactories)
+  func aHeldHeartIsStillCompactedByANewerOne(_ make: OutboxFactory) async throws {
+    let box = try make()
+    try await box.append(Self.heartOp("e1", true, at: 1))
+    try await box.append(Self.heartOp("e1", false, at: 2))
+    #expect(try await box.pending(limit: 10).map(\.op) == [Self.heartOp("e1", false, at: 2)])
+  }
+
+  @Test(arguments: outboxFactories)
+  func holdingNothingBehavesAsBefore(_ make: OutboxFactory) async throws {
+    let box = try make()
+    try await box.append(Self.heartOp("e1", true, at: 1))
+    try await box.append(stateOp(2))
+    #expect(try await box.pending(limit: 10, holding: []).map(\.seq) == [1, 2])
+    try await box.acknowledge(through: 2, holding: [])
+    #expect(try await box.pending(limit: 10).isEmpty)
   }
 }

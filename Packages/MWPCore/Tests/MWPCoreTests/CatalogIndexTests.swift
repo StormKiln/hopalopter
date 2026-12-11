@@ -41,6 +41,14 @@ import Testing
     #expect(idx.nextEpisode(after: "tales-s1-e01") == nil)
   }
 
+  @Test func libraryOrderedKeepsCatalogOrderAndDropsUnknownAndDuplicateIds() throws {
+    let idx = try makeIndex()
+    let ids = ["tales-s1-e01", "gone", "legends-s2-e01", "legends-s1-e01", "legends-s2-e01"]
+    #expect(
+      idx.inLibraryOrder(ids).map(\.id) == ["legends-s1-e01", "legends-s2-e01", "tales-s1-e01"])
+    #expect(idx.inLibraryOrder([]).isEmpty)
+  }
+
   @Test func unknownEpisodeIsNil() throws {
     let idx = try makeIndex()
     #expect(idx.nextEpisode(after: "gone") == nil)

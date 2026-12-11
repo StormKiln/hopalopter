@@ -1,12 +1,15 @@
 import Foundation
 import SwiftData
 
-/// Builds the one `ModelContainer` (profiles, progress, state, listens, outbox) shared by
-/// `SwiftDataFamilyStore` and `SwiftDataOutbox`.
+/// Builds the one `ModelContainer` (profiles, progress, state, favourites, listens, outbox)
+/// shared by `SwiftDataFamilyStore` and `SwiftDataOutbox`.
 public enum SwiftDataStack {
+  /// New entities only ever add to this list: an existing store then opens with SwiftData's
+  /// automatic lightweight migration (`SwiftDataMigrationTests` keeps that honest). Changing or
+  /// removing a stored property needs a versioned schema and a migration plan.
   static let schema = Schema([
-    ProfileRecord.self, ProgressRecord.self, StateRecord.self, ListenRecord.self, OutboxRecord.self,
-    OutboxCounterRecord.self,
+    ProfileRecord.self, ProgressRecord.self, StateRecord.self, FavouriteRecord.self,
+    ListenRecord.self, OutboxRecord.self, OutboxCounterRecord.self,
   ])
 
   /// The app entry point: one container (`url` nil means in-memory) shared by a store and an

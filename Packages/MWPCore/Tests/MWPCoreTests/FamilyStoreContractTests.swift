@@ -18,6 +18,14 @@ private func prog(
     profileId: profile, episodeId: episode, positionSec: pos, updatedAt: at, deviceId: dev)
 }
 
+private func heart(
+  _ on: Bool = true, at: Date = t(1), dev: String = "a", profile: String = "p1",
+  episode: String = "e1"
+) -> Favourite {
+  Favourite(
+    profileId: profile, episodeId: episode, isFavourite: on, updatedAt: at, deviceId: dev)
+}
+
 private func event(
   id: UUID = UUID(), profile: String = "p1", episode: String = "e1"
 ) -> ListenEvent {
@@ -203,5 +211,91 @@ private func profile(
       .state(ProfileState(profileId: "p1", lastEpisodeId: "e9", updatedAt: t(1), deviceId: "a")))
     #expect(try await s.profiles().count == 1)
     #expect(try await s.state(profileId: "p1")?.lastEpisodeId == "e9")
+  }
+
+  // MARK: Favourites
+
+  @Test(arguments: storeFactories)
+  func favouriteRoundTripsAndUnheartLeavesTheList(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.setFavourite(heart(true, at: t(1)))
+    #expect(try await s.favourite(profileId: "p1", episodeId: "e1") == heart(true, at: t(1)))
+    #expect(try await s.favourites(profileId: "p1").map(\.episodeId) == ["e1"])
+    try await s.setFavourite(heart(false, at: t(2)))
+    // The cleared heart is kept (it must win LWW against older hearts) but not listed.
+    #expect(try await s.favourite(profileId: "p1", episodeId: "e1")?.isFavourite == false)
+    #expect(try await s.favourites(profileId: "p1").isEmpty)
+    try await s.setFavourite(heart(true, at: t(3)))
+    #expect(try await s.favourites(profileId: "p1").map(\.episodeId) == ["e1"])
+  }
+
+  @Test(arguments: storeFactories)
+  func olderFavouriteDoesNotOverwriteNewer(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.setFavourite(heart(false, at: t(10), dev: "a"))
+    try await s.setFavourite(heart(true, at: t(5), dev: "b"))
+    #expect(try await s.favourite(profileId: "p1", episodeId: "e1")?.isFavourite == false)
+    try await s.setFavourite(heart(true, at: t(11), dev: "a"))
+    #expect(try await s.favourite(profileId: "p1", episodeId: "e1")?.isFavourite == true)
+  }
+
+  @Test(arguments: storeFactories)
+  func favouriteTieBreaksByDeviceIdInAnyOrder(make: StoreFactory) async throws {
+    let low = heart(true, at: t(5), dev: "a")
+    let high = heart(false, at: t(5), dev: "b")
+    let s1 = try make()
+    try await s1.setFavourite(low)
+    try await s1.setFavourite(high)
+    let s2 = try make()
+    try await s2.setFavourite(high)
+    try await s2.setFavourite(low)
+    for s in [s1, s2] {
+      #expect(try await s.favourite(profileId: "p1", episodeId: "e1") == high)
+    }
+  }
+
+  @Test(arguments: storeFactories)
+  func exactDuplicateFavouriteIsNoOp(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.setFavourite(heart(true, at: t(5), dev: "a"))
+    try await s.setFavourite(heart(false, at: t(5), dev: "a"))
+    #expect(try await s.favourite(profileId: "p1", episodeId: "e1")?.isFavourite == true)
+  }
+
+  @Test(arguments: storeFactories)
+  func applyRoutesFavouritesWithLWWAndIsIdempotent(make: StoreFactory) async throws {
+    let s = try make()
+    let newer = heart(true, at: t(10), dev: "a")
+    try await s.apply(.favourite(newer))
+    try await s.apply(.favourite(newer))
+    try await s.apply(.favourite(heart(false, at: t(5), dev: "b")))  // older remote loses
+    #expect(try await s.favourite(profileId: "p1", episodeId: "e1") == newer)
+    try await s.apply(.favourite(heart(false, at: t(20), dev: "b")))  // newer remote wins
+    #expect(try await s.favourites(profileId: "p1").isEmpty)
+  }
+
+  @Test(arguments: storeFactories)
+  func favouritesAreIsolatedPerProfileAndListed(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.setFavourite(heart(profile: "p1", episode: "e2"))
+    try await s.setFavourite(heart(profile: "p1", episode: "e1"))
+    try await s.setFavourite(heart(profile: "p2", episode: "e3"))
+    try await s.setFavourite(heart(false, profile: "p1", episode: "e4"))
+    #expect(try await s.favourites(profileId: "p1").map(\.episodeId) == ["e1", "e2"])
+    #expect(try await s.favourites(profileId: "p2").map(\.episodeId) == ["e3"])
+    #expect(try await s.favourites(profileId: "p3").isEmpty)
+  }
+
+  @Test(arguments: storeFactories)
+  func deletedProfilesFavouritesAreNotReturned(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(profile("p1", at: t(1)))
+    try await s.setFavourite(heart())
+    #expect(try await s.favourites(profileId: "p1").count == 1)
+    try await s.upsert(profile("p1", at: t(2), deleted: true))
+    #expect(try await s.favourites(profileId: "p1").isEmpty)
+    // A favourite that arrives for an unknown profile (op order) is kept for when it appears.
+    try await s.setFavourite(heart(profile: "later"))
+    #expect(try await s.favourites(profileId: "later").count == 1)
   }
 }

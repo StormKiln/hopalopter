@@ -188,6 +188,7 @@ private struct Rig {
       case .progress(let p): p.updatedAt
       case .listen(let l): l.completedAt
       case .profile(let p): p.updatedAt
+      case .favourite(let f): f.updatedAt
       }
     }
     #expect(zip(stamps, stamps.dropFirst()).allSatisfy { $0 < $1 })
@@ -236,6 +237,7 @@ private struct Rig {
       case .progress(let p): progress.append(p.profileId)
       case .listen(let l): listens.append(l.profileId)
       case .profile: Issue.record("unexpected profile op")
+      case .favourite: Issue.record("unexpected favourite op")
       }
     }
     #expect(states == ["p1", "p2"])
