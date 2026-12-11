@@ -98,8 +98,8 @@ import os
     let id = UUID()
     let place: StoryPlace
   }
-  /// Family edits are unlocked until this time (the grown-up check).
-  var grownUpUntil: Date?
+  /// The grown-up check: Family edits are unlocked while it is open.
+  var grownUp = GrownUpGate()
   /// Bumped when Home should reload (selection, playback or profile changes).
   private(set) var modelsVersion = 0
   /// Set by DEBUG `-StartScreen`; read once by the main view.
@@ -691,6 +691,6 @@ enum StartScreen: String {
 #if DEBUG
   extension AppContainer {
     /// Unlocks the grown-up check (DEBUG launch arguments only).
-    func debugUnlock() { grownUpUntil = Date().addingTimeInterval(FamilyView.unlockDuration) }
+    func debugUnlock() { grownUp.unlock(at: Date()) }
   }
 #endif
