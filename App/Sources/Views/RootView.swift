@@ -177,7 +177,7 @@ struct MainView: View {
     var count: Int
   }
   /// The iPad's sidebar, which the user can hide on a pushed screen (the system's button in its
-  /// navigation bar); a root screen has none, so it carries its own (`showSidebarButton`).
+  /// navigation bar). The root screens keep an empty one on iPad for the same button.
   @State private var columnVisibility = NavigationSplitViewVisibility.all
   /// Where the sidebar column ends, in the split view's coordinates. Measured on the sidebar
   /// itself, which stays laid out under pushed screens, but it does not report when the sidebar
@@ -294,7 +294,6 @@ struct MainView: View {
         }
     }
     .coordinateSpace(.named(Self.splitSpace))
-    .overlay(alignment: .topLeading) { showSidebarButton }
     // On the split view, not on the detail column: a screen pushed in the detail column is
     // hosted by the split view's own navigation controller, outside anything the column's
     // content declares, so an inset there is lost under every pushed screen. Here it is one
@@ -323,40 +322,6 @@ struct MainView: View {
   private var detailColumnStart: CGFloat {
     if atRoot { return detailEdge ?? 0 }
     return columnVisibility == .detailOnly ? 0 : sidebarEdge ?? 0
-  }
-
-  /// A root screen with no sidebar beside it.
-  private var rootLacksSidebar: Bool {
-    guard atRoot else { return false }
-    return columnVisibility == .detailOnly || (detailEdge ?? 1) < 1
-  }
-
-  /// The way back to the sidebar on a root screen. Home, Stories and Family hide the navigation
-  /// bar, and with it the system's Show Sidebar button, so while the sidebar is away (it can be
-  /// hidden from its own bar, or the window can be too narrow for it) they get this one.
-  /// A pushed screen keeps the system's. Not shown before the detail column has been measured.
-  /// (An overlay sidebar, when the window is narrow, is dismissed by the system with a tap
-  /// outside it.)
-  @ViewBuilder private var showSidebarButton: some View {
-    if rootLacksSidebar {
-      Button {
-        withAnimation { columnVisibility = .all }
-      } label: {
-        Image(systemName: "sidebar.leading")
-          .font(.system(size: 18, weight: .semibold))
-          .foregroundStyle(palette.ink)
-          .frame(width: 44, height: 44)
-          .background(Circle().fill(palette.surface))
-          .overlay(Circle().strokeBorder(palette.ink.opacity(0.12)))
-          .contentShape(Circle())
-      }
-      .buttonStyle(SquishButtonStyle())
-      .padding(.leading, 16)
-      .padding(.top, 8)
-      .accessibilityLabel("Show sidebar")
-      .accessibilityIdentifier("sidebar.show")
-      .transition(.opacity)
-    }
   }
 
   private func stack(for s: Section) -> some View {

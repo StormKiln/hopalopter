@@ -112,7 +112,7 @@ struct FamilyView: View {
       }
     }
     .background(palette.bg.ignoresSafeArea())
-    .toolbar(.hidden, for: .navigationBar)
+    .rootNavigationBar()
     .sheet(item: $editing) { profile in ProfileEditorView(mode: .edit(profile)) }
     .sheet(isPresented: $adding) { ProfileEditorView(mode: .add) }
     .sheet(isPresented: $addingDevice) { AddDeviceView() }

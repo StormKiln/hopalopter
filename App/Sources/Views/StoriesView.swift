@@ -29,6 +29,6 @@ struct StoriesView: View {
       .frame(maxWidth: .infinity)
     }
     .background(palette.bg.ignoresSafeArea())
-    .toolbar(.hidden, for: .navigationBar)
+    .rootNavigationBar()
   }
 }

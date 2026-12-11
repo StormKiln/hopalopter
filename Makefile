@@ -131,9 +131,9 @@ app-test-repeat: app-generate app-uitestfixture app-sim-info
 # The mini player UI tests on an iPad simulator (the split layout's floating card):
 #   make app-test-ipad [IPAD_SIM="iPad Air 11-inch (M4)"] [SIM_OS=27.2]
 # The rest of the suite drives the iPhone tab bar, so app-test stays on SIM.
-IPAD_TESTS := SmokeTests/testMiniPlayerStaysOnAPushedCollection SmokeTests/testLastRowClearsTheMiniPlayerCardOnIPad SmokeTests/testMiniPlayerCardStaysClearOfTheSidebarOnIPad
+IPAD_TESTS := SmokeTests/testMiniPlayerStaysOnAPushedCollection SmokeTests/testLastRowClearsTheMiniPlayerCardOnIPad SmokeTests/testMiniPlayerCardStaysClearOfTheSidebarOnIPad SmokeTests/testShowSidebarInANarrowWindowOnIPad
 app-test-ipad: app-generate app-uitestfixture
-	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(IPAD_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) $(addprefix -only-testing:MagicWoodsPlayerUITests/,$(IPAD_TESTS))
+	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(IPAD_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) $(APP_TEST_FLAGS) $(addprefix -only-testing:MagicWoodsPlayerUITests/,$(IPAD_TESTS))
 
 # Copy built content (`make content-build` output in content/) into the Debug app's DevContent.
 app-devcontent:

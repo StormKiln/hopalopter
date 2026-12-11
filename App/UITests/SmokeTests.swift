@@ -389,19 +389,41 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(app.windows.firstMatch.frame.contains(card.frame), "\(context): the card is not whole on screen")
   }
 
-  /// The system's Hide / Show Sidebar button (every pushed screen's bar, and the sidebar's own),
-  /// or on a root screen, which has no bar, the app's own Show sidebar button.
+  /// The system's Hide / Show Sidebar button: the sidebar's own bar has the first, and every
+  /// detail screen's bar the second once the sidebar is away. (Root screens keep an empty bar
+  /// on iPad for it.)
   private func toggleSidebar(_ app: XCUIApplication, showing: Bool) {
-    let own = app.buttons["sidebar.show"]
-    let button = showing && own.exists ? own : app.buttons[showing ? "Show Sidebar" : "Hide Sidebar"]
-    XCTAssertTrue(button.waitForExistence(timeout: 5), "no \(showing ? "Show" : "Hide") Sidebar button")
-    button.tap()
+    let label = showing ? "Show Sidebar" : "Hide Sidebar"
+    // An overlay sidebar leaves the detail's button underneath as well: tap the one in reach.
+    let buttons = app.buttons.matching(identifier: label)
+    XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 5), "no \(label) button")
+    var target: XCUIElement?
+    wait("the \(label) button is covered") {
+      target = buttons.allElementsBoundByIndex.first { $0.isHittable }
+      return target != nil
+    }
+    target?.tap()
   }
 
-  /// iPad: hiding and showing the sidebar, on a root screen and on a pushed collection, in both
+  /// With the sidebar hidden, the Show Sidebar button is on screen, tappable and clear of the
+  /// screen's own header text.
+  private func assertShowSidebarClearOfHeader(_ app: XCUIApplication, _ context: String) {
+    let button = app.buttons["Show Sidebar"]
+    XCTAssertTrue(button.waitForExistence(timeout: 5), "\(context): no way back to the sidebar")
+    XCTAssertTrue(button.isHittable, "\(context): Show Sidebar is covered")
+    let frame = button.frame
+    XCTAssertTrue(app.windows.firstMatch.frame.contains(frame), "\(context): Show Sidebar is off screen")
+    for text in app.staticTexts.allElementsBoundByIndex where text.exists && text.isHittable {
+      XCTAssertFalse(
+        text.frame.intersects(frame),
+        "\(context): Show Sidebar covers '\(text.label)' (\(text.frame) vs \(frame))")
+    }
+  }
+
+  /// iPad: hiding and showing the sidebar on each root screen and on a pushed collection, in both
   /// orientations. The card follows the detail column (never over the sidebar, centred under what
-  /// is left). A root screen has no navigation bar, so while the sidebar is away it shows its own
-  /// "Show sidebar" button, and only then.
+  /// is left), and with the sidebar away every screen has the system's Show Sidebar button, clear
+  /// of its header text.
   func testMiniPlayerCardStaysClearOfTheSidebarOnIPad() throws {
     try XCTSkipUnless(
       UIDevice.current.userInterfaceIdiom == .pad, "the sidebar is iPad-only")
@@ -410,43 +432,104 @@ final class SmokeTests: XCTestCase {
     startFirstStory(app)
     XCUIDevice.shared.orientation = .portrait
     defer { XCUIDevice.shared.orientation = .portrait }
-    let ownButton = app.buttons["sidebar.show"]
     for (name, orientation) in [
       ("portrait", UIDeviceOrientation.portrait), ("landscape", .landscapeLeft),
     ] {
       XCUIDevice.shared.orientation = orientation
+      for section in ["Home", "Stories", "Family"] {
+        let context = "\(name), \(section)"
+        selectSection(app, section)
+        // Whether the sidebar starts out showing depends on the size; make it show.
+        if sidebarEdge(app) == 0 { toggleSidebar(app, showing: true) }
+        assertCardClearOfSidebar(app, sidebarShown: true, "\(context)")
+
+        toggleSidebar(app, showing: false)
+        assertCardClearOfSidebar(app, sidebarShown: false, "\(context), sidebar hidden")
+        assertShowSidebarClearOfHeader(app, context)
+        toggleSidebar(app, showing: true)
+        assertCardClearOfSidebar(app, sidebarShown: true, "\(context), shown again")
+      }
+
+      // On a pushed collection too, and back to the root with the sidebar still away.
       selectSection(app, "Stories")
-      // Whether the sidebar starts out showing depends on the size; make it show.
-      if sidebarEdge(app) == 0 { toggleSidebar(app, showing: true) }
-      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), root")
-      XCTAssertFalse(ownButton.exists, "\(name): Show sidebar is on screen with the sidebar")
-
-      // Hidden from the sidebar's own bar on a root screen: the screen has a way back.
-      toggleSidebar(app, showing: false)
-      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), root, sidebar hidden")
-      XCTAssertTrue(ownButton.waitForExistence(timeout: 5), "\(name): no way back to the sidebar")
-      XCTAssertTrue(ownButton.isHittable)
-      XCTAssertEqual(ownButton.label, "Show sidebar")
-      toggleSidebar(app, showing: true)
-      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), root, shown again")
-      wait("\(name): Show sidebar stayed on screen") { !ownButton.exists }
-
-      // On a pushed collection: the system's buttons.
       pushCollectionFromStories(app)
       toggleSidebar(app, showing: false)
       assertCardClearOfSidebar(app, sidebarShown: false, "\(name), pushed, sidebar hidden")
-      XCTAssertFalse(ownButton.exists, "\(name): the pushed screen has the system's button")
+      assertShowSidebarClearOfHeader(app, "\(name), pushed")
       toggleSidebar(app, showing: true)
       assertCardClearOfSidebar(app, sidebarShown: true, "\(name), pushed, shown again")
-
-      // Hidden on the pushed screen, then Back: the root has its own button.
       toggleSidebar(app, showing: false)
-      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), pushed, hidden")
       app.buttons["BackButton"].tap()
-      XCTAssertTrue(ownButton.waitForExistence(timeout: 5), "\(name): the sidebar is lost at the root")
       assertCardClearOfSidebar(app, sidebarShown: false, "\(name), back at the root")
-      ownButton.tap()
+      assertShowSidebarClearOfHeader(app, "\(name), back at the root")
+      toggleSidebar(app, showing: true)
       assertCardClearOfSidebar(app, sidebarShown: true, "\(name), root, shown")
+    }
+  }
+
+  /// Drags the window's bottom-right corner (iPadOS windowing resizes from both sides at once).
+  /// Returns false when the window did not change width.
+  @discardableResult
+  private func resizeWindow(_ app: XCUIApplication, by dx: CGFloat) -> Bool {
+    let window = app.windows.firstMatch
+    let before = window.frame.width
+    let w = window.frame
+    let corner = app.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: w.maxX - 4, dy: w.maxY - 4))
+    corner.press(forDuration: 0.5, thenDragTo: corner.withOffset(CGVector(dx: dx, dy: 0)))
+    // Not an assertion: at the smallest or largest size nothing changes.
+    for _ in 0..<10 where window.frame.width == before { Thread.sleep(forTimeInterval: 0.2) }
+    return window.frame.width != before
+  }
+
+  /// iPad, narrow window: the system collapses the sidebar by itself. The root screens still
+  /// have the system's Show Sidebar button, clear of the window controls and of their header
+  /// text, and the sidebar it brings back can be put away again.
+  func testShowSidebarInANarrowWindowOnIPad() throws {
+    try XCTSkipUnless(
+      UIDevice.current.userInterfaceIdiom == .pad, "the sidebar is iPad-only")
+    let app = launch()
+    chooseListeners(app)
+    startFirstStory(app)
+    XCUIDevice.shared.orientation = .landscapeLeft
+    defer { XCUIDevice.shared.orientation = .portrait }
+    let window = app.windows.firstMatch
+    wait("the window did not rotate") { window.frame.width > window.frame.height }
+    let originalWidth = window.frame.width
+    // The simulator keeps a scene's size between launches: put it back whatever happens.
+    defer {
+      var steps = 0
+      var misses = 0
+      while window.frame.width < originalWidth - 1, steps < 80, misses < 4 {
+        if resizeWindow(app, by: 25) { steps += 1; misses = 0 } else { misses += 1 }
+      }
+    }
+    var steps = 0
+    var misses = 0
+    // A drag now and then does not take (rotation, load): only give up after a few in a row.
+    while app.cells.staticTexts["Home"].exists, steps < 60, misses < 4 {
+      if resizeWindow(app, by: -25) { steps += 1; misses = 0 } else { misses += 1 }
+    }
+    try XCTSkipIf(
+      app.cells.staticTexts["Home"].exists || app.tabBars.firstMatch.exists,
+      "the window could not be made narrow enough to collapse the sidebar and still be regular width")
+
+    // Each root in turn: the way back, then the next section from the sidebar, then away again.
+    let sections = ["Home", "Stories", "Family"]
+    for (i, section) in sections.enumerated() {
+      assertShowSidebarClearOfHeader(app, "narrow, \(section)")
+      // The window's own controls (close, minimise, zoom) sit at its top left.
+      XCTAssertGreaterThanOrEqual(
+        app.buttons["Show Sidebar"].frame.minX - window.frame.minX, 70,
+        "narrow, \(section): Show Sidebar is under the window controls")
+      toggleSidebar(app, showing: true)
+      XCTAssertTrue(
+        app.cells.staticTexts[section].waitForExistence(timeout: 5), "narrow, \(section): the sidebar did not open")
+      if i + 1 < sections.count { app.cells.staticTexts[sections[i + 1]].tap() }
+      // Selecting may or may not close an overlay sidebar; either way it can be put away.
+      for _ in 0..<10 where app.cells.staticTexts["Home"].exists { Thread.sleep(forTimeInterval: 0.2) }
+      if app.cells.staticTexts["Home"].exists { toggleSidebar(app, showing: false) }
+      wait("narrow, \(section): the sidebar did not go away") { !app.cells.staticTexts["Home"].exists }
     }
   }
 

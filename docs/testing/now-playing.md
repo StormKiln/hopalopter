@@ -38,17 +38,18 @@ sidebar.
 8. **iPad (split layout).** Repeat 1, 2 and 7 on an iPad (or a regular-width window): the sidebar
    selects Home, and the detail column shows the collection on the season, scrolled to the story.
    The mini player card stays at the foot of the detail column on the pushed collection too.
-   Then the sidebar (the UI test covers the full-screen sizes, both orientations):
-   - On Home, tap the sidebar's own Hide Sidebar button: Home gets a round "Show sidebar" button
-     at its top left, the card centres under the whole window, and the button brings the
-     sidebar back (and goes away). Same on Stories and Family.
-   - Push a collection, Hide Sidebar, Back: the root has the "Show sidebar" button.
-   - Narrow window (a resizable or Stage Manager window of about 700 to 900 pt wide, where
-     the system collapses the sidebar by itself): a root screen with no sidebar beside it shows
-     "Show sidebar"; tapping it shows the sidebar, as an overlay if it does not fit, and a tap
-     outside the overlay dismisses it. XCUITest cannot resize the simulator's window, so this
-     one is manual. Not covered: with the sidebar as an overlay, a *pushed* screen's card may
-     sit offset by the sidebar's width.
+   Then the sidebar (the UI tests cover the full-screen sizes in both orientations, and a window
+   dragged narrow until the system collapses the sidebar):
+   - On Home, tap the sidebar's own Hide Sidebar button: Home's empty navigation bar shows the
+     system's Show Sidebar button at its top left, clear of the greeting, the card centres
+     under the whole window, and the button brings the sidebar back. Same on Stories and Family.
+   - Push a collection, Hide Sidebar, Back: the root has the Show Sidebar button.
+   - Narrow window (a resizable window of about 700 to 800 pt wide, where the system collapses
+     the sidebar by itself): the button is clear of the window's close, minimise and zoom
+     controls, and the sidebar it opens (an overlay if it does not fit) can be dismissed with
+     its Hide Sidebar button or a tap outside. Not covered: with an overlay sidebar open, the
+     card is offset by the sidebar's width on a *pushed* screen.
+   - iPhone: Home, Stories and Family still have no navigation bar.
    - VoiceOver, on the card: the rotor's actions still list "Open player" and the Go to Season
      item (the card is an accessibility container, with the title and the two buttons inside it).
 9. **VoiceOver and Voice Control.** The link is read as a button: "Go to Season 3 of Legends of

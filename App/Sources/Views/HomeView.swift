@@ -45,7 +45,7 @@ struct HomeView: View {
     }
     .scrollDismissesKeyboard(.interactively)
     .background(palette.bg.ignoresSafeArea())
-    .toolbar(.hidden, for: .navigationBar)
+    .rootNavigationBar()
     .refreshable {
       await app.reloadCatalog()
       await app.refreshModels()

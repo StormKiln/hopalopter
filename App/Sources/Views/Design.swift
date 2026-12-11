@@ -168,6 +168,26 @@ struct RowButtonStyle: ButtonStyle {
   }
 }
 
+/// The navigation bar of a root screen (Home, Stories, Family). The screens draw their own
+/// headers, so on iPhone there is no bar. On iPad's split layout the bar stays, empty, clear and
+/// inline, because the system's sidebar toggle lives in it: with the sidebar hidden (by the user,
+/// or by the system in a narrow window) it is the way back, and the system keeps it clear of
+/// the window controls and handles an overlay sidebar.
+struct RootNavigationBar: ViewModifier {
+  @Environment(\.horizontalSizeClass) private var sizeClass
+
+  func body(content: Content) -> some View {
+    content
+      .toolbar(sizeClass == .regular ? .visible : .hidden, for: .navigationBar)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbarBackground(.hidden, for: .navigationBar)
+  }
+}
+
+extension View {
+  func rootNavigationBar() -> some View { modifier(RootNavigationBar()) }
+}
+
 /// Zooms Now Playing out of the mini player; a plain sheet with Reduce Motion.
 struct NowPlayingZoom: ViewModifier {
   let namespace: Namespace.ID
