@@ -17,6 +17,8 @@ import os
   private let container: AppContainer
   private let interface: CPInterfaceController
   private let onPick: (String) async -> Void
+  /// Called as Search opens: a collection still opening must not pop it.
+  private let willOpen: () -> Void
   private var session: CPSessionConfiguration?
   private var memo: (version: Int?, search: CarPlaySearch)?
   private var lastText = ""
@@ -28,11 +30,12 @@ import os
 
   init(
     container: AppContainer, interface: CPInterfaceController,
-    onPick: @escaping (String) async -> Void
+    onPick: @escaping (String) async -> Void, willOpen: @escaping () -> Void
   ) {
     self.container = container
     self.interface = interface
     self.onPick = onPick
+    self.willOpen = willOpen
     row = CPListItem(
       text: "Search", detailText: Self.detail(keyboardLimited: false),
       image: UIImage(systemName: "magnifyingglass"), accessoryImage: nil,
@@ -60,6 +63,7 @@ import os
     let template = CPSearchTemplate()
     template.delegate = self
     lastText = ""
+    willOpen()
     await push(template)
   }
 

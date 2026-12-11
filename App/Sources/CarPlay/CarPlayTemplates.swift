@@ -38,7 +38,8 @@ import UIKit
   /// "Search" in Stories: the keyboard, when the car is parked (CarPlaySearch.swift).
   private lazy var search = CarPlaySearchController(
     container: container, interface: interface,
-    onPick: { [weak self] id in await self?.storyTapped(id) })
+    onPick: { [weak self] id in await self?.storyTapped(id) },
+    willOpen: { [weak self] in _ = self?.beginNavigation() })
 
   /// What each list last showed (playing flags cleared), to update in place when only the
   /// playing indicator moved.

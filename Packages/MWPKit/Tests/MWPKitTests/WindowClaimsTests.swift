@@ -46,4 +46,39 @@ import Testing
     let a = claims.claim("a")
     #expect(a)
   }
+
+  @Test func theHolderIsTheFirstToClaimUntilItCloses() {
+    var claims = WindowClaims()
+    #expect(claims.primary == nil)
+    _ = claims.claim("a")
+    _ = claims.claim("b")
+    #expect(claims.primary == "a")
+    claims.release("a")
+    #expect(claims.primary == "b")
+    claims.release("b")
+    #expect(claims.primary == nil)
+  }
+
+  /// A refused window that asks again once the first has closed is first in line: it gets the app.
+  @Test func aRefusedWindowThatAsksAgainAfterTheFirstClosesGetsTheApp() {
+    var claims = WindowClaims()
+    _ = claims.claim("a")
+    let refused = claims.claim("b")
+    claims.release("a")
+    let again = claims.claim("b")
+    #expect(!refused)
+    #expect(again)
+  }
+
+  /// A refused window whose close failed gives its claim up; with nobody else it is the app.
+  @Test func aRefusedWindowThatGivesUpItsClaimLeavesTheFirstInPlace() {
+    var claims = WindowClaims()
+    _ = claims.claim("a")
+    _ = claims.claim("b")
+    claims.release("b")
+    #expect(claims.primary == "a")
+    claims.release("a")
+    let alone = claims.claim("b")
+    #expect(alone)
+  }
 }

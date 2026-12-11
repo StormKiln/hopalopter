@@ -8,6 +8,9 @@ public struct WindowClaims: Sendable {
 
   public init() {}
 
+  /// The scene that holds the app's window now, nil with none.
+  public var primary: String? { order.first }
+
   /// Claims the app's window for the scene `id`. True for the first scene to claim and for it
   /// again; false for any later one while the first is still open.
   public mutating func claim(_ id: String) -> Bool {
