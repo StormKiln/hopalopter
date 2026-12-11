@@ -14,7 +14,7 @@ struct HeartButton: View {
   let fillsHeight: Bool
   let identifier: String
   /// The icon scales with Dynamic Type, but stays inside its touch target.
-  @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat
+  @ScaledMetric private var iconSize: CGFloat
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
   @Environment(\.accessibilityReduceMotion) private var reduceMotion

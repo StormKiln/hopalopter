@@ -777,8 +777,6 @@ final class SmokeTests: XCTestCase {
     element(app, "mini.title").tap()
     let play = app.buttons["nowplaying.play"]
     XCTAssertTrue(play.waitForExistence(timeout: 5))
-    XCTAssertTrue(
-      app.buttons["nowplaying.heart"].isHittable, "the heart is clipped at the largest text size")
     XCTAssertTrue(play.isHittable, "Play is clipped at the largest text size")
     XCTAssertTrue(
       app.buttons["nowplaying.season"].isHittable,
@@ -800,6 +798,27 @@ final class SmokeTests: XCTestCase {
     }
     element(app, "nowplaying.airplay").tap()
     XCTAssertEqual(element(app, "nowplaying.routes.invoked").label, "airplay")
+  }
+
+  /// At the largest text size the heart is still on Now Playing, whole inside the window, and
+  /// a tap on it hearts the story. (Kept apart from the test above, which fails on Play.)
+  func testLargeDynamicTypeKeepsTheNowPlayingHeartHittable() {
+    let app = launch([
+      "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+    ])
+    chooseListeners(app)
+    startFirstStory(app)
+    element(app, "mini.title").tap()
+    let heart = app.buttons["nowplaying.heart"]
+    XCTAssertTrue(heart.waitForExistence(timeout: 5), "Now Playing has no heart")
+    XCTAssertTrue(heart.isHittable, "the heart is clipped at the largest text size")
+    XCTAssertTrue(
+      app.windows.firstMatch.frame.contains(heart.frame), "the heart is partly off screen")
+    heart.tap()
+    let filled = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == %@", "Remove from favourites"), object: heart)
+    XCTAssertEqual(
+      XCTWaiter().wait(for: [filled], timeout: 5), .completed, "the heart did not fill")
   }
 
   /// A family store that can't be opened blocks the app with an explanation and Retry
