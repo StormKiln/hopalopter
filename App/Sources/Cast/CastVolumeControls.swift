@@ -12,6 +12,8 @@ struct CastVolumeTrack: View {
   /// True while a finger is down. A gesture state, so it resets when the system cancels the
   /// drag (a call, a sheet, the scene going inactive) as well as when the finger lifts.
   @GestureState private var dragging = false
+  /// This track's own finger is down (`isAdjusting` is shared with the other slider).
+  @State private var ownsDrag = false
 
   var body: some View {
     GeometryReader { geo in
@@ -36,8 +38,13 @@ struct CastVolumeTrack: View {
             volume.setLevel(Float(min(1, max(0, v.location.x / w))))
           }
       )
-      .onChange(of: dragging) { _, down in volume.setAdjusting(down) }
-      .onDisappear { volume.setAdjusting(false) }
+      .onChange(of: dragging) { _, down in
+        ownsDrag = down
+        volume.setAdjusting(down)
+      }
+      // Only a drag this track began is ended by it going away: a touch on Now Playing's slider
+      // hides the popup's, and must not end the drag that is in progress there.
+      .onDisappear { if ownsDrag { volume.setAdjusting(false) } }
       .animation(.spring(response: 0.25), value: volume.isAdjusting)
     }
     .frame(height: 44)

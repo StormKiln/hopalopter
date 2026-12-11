@@ -8,28 +8,32 @@ import Testing
   let t0 = Date(timeIntervalSince1970: 1_000)
 
   /// Whether the volume reported `seconds` after `t0` counts as a press.
-  func isPress(_ d: inout PhoneVolumeButtonDetector, _ volume: Float, at seconds: TimeInterval)
-    -> Bool
-  {
-    d.changed(to: volume, now: t0.addingTimeInterval(seconds))
+  func isPress(
+    _ d: inout PhoneVolumeButtonDetector, _ volume: Float, at seconds: TimeInterval,
+    route: [String] = ["speaker"]
+  ) -> Bool {
+    d.changed(to: volume, route: route, now: t0.addingTimeInterval(seconds))
+  }
+
+  func make(volume: Float = 0.5) -> PhoneVolumeButtonDetector {
+    var d = PhoneVolumeButtonDetector()
+    d.rebaseline(volume: volume, route: ["speaker"], now: t0)
+    return d
   }
 
   @Test func aChangeAfterTheQuietPeriodIsAPress() {
-    var d = PhoneVolumeButtonDetector()
-    d.rebaseline(volume: 0.5, now: t0)
+    var d = make()
     #expect(isPress(&d, 0.5625, at: 1))
     #expect(isPress(&d, 0.5, at: 1.1))  // down again
   }
 
   @Test func theSameVolumeIsNotAPress() {
-    var d = PhoneVolumeButtonDetector()
-    d.rebaseline(volume: 0.5, now: t0)
+    var d = make()
     #expect(!isPress(&d, 0.5, at: 1))
   }
 
   @Test func activatingTheSessionOrChangingRouteSettlesFirst() {
-    var d = PhoneVolumeButtonDetector()
-    d.rebaseline(volume: 0.5, now: t0)
+    var d = make()
     // The new route's own volume arrives just after: not a press, and it is the new baseline.
     #expect(!isPress(&d, 0.8, at: 0.2))
     #expect(!isPress(&d, 0.8, at: 1))
@@ -37,12 +41,29 @@ import Testing
   }
 
   @Test func aRouteChangeRestartsTheQuietPeriod() {
-    var d = PhoneVolumeButtonDetector()
-    d.rebaseline(volume: 0.5, now: t0)
+    var d = make()
     #expect(isPress(&d, 0.6, at: 2))
-    d.rebaseline(volume: 0.6, now: t0.addingTimeInterval(3))  // AirPods connected
-    #expect(!isPress(&d, 0.3, at: 3.3))
-    #expect(isPress(&d, 0.35, at: 3.6))
+    d.rebaseline(volume: 0.6, route: ["airpods"], now: t0.addingTimeInterval(3))
+    #expect(!isPress(&d, 0.3, at: 3.3, route: ["airpods"]))
+    #expect(isPress(&d, 0.35, at: 3.6, route: ["airpods"]))
+  }
+
+  /// The volume change can arrive before the route-change notification: it carries the new
+  /// route, which is enough.
+  @Test func aChangeOnADifferentRouteIsNeverAPressWhicheverNotificationCameFirst() {
+    var d = make()
+    #expect(!isPress(&d, 0.8, at: 2, route: ["airpods"]))  // no rebaseline was called
+    #expect(!isPress(&d, 0.7, at: 2.2, route: ["airpods"]))  // still settling
+    #expect(isPress(&d, 0.75, at: 3, route: ["airpods"]))  // a real press on the new route
+    // The same route change reported the other way round later changes nothing.
+    d.rebaseline(volume: 0.75, route: ["airpods"], now: t0.addingTimeInterval(3.1))
+    #expect(!isPress(&d, 0.75, at: 3.2, route: ["airpods"]))
+  }
+
+  @Test func aRouteThatComesBackIsAChangeToo() {
+    var d = make()
+    #expect(!isPress(&d, 0.4, at: 2, route: ["speaker", "other"]))
+    #expect(!isPress(&d, 0.5, at: 2.1, route: ["speaker"]))
   }
 }
 

@@ -165,8 +165,9 @@ this manual run on real hardware before each release that touches Cast or playba
       a speaker that can't be muted the card has no mute button.
     - Touch anywhere outside the card (a story row, a tab, a button): the card goes and the touch
       still works. Check it again after using the keyboard (voice search typing, the search tab)
-      and after opening and closing a sheet. Swipe the card up (not on the slider): it goes. Touches elsewhere on the screen are
-      never blocked while it is up: scroll the story list with the card showing.
+      and after opening and closing a sheet. Swipe the card up (not on the slider): it goes.
+      Touches elsewhere on the screen are never blocked while it is up: scroll the story list
+      with the card showing.
     - **Route changes.** Connect AirPods (or a car's Bluetooth) or plug in wired headphones, and
       unplug them, while casting: the card does not appear by itself. Then press a button: it
       does.

@@ -37,7 +37,7 @@ import MWPKit
     routeObserver = NotificationCenter.default.addObserver(
       forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
     ) { [weak self] _ in
-      Task { @MainActor in self?.rebaseline() }
+      MainActor.assumeIsolated { self?.rebaseline() }
     }
   }
 
@@ -56,11 +56,20 @@ import MWPKit
   }
 
   private func baseline() {
-    detector.rebaseline(volume: AVAudioSession.sharedInstance().outputVolume, now: Date())
+    let session = AVAudioSession.sharedInstance()
+    detector.rebaseline(volume: session.outputVolume, route: Self.route(), now: Date())
+  }
+
+  /// The output ports as they are now: a change that comes with another route than the
+  /// baseline's is the route's own volume, whether or not its notification has come yet.
+  private static func route() -> [String] {
+    AVAudioSession.sharedInstance().currentRoute.outputs.map(\.uid)
   }
 
   private func volumeChanged(to volume: Float) {
-    guard isObserving, detector.changed(to: volume, now: Date()) else { return }
+    guard isObserving, detector.changed(to: volume, route: Self.route(), now: Date()) else {
+      return
+    }
     onPress()
   }
 }
