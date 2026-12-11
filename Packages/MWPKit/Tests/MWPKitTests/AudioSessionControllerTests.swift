@@ -154,7 +154,7 @@ import Testing
     #expect(rig.session.calls == ["category", "active:true", "active:false"])
   }
 
-  // MARK: Catching the hardware volume buttons while casting
+  // MARK: Watching the phone's volume (for the popup) while casting
 
   @Test func volumeWatchIsQuietAndLetGoOfWithoutTellingOthers() async throws {
     let rig = try await Rig()

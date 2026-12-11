@@ -23,12 +23,11 @@ import MWPKit
     // Keep the session while the app is in the background (the speaker keeps playing). Any
     // suspension leaves playback alone; only the SDK's final end brings the story back here.
     options.suspendSessionsWhenBackgrounded = false
-    // The phone's volume buttons change the speaker's volume while a session is connected and
-    // the app is in front (the SDK's default is NO: the buttons only change the phone's). The
-    // system only delivers the buttons to the SDK while the app's audio session is active,
-    // which `AudioSessionController.setVolumeWatch` takes care of; the app draws its own
-    // popup (`CastVolumeHUD`), as the system's would show the phone's volume.
-    options.physicalVolumeButtonsWillControlDeviceVolume = true
+    // The phone's volume buttons change only the phone's volume, as in any other app (the SDK
+    // would turn them into steps on the speaker). While casting, the app notices a press as a
+    // change of the phone's output volume (`PhoneVolumeObserver`) and shows the speaker's
+    // volume popup (`CastVolumeHUD`) beside the system's own volume bar.
+    options.physicalVolumeButtonsWillControlDeviceVolume = false
     GCKCastContext.setSharedInstanceWith(options)
     GCKCastContext.sharedInstance().useDefaultExpandedMediaControls = false
   }

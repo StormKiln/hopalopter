@@ -76,6 +76,7 @@ import os
   @ObservationIgnored private let castBridge: GoogleCastBridge
   @ObservationIgnored private var castController: CastController?
   @ObservationIgnored private var castVolumeHUD: CastVolumeHUD?
+  @ObservationIgnored private var phoneVolume: PhoneVolumeObserver?
 
   /// Launch work (catalog, first profile read) finished: screens can decide what to show.
   private(set) var isReady = false
@@ -273,13 +274,16 @@ import os
     hooks.listeners = { [weak self] in self?.selection.selectedIds ?? [] }
     cast.hooks = hooks
     castController = CastController(model: cast, volume: castVolume, bridge: castBridge)
+    phoneVolume = PhoneVolumeObserver { [castVolume] in castVolume.phoneVolumeButtonPressed() }
     watchHardwareVolumeButtons()
-    castVolumeHUD = CastVolumeHUD(model: castVolume)
+    castVolumeHUD = CastVolumeHUD(
+      model: castVolume, deviceName: { [weak self] in self?.cast.deviceName })
   }
 
   /// While a speaker is connected and the app is in front, the audio session is kept active
-  /// (quietly: `AudioSessionController.setVolumeWatch`) so the system delivers the phone's
-  /// volume buttons to the Cast SDK.
+  /// (quietly: `AudioSessionController.setVolumeWatch`) so the system reports the phone's
+  /// volume, and a press of its buttons (a change of that volume) shows the speaker's volume
+  /// popup. The buttons themselves are left to the system: they change the phone's volume.
   private func watchHardwareVolumeButtons() {
     withObservationTracking {
       _ = castVolume.wantsHardwareButtons
@@ -287,7 +291,14 @@ import os
       Task { @MainActor in
         guard let self else { return }
         self.watchHardwareVolumeButtons()  // re-arm before awaiting, so no change is missed
-        await self.audio.session.setVolumeWatch(self.castVolume.wantsHardwareButtons)
+        let wants = self.castVolume.wantsHardwareButtons
+        await self.audio.session.setVolumeWatch(wants)
+        // Once the session is active, so its activation isn't taken for a press.
+        if self.castVolume.wantsHardwareButtons {
+          self.phoneVolume?.start()
+        } else {
+          self.phoneVolume?.stop()
+        }
       }
     }
   }

@@ -47,7 +47,7 @@ struct RootView: View {
     .onChange(of: scenePhase) { _, phase in
       if phase == .active { app.didBecomeActive() }
     }
-    // The volume buttons are the speaker's only while the app is in front.
+    // The volume popup for the speaker only shows while the app is in front.
     .onChange(of: scenePhase, initial: true) { _, phase in
       app.castVolume.isForeground = phase == .active
     }

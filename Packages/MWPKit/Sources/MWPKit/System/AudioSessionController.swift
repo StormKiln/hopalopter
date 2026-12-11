@@ -68,10 +68,11 @@ import os
   public private(set) var isListening = false
   /// The playback session was active when listening began, so it is made active again.
   private var reactivateAfterListening = false
-  /// The session is active only to catch the hardware volume buttons for a Cast speaker
-  /// (`.ambient`: silent, mixes with other apps). Never true together with `isActive`.
+  /// The session is active only so the system reports the phone's volume (a press of its
+  /// buttons shows the Cast speaker's volume popup): `.ambient`, silent, mixes with other apps.
+  /// Never true together with `isActive`.
   public private(set) var isWatchingVolume = false
-  /// The app wants the buttons caught (casting, in the foreground); kept so a session the
+  /// The app wants the volume watched (casting, in the foreground); kept so a session the
   /// system took (a call) or that was handed to voice search is taken again afterwards.
   private var wantsVolumeWatch = false
   /// In-flight activation/deactivation; later ones wait for it.
@@ -118,10 +119,10 @@ import os
     }
   }
 
-  /// Catches (or stops catching) the hardware volume buttons for a Cast speaker: with the
-  /// session inactive the system sends the buttons to the ringer, not to the app. Activates a
-  /// quiet `.ambient` session (no sound, no ducking, other apps keep playing) while `on`, and
-  /// lets it go again without telling other apps to resume. Does nothing to a playback or
+  /// Watches (or stops watching) the phone's volume for a Cast speaker: with the session
+  /// inactive the system doesn't report the phone's volume (`AVAudioSession.outputVolume`) to
+  /// the app, so a press of the volume buttons goes unseen. Activates a quiet `.ambient`
+  /// session (no sound, no ducking, other apps keep playing) while `on`, and lets it go again without telling other apps to resume. Does nothing to a playback or
   /// microphone session (`isActive` / `isListening`): a story that plays here takes the session
   /// over (`activate`). It doesn't wait for the engine's player to be the speaker's: the Cast
   /// session reports before the handover to the speaker has finished, and a watch refused then
@@ -176,7 +177,7 @@ import os
       } catch {
         log.error("audio session deactivation failed: \(error)")
       }
-      // Handed to a speaker: the buttons are still wanted, with the quiet session.
+      // Handed to a speaker: the volume is still watched, with the quiet session.
       await startVolumeWatch()
       return isActive
     }
@@ -296,7 +297,7 @@ import os
       enqueue { c in
         let resume = c.resumeAfterInterruption && shouldResume
         c.resumeAfterInterruption = false
-        // Casting: nothing to resume here, but the buttons are wanted again.
+        // Casting: nothing to resume here, but the volume is watched again.
         if c.wantsVolumeWatch {
           _ = await c.runSessionOp {
             await c.startVolumeWatch()
