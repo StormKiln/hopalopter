@@ -631,12 +631,13 @@ import os
   // MARK: Favourites
 
   /// A heart was tapped: hearts the story for the selected listeners, or clears it when all of
-  /// them have it. Refused while pairing (the device id is about to change), like profile edits.
+  /// them have it. Goes through `profileEdit`, like the other family edits: refused while
+  /// pairing (the device id is about to change), waited for by `pair`, and followed by a sync.
   func toggleFavourite(_ episodeId: String) async {
-    guard !isPairing else { return }
     do {
-      guard try await hearts.toggle(episodeId) != nil else { return }
-      requestSync(.profileEdit)
+      _ = try await profileEdit { try await hearts.toggle(episodeId) }
+    } catch is PairingInProgress {
+      return
     } catch {
       log.error("heart failed: \(error)")
     }

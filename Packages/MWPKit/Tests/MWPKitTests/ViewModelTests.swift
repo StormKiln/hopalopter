@@ -2171,6 +2171,22 @@ extension VMHarness {
     #expect(m.heart(for: "l1-12").value == "Favourite for Theo")
   }
 
+  @Test func aTapDoesWhatTheHeartShowedEvenWhenTheStoreHasMovedOn() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.favouritesModel()
+    #expect(m.heart(for: "l1-12").fill == .empty)
+    // A heart that arrived by sync and that the in-memory copy has not picked up yet.
+    try await h.store.setFavourite(
+      Favourite(
+        profileId: ivy, episodeId: "l1-12", isFavourite: true, updatedAt: t0, deviceId: "other"))
+    #expect(try await m.toggle("l1-12") == true)  // the empty heart was tapped: it sets
+    let stored = try #require(try await h.store.favourite(profileId: ivy, episodeId: "l1-12"))
+    #expect(stored.isFavourite)
+    #expect(stored.deviceId == "dev")  // this device's write, not the remote one
+    #expect(m.heart(for: "l1-12").fill == .full)
+  }
+
   @Test func theHeartFollowsTheSelection() async throws {
     let h = try await VMHarness()
     try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])

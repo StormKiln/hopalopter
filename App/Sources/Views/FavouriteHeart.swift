@@ -9,9 +9,12 @@ import SwiftUI
 struct HeartButton: View {
   let episodeId: String
   /// The side of the touch target: 56 pt on Now Playing, 44 pt on rows.
-  var target: CGFloat = 44
-  var iconSize: CGFloat = 22
+  let target: CGFloat
+  /// With a row's height: the whole trailing column of the row is the heart's touch target.
+  let fillsHeight: Bool
   let identifier: String
+  /// The icon scales with Dynamic Type, but stays inside its touch target.
+  @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -19,15 +22,31 @@ struct HeartButton: View {
   /// by sync.
   @State private var taps = 0
 
+  /// `iconSize` is the icon's size at the default text size.
+  init(
+    episodeId: String, target: CGFloat = 44, iconSize: CGFloat = 22, fillsHeight: Bool = false,
+    identifier: String
+  ) {
+    self.episodeId = episodeId
+    self.target = target
+    self.fillsHeight = fillsHeight
+    self.identifier = identifier
+    _iconSize = ScaledMetric(wrappedValue: iconSize, relativeTo: .body)
+  }
+
   var body: some View {
     let state = app.hearts.heart(for: episodeId)
     Button {
       taps += 1
       Task { await app.toggleFavourite(episodeId) }
     } label: {
-      HeartShape(fill: state.fill, size: iconSize, reduceMotion: reduceMotion)
-        .frame(width: target, height: target)
-        .contentShape(Rectangle())
+      HeartShape(
+        fill: state.fill, size: min(iconSize, target - 12), reduceMotion: reduceMotion
+      )
+      .frame(width: target, height: fillsHeight ? nil : target)
+      .frame(maxHeight: fillsHeight ? .infinity : nil)
+      .frame(minHeight: target)
+      .contentShape(Rectangle())
     }
     .buttonStyle(SquishButtonStyle(scale: 0.85))
     .disabled(!state.isEnabled)
@@ -66,7 +85,8 @@ private struct HeartShape: View {
 }
 
 extension View {
-  /// A story row's heart as a VoiceOver action, so a row needs no separate stop for it.
+  /// A story row's heart as a VoiceOver action on the row, for people who reach the row and
+  /// not the heart button beside it.
   func heartAction(_ episodeId: String) -> some View {
     modifier(HeartActionModifier(episodeId: episodeId))
   }
@@ -179,7 +199,7 @@ private struct FavouriteRow: View {
       .accessibilityAddTraits(.isButton)
       .accessibilityIdentifier("favourites.row.\(tile.id)")
       .heartAction(tile.id)
-      HeartButton(episodeId: tile.id, identifier: "favourites.heart.\(tile.id)")
+      HeartButton(episodeId: tile.id, fillsHeight: true, identifier: "favourites.heart.\(tile.id)")
     }
     .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 1) }
   }

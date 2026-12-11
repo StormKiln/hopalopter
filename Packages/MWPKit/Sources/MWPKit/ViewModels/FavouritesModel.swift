@@ -68,12 +68,17 @@ public struct HeartState: Sendable, Equatable {
       label: fill == .full ? "Remove from favourites" : "Add to favourites", value: value)
   }
 
-  /// Hearts the story for every selected listener, or clears it when all have it. Returns the
-  /// new state; nil (and nothing written) when nobody is selected.
+  /// Hearts the story for every selected listener, or clears it when all have it. What a tap
+  /// does is decided from the heart the person saw (`heart(for:)`), not from a fresh read of the
+  /// store: while a sync run is landing the two can differ, and a tap must never do the
+  /// opposite of what the heart showed. Returns the new state; nil (and nothing written) when
+  /// nobody is selected.
   @discardableResult
   public func toggle(_ episodeId: String) async throws -> Bool? {
     let ids = listeners.map(\.id)
     guard !ids.isEmpty else { return nil }
-    return try await favourites.toggle(episodeId, for: ids)
+    let on = heart(for: episodeId).fill != .full
+    try await favourites.set(on, episodeId: episodeId, for: ids)
+    return on
   }
 }

@@ -108,7 +108,7 @@ private struct SearchResultRow: View {
       // The heart is its own button beside the row's, so tapping it never starts the story.
       HStack(spacing: 0) {
         playButton
-        HeartButton(episodeId: row.id, identifier: "search.heart.\(row.id)")
+        HeartButton(episodeId: row.id, fillsHeight: true, identifier: "search.heart.\(row.id)")
       }
       if let description = row.description {
         StoryDescriptionView(
