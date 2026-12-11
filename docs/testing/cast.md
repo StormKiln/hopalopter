@@ -133,6 +133,15 @@ this manual run on real hardware before each release that touches Cast or playba
       speaker is not touched), and the other app's audio isn't stopped. Come back: the buttons
       change the speaker again, with no new Cast tap. Cast → Stop casting: the buttons change the
       phone's volume and the slider is gone.
+    - **Second cast.** Cast, tap Cast → Stop casting, cast again (the same speaker, then
+      another), and press the buttons: the speaker's volume changes and the pill shows, as on
+      the first cast. Repeat after a call or Siri while casting, and after unplugging the
+      headphones or the car's Bluetooth. (A watch that failed to start after the first cast
+      shows as buttons that change the phone's volume.)
+    - Drag the slider quickly end to end: the speaker follows without stuttering, the thumb
+      stays under the finger, and after you let go it stays where you left it (it doesn't jump
+      back to an earlier value or show the pill). Swipe the slider up or down rapidly with
+      VoiceOver: the same.
     - A speaker with fixed volume (a TV or soundbar that sets it itself): no slider, and the
       buttons stay on the phone.
     - A call or Siri while casting, then back to the app: the buttons change the speaker again.

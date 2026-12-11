@@ -28,7 +28,10 @@ import UIKit
   private let tabBar: CPTabBarTemplate
   /// The lists pushed above the tabs, bottom first (Stories → seasons → stories).
   private var openLists: [(level: CarPlayLevel, template: CPListTemplate)] = []
-  private var openingSeason = false
+  /// Counts navigations (a collection or season opened, the stack emptied for Now Playing or
+  /// Listeners). An open that was started before another one finds the count moved on after its
+  /// reads and pops, and gives up, so a slow open never lands on top of a later one.
+  private var navigation = 0
   private var connected = false
   /// The Listeners tab holds the car's listener-choosing token.
   private var choosingListeners = false
@@ -172,7 +175,7 @@ import UIKit
     let sections = model.collectionSections
     guard sections != shownCollections else { return }
     shownCollections = sections
-    storiesList.updateSections(sections.map(drillDownSection))
+    storiesList.updateSections(sections.map { drillDownSection($0, in: storiesList) })
   }
 
   private func renderListeners() {
@@ -231,23 +234,28 @@ import UIKit
     return item
   }
 
-  /// Collection and season rows: tapping one pushes the next list down.
-  private func drillDownSection(_ section: CarPlaySection) -> CPListSection {
+  /// Collection and season rows: tapping one pushes the next list down. `origin` is the list the
+  /// rows are in: a tap only counts while that list is the one on screen.
+  private func drillDownSection(_ section: CarPlaySection, in origin: CPListTemplate)
+    -> CPListSection
+  {
     CPListSection(
       items: section.items.map { row in
         let item = listItem(row)
         item.accessoryType = .disclosureIndicator
         if row.kind == .season {
           item.isPlaying = row.isPlaying
-          item.playingIndicatorLocation = .trailing
+          // Leading: the trailing side is the disclosure arrow's.
+          item.playingIndicatorLocation = .leading
         }
-        item.handler = { [weak self] _, completion in
+        item.handler = { [weak self, weak origin] _, completion in
           // The row shows a spinner until the list is pushed.
           Task {
             defer { completion() }
+            guard let origin else { return }
             switch row.kind {
-            case .collection: await self?.openCollection(row.id)
-            case .season: await self?.openSeason(row.id)
+            case .collection: await self?.openCollection(row.id, from: origin)
+            case .season: await self?.openSeason(row.id, from: origin)
             case .story: break
             }
           }
@@ -257,9 +265,11 @@ import UIKit
   }
 
   /// Rows of a pushed list: seasons drill down, stories play.
-  private func section(_ section: CarPlaySection, at level: CarPlayLevel) -> CPListSection {
+  private func section(
+    _ section: CarPlaySection, at level: CarPlayLevel, in origin: CPListTemplate
+  ) -> CPListSection {
     switch level {
-    case .seasons: return drillDownSection(section)
+    case .seasons: return drillDownSection(section, in: origin)
     case .stories: return storySection(section)
     }
   }
@@ -336,6 +346,7 @@ import UIKit
   private func storyTapped(_ id: String) async {
     switch model.action(forStory: id) {
     case .showListeners:
+      _ = beginNavigation()
       await popToRoot()
       selectListenersTab()
     case .play:
@@ -358,39 +369,54 @@ import UIKit
     container.selectionDidChange()
   }
 
+  /// Starts a navigation: any open still on its way is dropped.
+  private func beginNavigation() -> Int {
+    navigation += 1
+    return navigation
+  }
+
+  /// Whether `origin` is the list showing now: the Stories tab with nothing pushed, or the
+  /// topmost pushed list (a tap from a list that has since been covered or replaced doesn't
+  /// count).
+  private func isShowing(_ origin: CPListTemplate) -> Bool {
+    guard let top = openLists.last else { return origin === storiesList }
+    return top.template === origin
+  }
+
   /// Opens a collection from the Stories tab: its seasons, or its stories when it has one season.
   /// Replaces any other pushed list (pops to the root first).
-  private func openCollection(_ id: String) async {
-    guard let level = model.firstLevel(forCollection: id) else { return }
+  private func openCollection(_ id: String, from origin: CPListTemplate) async {
+    guard isShowing(origin), let level = model.firstLevel(forCollection: id) else { return }
+    let token = beginNavigation()
     let sections = await model.sections(for: level)
-    guard connected else { return }
+    guard connected, token == navigation else { return }
     await popToRoot()
+    guard connected, token == navigation else { return }
     await push(level, sections)
   }
 
   /// Opens a season's stories above its seasons list. Does nothing unless that list is the one
   /// on screen (a tap from a list that has since been covered or replaced).
-  private func openSeason(_ seasonId: String) async {
-    guard !openingSeason else { return }  // a second tap while the first is on its way
-    openingSeason = true
-    defer { openingSeason = false }
+  private func openSeason(_ seasonId: String, from origin: CPListTemplate) async {
+    guard isShowing(origin), let top = openLists.last, case .seasons = top.level else { return }
     let level = CarPlayLevel.stories(seasonId: seasonId)
+    let token = beginNavigation()
     let sections = await model.sections(for: level)
-    guard connected, let top = openLists.last, case .seasons = top.level,
-      interface.topTemplate === top.template
+    guard connected, token == navigation, openLists.last?.template === origin,
+      interface.topTemplate === origin
     else { return }
     guard CarPlayModel.canPush(onStackOfDepth: interface.templates.count) else {
-      showInPlace(level, sections, of: top.template)
+      showInPlace(level, sections, of: origin)
       return
     }
-    if !(await push(level, sections)) { showInPlace(level, sections, of: top.template) }
+    if !(await push(level, sections)) { showInPlace(level, sections, of: origin) }
   }
 
   /// Pushes a list for `level`; false when CarPlay refused it (nothing is tracked then).
   @discardableResult
   private func push(_ level: CarPlayLevel, _ sections: [CarPlaySection]) async -> Bool {
-    let list = CPListTemplate(
-      title: model.title(for: level), sections: sections.map { section($0, at: level) })
+    let list = CPListTemplate(title: model.title(for: level), sections: [])
+    list.updateSections(sections.map { section($0, at: level, in: list) })
     list.emptyViewTitleVariants = [CarPlayModel.storiesEmpty.title]
     openLists.append((level, list))
     do {
@@ -409,20 +435,21 @@ import UIKit
   ) {
     guard let i = openLists.firstIndex(where: { $0.template === template }) else { return }
     openLists[i].level = level
-    template.updateSections(sections.map { section($0, at: level) })
+    template.updateSections(sections.map { section($0, at: level, in: template) })
   }
 
   private func reload(_ level: CarPlayLevel) async {
     let sections = await model.sections(for: level)
     // Still open, and still showing this level, after the read.
     guard let open = openLists.first(where: { $0.level == level }) else { return }
-    open.template.updateSections(sections.map { section($0, at: level) })
+    open.template.updateSections(sections.map { section($0, at: level, in: open.template) })
   }
 
   /// Now Playing (fed by `NowPlayingController` through `MPNowPlayingInfoCenter`), pushed from
   /// the root.
   private func showNowPlaying() async {
     guard connected, !(interface.topTemplate is CPNowPlayingTemplate) else { return }
+    _ = beginNavigation()
     await popToRoot()
     _ = try? await interface.pushTemplate(CPNowPlayingTemplate.shared, animated: true)
   }

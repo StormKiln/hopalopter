@@ -1,21 +1,30 @@
+import Foundation
 import Testing
 
 @testable import MWPKit
 
 @Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct CastVolumeModelTests {
-  final class Sent {
+  /// What reached the speaker, and the model's clock and sleep.
+  @MainActor final class Sent {
     var volumes: [Float] = []
     var muted: [Bool] = []
+    var date = Date(timeIntervalSince1970: 1_000)
+    let sleeper = ManualSleeper()
+
+    func advance(_ seconds: TimeInterval) { date = date.addingTimeInterval(seconds) }
   }
 
   func make(
     volume: Float = 0.4, muted: Bool = false, traits: CastVolumeTraits = CastVolumeTraits(),
-    connected: Bool = true
+    connected: Bool = true, foreground: Bool = true
   ) -> (CastVolumeModel, Sent) {
-    let model = CastVolumeModel()
     let sent = Sent()
+    let sleeper = sent.sleeper
+    let model = CastVolumeModel(
+      now: { sent.date }, sleep: { try await sleeper.sleep($0) })
     model.hooks.setVolume = { sent.volumes.append($0) }
     model.hooks.setMuted = { sent.muted.append($0) }
+    model.isForeground = foreground
     if connected { model.sessionStarted(volume: volume, muted: muted, traits: traits) }
     return (model, sent)
   }
@@ -51,7 +60,7 @@ import Testing
   // MARK: Availability
 
   @Test func hardwareButtonsAreWantedOnlyWhileConnectedAdjustableAndInTheForeground() {
-    let (m, _) = make(connected: false)
+    let (m, _) = make(connected: false, foreground: false)
     #expect(!m.isAvailable && !m.wantsHardwareButtons)
     m.sessionStarted(volume: 0.5, muted: false, traits: CastVolumeTraits())
     #expect(m.isAvailable)
@@ -81,6 +90,7 @@ import Testing
     m.setLevel(0.5)
     #expect(m.level == 0.5)
     #expect(sent.volumes == [0.25])
+    sent.advance(0.2)
     m.setLevel(3)
     #expect(m.level == 1)
     #expect(sent.volumes.last == 0.5)
@@ -101,12 +111,21 @@ import Testing
 
   @Test func stepsMoveByTheReceiversIncrementWithoutDrifting() {
     let (m, sent) = make(volume: 0)
-    for _ in 0..<20 { m.step(up: true) }
+    for _ in 0..<20 {
+      m.step(up: true)
+      sent.advance(0.2)
+    }
     #expect(m.level == 1)
     #expect(sent.volumes.last == 1)
-    for _ in 0..<5 { m.step(up: true) }  // at the top: stays
+    for _ in 0..<5 {  // at the top: stays
+      m.step(up: true)
+      sent.advance(0.2)
+    }
     #expect(m.level == 1)
-    for _ in 0..<20 { m.step(up: false) }
+    for _ in 0..<20 {
+      m.step(up: false)
+      sent.advance(0.2)
+    }
     #expect(m.level == 0)
     m.step(up: false)
     #expect(m.level == 0)
@@ -155,6 +174,99 @@ import Testing
     #expect(m.level == 0.8 && !m.isPopupVisible)
   }
 
+  // MARK: Throttle and stale echoes
+
+  @Test func theSliderSendsAtMostOncePerIntervalAndEndsOnTheLatest() async {
+    let (m, sent) = make(volume: 0)
+    m.setAdjusting(true)
+    m.setLevel(0.1)
+    m.setLevel(0.2)
+    m.setLevel(0.3)  // 60 a second: all inside the interval
+    #expect(sent.volumes == [0.1])
+    await eventually { !sent.sleeper.pending.isEmpty }
+    #expect(sent.sleeper.pending == [.milliseconds(150)])  // one trailing send, not three
+    sent.advance(0.15)
+    sent.sleeper.fire(.milliseconds(150))
+    await eventually { sent.volumes.count == 2 }
+    #expect(sent.volumes == [0.1, 0.3])  // the latest, not each step
+    sent.advance(0.5)
+    m.setLevel(0.4)  // the interval has passed: at once
+    #expect(sent.volumes == [0.1, 0.3, 0.4])
+    #expect(sent.sleeper.pending.isEmpty)
+  }
+
+  @Test func lettingGoSendsTheFinalValueAtOnce() {
+    let (m, sent) = make(volume: 0)
+    m.setAdjusting(true)
+    m.setLevel(0.1)
+    m.setLevel(0.9)
+    #expect(sent.volumes == [0.1])
+    m.setAdjusting(false)
+    #expect(sent.volumes == [0.1, 0.9])
+    m.setAdjusting(false)  // nothing left to send
+    #expect(sent.volumes.count == 2)
+  }
+
+  @Test func lateEchoesAfterReleaseChangeNothingAndNeverFlash() {
+    let (m, sent) = make(volume: 0)
+    m.setAdjusting(true)
+    m.setLevel(0.2)
+    sent.advance(0.2)
+    m.setLevel(0.5)
+    sent.advance(0.2)
+    m.setLevel(0.8)
+    m.setAdjusting(false)
+    #expect(sent.volumes == [0.2, 0.5, 0.8])
+    // The speaker reports the earlier steps after the finger has gone.
+    sent.advance(0.3)
+    m.received(volume: 0.2, muted: false)
+    m.received(volume: 0.5, muted: false)
+    #expect(m.level == 0.8)
+    #expect(!m.isPopupVisible)
+    m.received(volume: 0.8, muted: false)  // the echo of the last one ends it
+    #expect(m.level == 0.8 && !m.isPopupVisible)
+    // Then it is someone else's change again.
+    m.received(volume: 0.3, muted: false)
+    #expect(abs(m.level - 0.3) < 0.0001 && m.isPopupVisible)
+  }
+
+  @Test func reportsAreEchoesOnlyForASecondAfterTheLastSend() {
+    let (m, sent) = make(volume: 0)
+    m.setLevel(0.5)
+    sent.advance(0.9)
+    m.received(volume: 0.2, muted: false)  // stale: ignored
+    #expect(m.level == 0.5 && !m.isPopupVisible)
+    sent.advance(0.2)  // the echo never came (the speaker rounded it): the window is over
+    m.received(volume: 0.45, muted: false)
+    #expect(abs(m.level - 0.45) < 0.0001 && m.isPopupVisible)
+  }
+
+  @Test func rapidVoiceOverStepsAreThrottledToo() async {
+    let (m, sent) = make(volume: 0.5)
+    for _ in 0..<3 { m.step(up: true) }  // no drag: no release to send the last one
+    #expect(sent.volumes == [0.55])
+    await eventually { !sent.sleeper.pending.isEmpty }
+    sent.advance(0.15)
+    sent.sleeper.fire(.milliseconds(150))
+    await eventually { sent.volumes.count == 2 }
+    #expect(sent.volumes.last.map { abs($0 - 0.65) < 0.0001 } == true)
+    // Their echoes, in order and late, don't move the slider back or flash.
+    m.received(volume: 0.55, muted: false)
+    m.received(volume: 0.6, muted: false)
+    #expect(abs(m.level - 0.65) < 0.0001 && !m.isPopupVisible)
+  }
+
+  @Test func endingTheSessionDropsWhatWasWaitingToBeSent() {
+    let (m, sent) = make(volume: 0)
+    m.setLevel(0.1)
+    m.setLevel(0.9)
+    m.sessionEnded()
+    m.sessionStarted(volume: 0.3, muted: false, traits: CastVolumeTraits())
+    m.setAdjusting(false)
+    #expect(sent.volumes == [0.1])
+    #expect(abs(m.level - 0.3) < 0.0001)
+  }
+
   @Test func reportsBeforeASessionOrAfterItEndedAreIgnored() {
     let (m, _) = make(connected: false)
     m.received(volume: 0.9, muted: false)
@@ -170,6 +282,26 @@ import Testing
   @Test func aStartingSessionShowsItsVolumeWithoutAPopup() {
     let (m, _) = make(volume: 0.65)
     #expect(abs(m.level - 0.65) < 0.0001)
+    #expect(!m.isPopupVisible)
+  }
+
+  // MARK: Popup only where it can be seen
+
+  @Test func theBackgroundNeverFlashesThePopupAndLeavingClearsIt() {
+    let (m, _) = make(volume: 0.4, foreground: false)
+    m.received(volume: 0.7, muted: false)  // changed on the speaker while the app is behind
+    #expect(abs(m.level - 0.7) < 0.0001)  // the slider still follows
+    #expect(!m.isPopupVisible)
+    m.isForeground = true
+    m.received(volume: 0.6, muted: false)
+    #expect(m.isPopupVisible)
+    m.isForeground = false  // locked or switched away with the pill up
+    #expect(!m.isPopupVisible)
+  }
+
+  @Test func aSpeakerWithFixedVolumeNeverFlashesThePopup() {
+    let (m, _) = make(traits: CastVolumeTraits(increment: 0))
+    m.flashPopup()
     #expect(!m.isPopupVisible)
   }
 

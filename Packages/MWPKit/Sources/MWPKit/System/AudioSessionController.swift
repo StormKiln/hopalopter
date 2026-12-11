@@ -120,9 +120,12 @@ import os
 
   /// Catches (or stops catching) the hardware volume buttons for a Cast speaker: with the
   /// session inactive the system sends the buttons to the ringer, not to the app. Activates a
-  /// quiet `.ambient` session (no sound, no ducking, other apps keep playing) while `on` and
-  /// something plays on a speaker, and lets it go again without telling other apps to resume.
-  /// Does nothing to a playback or microphone session.
+  /// quiet `.ambient` session (no sound, no ducking, other apps keep playing) while `on`, and
+  /// lets it go again without telling other apps to resume. Does nothing to a playback or
+  /// microphone session (`isActive` / `isListening`): a story that plays here takes the session
+  /// over (`activate`). It doesn't wait for the engine's player to be the speaker's: the Cast
+  /// session reports before the handover to the speaker has finished, and a watch refused then
+  /// would never be asked for again.
   public func setVolumeWatch(_ on: Bool) async {
     wantsVolumeWatch = on
     _ = await runSessionOp { [self] in
@@ -132,9 +135,7 @@ import os
   }
 
   private func startVolumeWatch() async {
-    guard wantsVolumeWatch, !isWatchingVolume, !isListening, !isActive,
-      engine.activePlayerKind == .remote
-    else { return }
+    guard wantsVolumeWatch, !isWatchingVolume, !isListening, !isActive else { return }
     do {
       try session.setVolumeWatchCategory()
       isWatchingVolume = try await session.setActive(true)
@@ -149,6 +150,10 @@ import os
     do { try session.releaseVolumeWatch() } catch {
       log.error("audio session release after volume buttons failed: \(error)")
     }
+    // Back to the playback category, so the next play (or Control Centre) never meets `.ambient`.
+    do { try session.setCategory() } catch {
+      log.error("audio session category after volume buttons failed: \(error)")
+    }
   }
 
   /// Gives the audio focus back to other apps when nothing plays on this device: playback
@@ -156,7 +161,12 @@ import os
   public func deactivateIfIdle() async {
     _ = await runSessionOp { [self] in
       guard !isListening, isActive, !engine.isPlaying || engine.activePlayerKind == .remote
-      else { return false }
+      else {
+        // Nothing to give back, but the handover to a speaker may have finished since the
+        // watch was first asked for.
+        await startVolumeWatch()
+        return false
+      }
       do {
         _ = try await session.setActive(false)
         isActive = false
@@ -284,7 +294,7 @@ import os
         let resume = c.resumeAfterInterruption && shouldResume
         c.resumeAfterInterruption = false
         // Casting: nothing to resume here, but the buttons are wanted again.
-        if c.wantsVolumeWatch, c.engine.activePlayerKind == .remote {
+        if c.wantsVolumeWatch {
           _ = await c.runSessionOp {
             await c.startVolumeWatch()
             return c.isActive

@@ -45,9 +45,12 @@ public struct CastVolumeTraits: Sendable, Equatable {
 ///   it sends each step to the receiver and the receiver's new volume comes back to `received`,
 ///   which moves the slider and flashes the popup. The same happens when the volume is changed
 ///   from another sender or on the speaker itself.
-/// - A change this model sent (the slider, a VoiceOver step) comes back too: it never flashes
-///   the popup, and while the slider is being dragged what comes back is ignored, so it can't
-///   fight the finger.
+/// - A change this model sent (the slider, a VoiceOver step) comes back too, late and in order:
+///   for a second after the last send (or until the echo of that last value arrives) reports
+///   change nothing and never flash the popup, so a stale echo can't pull the thumb back; and
+///   while the slider is being dragged what comes back is ignored, so it can't fight the finger.
+/// - Sends are throttled to one per `sendInterval` (the slider moves 60 times a second); the
+///   latest value is always sent, when the interval has passed or the finger lets go.
 /// - Hardware buttons are only taken over while a session is connected, the speaker's volume
 ///   can be changed (not a fixed-volume device) and the app is in the foreground
 ///   (`wantsHardwareButtons`); the app holds a quiet audio session for exactly that time.
@@ -74,13 +77,31 @@ public struct CastVolumeTraits: Sendable, Equatable {
   /// Changes with every popup flash, so the view can restart its hide timer.
   public private(set) var popupToken = 0
   /// The app is in the foreground and active (set by the app from the scene phase).
-  public var isForeground = false
+  public var isForeground = false {
+    didSet { if !wantsHardwareButtons { isPopupVisible = false } }
+  }
+
+  public typealias Sleep = @Sendable (Duration) async throws -> Void
 
   @ObservationIgnored public var hooks = Hooks()
   /// The last level sent from here, until the receiver's report of it comes back.
   @ObservationIgnored private var lastSent: Float?
+  /// Until when the receiver's reports are taken for echoes of what was sent.
+  @ObservationIgnored private var echoUntil: Date?
+  /// A level waiting for the throttle (slider position, 0...1).
+  @ObservationIgnored private var pending: Float?
+  @ObservationIgnored private var lastSendAt: Date?
+  @ObservationIgnored private var flushTask: Task<Void, Never>?
+  @ObservationIgnored private let now: @MainActor () -> Date
+  @ObservationIgnored private let sleep: Sleep
 
-  public init() {}
+  public init(
+    now: @escaping @MainActor () -> Date = { Date() },
+    sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
+  ) {
+    self.now = now
+    self.sleep = sleep
+  }
 
   /// The slider is usable: connected to a speaker that can change its volume.
   public var isAvailable: Bool { isConnected && !traits.isFixed }
@@ -106,7 +127,7 @@ public struct CastVolumeTraits: Sendable, Equatable {
     level = traits.normalized(volume)
     isMuted = muted
     isConnected = true
-    lastSent = nil
+    resetSending()
     isAdjusting = false
   }
 
@@ -114,8 +135,17 @@ public struct CastVolumeTraits: Sendable, Equatable {
   public func sessionEnded() {
     isConnected = false
     isAdjusting = false
-    lastSent = nil
+    resetSending()
     isPopupVisible = false
+  }
+
+  private func resetSending() {
+    flushTask?.cancel()
+    flushTask = nil
+    pending = nil
+    lastSent = nil
+    echoUntil = nil
+    lastSendAt = nil
   }
 
   /// The receiver reported its volume (after any change, from here or anywhere else). A change
@@ -125,30 +155,67 @@ public struct CastVolumeTraits: Sendable, Equatable {
     // The finger decides while dragging; the receiver's last word arrives after it lets go.
     guard !isAdjusting else { return }
     let new = traits.normalized(volume)
-    let echo = lastSent.map { abs($0 - new) < Self.echoTolerance } ?? false
+    if let until = echoUntil, now() < until {
+      // Still hearing back what was sent: only the echo of the last value ends that. Older
+      // steps coming in late change nothing.
+      guard let sent = lastSent, abs(sent - new) < Self.echoTolerance else { return }
+      lastSent = nil
+      echoUntil = nil
+      level = new
+      isMuted = muted
+      return
+    }
     let changed = abs(new - level) > Self.echoTolerance || muted != isMuted
-    if echo { lastSent = nil }
     level = new
     isMuted = muted
-    if changed && !echo { flashPopup() }
+    if changed { flashPopup() }
   }
 
   // MARK: From the user
 
-  /// The slider's drag began or ended.
-  public func setAdjusting(_ adjusting: Bool) { isAdjusting = adjusting }
+  /// The slider's drag began or ended. Letting go sends the final value at once.
+  public func setAdjusting(_ adjusting: Bool) {
+    isAdjusting = adjusting
+    if !adjusting { flush() }
+  }
 
-  /// The slider moved to `value` (0...1). Unmutes when it is raised from muted.
+  /// The slider moved to `value` (0...1). Unmutes when it is raised from muted. The speaker
+  /// hears of it at most once per `sendInterval`, and of the last value for certain.
   public func setLevel(_ value: Float) {
     guard isAvailable else { return }
     let clamped = min(1, max(0, value))
     level = clamped
     lastSent = clamped
+    echoUntil = now().addingTimeInterval(Self.echoWindow)
     if isMuted && clamped > 0 {
       isMuted = false
       hooks.setMuted(false)
     }
-    hooks.setVolume(traits.device(fromNormalized: clamped))
+    pending = clamped
+    if let last = lastSendAt, now().timeIntervalSince(last) < Self.sendInterval {
+      // Too soon: one trailing send carries the latest value.
+      guard flushTask == nil else { return }
+      let wait = Duration.milliseconds(Int(Self.sendInterval * 1000))
+      flushTask = Task { [weak self, sleep] in
+        try? await sleep(wait)
+        guard !Task.isCancelled else { return }
+        self?.flush()
+      }
+    } else {
+      flush()
+    }
+  }
+
+  /// Sends the waiting level now.
+  private func flush() {
+    flushTask?.cancel()
+    flushTask = nil
+    guard let value = pending else { return }
+    pending = nil
+    lastSendAt = now()
+    // The echo window runs from the last send, not the last touch.
+    echoUntil = lastSendAt?.addingTimeInterval(Self.echoWindow)
+    hooks.setVolume(traits.device(fromNormalized: value))
   }
 
   /// One step like a hardware button (VoiceOver's increment/decrement on the slider).
@@ -167,7 +234,10 @@ public struct CastVolumeTraits: Sendable, Equatable {
 
   // MARK: Popup
 
+  /// Shows the popup, while the app is in front and the speaker can be controlled (otherwise
+  /// there is no window to show it in, and nothing to show).
   public func flashPopup() {
+    guard wantsHardwareButtons else { return }
     popupToken += 1
     isPopupVisible = true
   }
@@ -178,6 +248,10 @@ public struct CastVolumeTraits: Sendable, Equatable {
   }
 
   static let echoTolerance: Float = 0.011
+  /// Seconds between sends while the slider moves.
+  static let sendInterval: TimeInterval = 0.15
+  /// Seconds after a send during which the receiver's reports are taken for its echoes.
+  static let echoWindow: TimeInterval = 1
 
   static func rounded(_ value: Float) -> Float { (value * 1000).rounded() / 1000 }
 }

@@ -156,13 +156,8 @@ import Testing
 
   // MARK: Catching the hardware volume buttons while casting
 
-  @Test func volumeWatchIsQuietAndOnlyWhileCasting() async throws {
+  @Test func volumeWatchIsQuietAndLetGoOfWithoutTellingOthers() async throws {
     let rig = try await Rig()
-    // Playing here: the playback session already gets the buttons; nothing to add.
-    await rig.controller.setVolumeWatch(true)
-    #expect(rig.session.calls.isEmpty)
-    #expect(!rig.controller.isWatchingVolume)
-
     await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
     await rig.controller.setVolumeWatch(true)
     #expect(rig.session.calls == ["watch", "active:true"])  // ambient: no ducking, no stopping
@@ -171,11 +166,59 @@ import Testing
     #expect(rig.session.calls == ["watch", "active:true"])
 
     await rig.controller.setVolumeWatch(false)
-    // Released without "others may resume": nothing of theirs was stopped.
-    #expect(rig.session.calls == ["watch", "active:true", "release"])
+    // Released without "others may resume" (nothing of theirs was stopped), and the category
+    // goes back to playback.
+    #expect(rig.session.calls == ["watch", "active:true", "release", "category"])
     #expect(!rig.controller.isWatchingVolume)
     await rig.controller.setVolumeWatch(false)
-    #expect(rig.session.calls.count == 3)
+    #expect(rig.session.calls.count == 4)
+  }
+
+  @Test func volumeWatchLeavesAnActivePlaybackSessionAlone() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()  // playing here
+    await rig.controller.setVolumeWatch(true)
+    #expect(rig.session.calls == ["category", "active:true"])
+    #expect(!rig.controller.isWatchingVolume)
+    await rig.controller.setVolumeWatch(false)
+    #expect(rig.session.calls == ["category", "active:true"])
+  }
+
+  /// The Cast session reports before the handover to the speaker has finished: the watch is
+  /// asked for while the engine still plays here, and must hold once it has moved.
+  @Test func volumeWatchAskedForBeforeTheHandoverStillHoldsAfterIt() async throws {
+    let rig = try await Rig()
+    #expect(rig.h.engine.activePlayerKind == .local && rig.h.engine.isLoaded)
+    await rig.controller.setVolumeWatch(true)
+    #expect(rig.controller.isWatchingVolume)
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    await rig.controller.deactivateIfIdle()  // the handover's hook
+    #expect(rig.controller.isWatchingVolume)
+    #expect(rig.session.calls == ["watch", "active:true"])
+  }
+
+  /// Cast, stop casting, cast again: the second session starts with the engine still local.
+  @Test func volumeWatchWorksForASecondCast() async throws {
+    let rig = try await Rig()
+    let speaker = FakeAudioPlayer()
+    await rig.h.engine.switchPlayer(to: speaker, kind: .remote)
+    await rig.controller.setVolumeWatch(true)
+    await rig.controller.deactivateIfIdle()
+    #expect(rig.controller.isWatchingVolume)
+    // Stop casting.
+    await rig.controller.setVolumeWatch(false)
+    await rig.h.engine.switchPlayer(to: rig.h.player, kind: .local)
+    #expect(!rig.controller.isWatchingVolume)
+    // Cast again: the session reports first, the handover comes after.
+    await rig.controller.setVolumeWatch(true)
+    #expect(rig.controller.isWatchingVolume)
+    await rig.h.engine.switchPlayer(to: speaker, kind: .remote)
+    await rig.controller.deactivateIfIdle()
+    #expect(rig.controller.isWatchingVolume)
+    #expect(
+      rig.session.calls == [
+        "watch", "active:true", "release", "category", "watch", "active:true",
+      ])
   }
 
   @Test func handingPlaybackToASpeakerMovesToTheQuietSessionWhenButtonsAreWanted() async throws {
