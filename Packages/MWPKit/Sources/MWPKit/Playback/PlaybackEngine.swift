@@ -14,6 +14,40 @@ import os
 /// One `PlaybackRecorder` per play-through, created before the item plays. Next and
 /// auto-advance always start at 0:00 and overwrite that story's saved place; choosing a story
 /// resumes the earliest saved place among the listeners (`PlaybackRules`).
+///
+/// ## Queue model: library mode and list mode
+///
+/// What plays after, and before, the current story depends on the mode:
+///
+/// - **Library mode** (the default): the library's play order (`CatalogIndex.nextEpisode`,
+///   `previousEpisode`), carrying on across seasons and collections to the library's last story.
+/// - **List mode**: after `play(list:shuffled:listeners:)` the engine holds a `PlayList` (the
+///   stories in the order to play them, shuffled once when made, so Previous retraces the run).
+///   Next, Previous, the auto-advance, the lock screen's and CarPlay's buttons, `hasNext`, the
+///   sleep timer's run and the queue a Cast speaker is given (`RemoteQueue`) all read the same
+///   list, through `nextInOrder`/`activeList`. The list ends at its last story: there is no
+///   fall-back to library order, so Next on the last item does nothing (no error) and the
+///   auto-advance after it just stops. The ended story stays current and the list stays set, so
+///   Previous, or Play, still work from the end.
+///
+/// Every other rule is the same in both modes: auto-advance, Next and Previous start at 0:00, a
+/// story counts as heard at 90%, saved places, listens and sync ops are written by the same
+/// recorder, and Previous over 5 s restarts the story (at the first item it restarts too).
+///
+/// The list is cleared (library mode again) when a story outside it starts (a pick in the app,
+/// CarPlay or Siri; `settleList`), or on `stop()`/`unload()`. Choosing a story *in* the list
+/// keeps it and carries on from there. Stories that have left the catalog are skipped, in both
+/// directions. While this device is offline, a story that isn't downloaded is skipped too (a
+/// list is a sequence the user asked for as a whole: the downloaded ones still play), and the
+/// list ends quietly if none is left. The list is not kept across a relaunch: the Continue story
+/// is. A speaker adopted after a relaunch is the one exception: a `.stories(n)` run saved with
+/// the ids of the list its queue was built from (`SavedBedtimeRun.listIds`) gets the list back,
+/// so the speaker's queue, the count and the stop go on following it. If that list can't be
+/// restored (a story left the catalog), the run goes on in library order from the story the
+/// speaker is on, with its stop, and the speaker's queue is loaded again to match.
+///
+/// The first story of `play(list:)` is started like a story picked in the library (it resumes the
+/// earliest saved place among the listeners); Next and the auto-advance start at 0:00.
 @MainActor @Observable public final class PlaybackEngine {
   public static let offeredRates: [Float] = [0.8, 1.0, 1.25, 1.5]
   /// At or below this many seconds in, Previous goes to the previous story.
@@ -30,6 +64,7 @@ import os
   static let playbackFailedMessage = "This story stopped playing."
   static let castNeedsInternetMessage = "Casting needs the internet."
   static let castPlayFailedMessage = "Couldn't play on the speaker."
+  static let noStoriesMessage = "There are no stories to play."
 
   public private(set) var current: Episode?
   public private(set) var isPlaying = false
@@ -39,11 +74,15 @@ import os
   public private(set) var rate: Float = 1
   /// A story is loaded and hasn't ended: pause, seek and skip have an effect.
   public var isLoaded: Bool { current != nil && !itemEnded }
-  /// There is a story after the current one (Next would do something).
+  /// There is a story after the current one (Next would do something). In list mode, offline,
+  /// Next skips stories that aren't downloaded, which this doesn't see (the check is async).
   public var hasNext: Bool {
-    guard let current, let index = catalog.index else { return false }
-    return index.nextEpisode(after: current.id) != nil
+    guard let current else { return false }
+    return nextInOrder(after: current.id) != nil
   }
+  /// The stories being played in order, or nil in library mode (see "Queue model" above). Only
+  /// set while the current story belongs to it.
+  public private(set) var playList: PlayList?
   /// Short, user-facing message from the last failed action; cleared when a story starts.
   public private(set) var lastError: String?
   /// Bumped on every failure, so the same message twice in a row is still noticed.
@@ -79,6 +118,8 @@ import os
   /// played while it can't.
   @ObservationIgnored private let isOnline: @MainActor () -> Bool
   @ObservationIgnored private let log = Logger(subsystem: "MWPKit", category: "playback")
+  /// Shuffles lists; injected so tests can seed it.
+  @ObservationIgnored private var random: BoxedRandomNumberGenerator
 
   /// Last command in the serial queue.
   @ObservationIgnored private var tail: Task<Void, Never>?
@@ -105,8 +146,10 @@ import os
     files: any LocalFileResolving, prefetcher: (any CollectionPrefetcher)?,
     store: any FamilyStore, outbox: any Outbox, deviceId: @escaping @MainActor () -> String,
     clock: any WallClock, sleepTimer: SleepTimer = SleepTimer(),
-    isOnline: @escaping @MainActor () -> Bool = { true }
+    isOnline: @escaping @MainActor () -> Bool = { true },
+    random: any RandomNumberGenerator = SystemRandomNumberGenerator()
   ) {
+    self.random = BoxedRandomNumberGenerator(base: random)
     self.player = player
     self.localPlayer = player
     self.catalog = catalog
@@ -129,12 +172,13 @@ import os
     player: any AudioPlayer, catalog: CatalogStore, endpoint: any ContentEndpointProvider,
     files: any LocalFileResolving, prefetcher: (any CollectionPrefetcher)?,
     store: any FamilyStore, outbox: any Outbox, deviceId: String, clock: any WallClock,
-    sleepTimer: SleepTimer = SleepTimer(), isOnline: @escaping @MainActor () -> Bool = { true }
+    sleepTimer: SleepTimer = SleepTimer(), isOnline: @escaping @MainActor () -> Bool = { true },
+    random: any RandomNumberGenerator = SystemRandomNumberGenerator()
   ) {
     self.init(
       player: player, catalog: catalog, endpoint: endpoint, files: files, prefetcher: prefetcher,
       store: store, outbox: outbox, deviceId: { deviceId }, clock: clock, sleepTimer: sleepTimer,
-      isOnline: isOnline)
+      isOnline: isOnline, random: random)
   }
 
   // MARK: - Public commands (each queued behind the previous one)
@@ -145,12 +189,23 @@ import os
     await enqueue { await self.doPlay(episodeId, ids, reason) }.value
   }
 
-  /// Next story from 0:00 (crossing seasons and collections); does nothing after the library's
-  /// last story.
+  /// Plays `episodeIds` in that order (`shuffled`: in an order chosen once, now, and kept for the
+  /// run), the first story resuming like a story picked in the library (`.userSelected`) and the
+  /// others from 0:00, and stops after the last: see "Queue model". Starts the first story
+  /// that exists in the catalog (and, offline, is downloaded); ids the catalog doesn't know are
+  /// dropped. With nothing to play it says so (`lastError`) and leaves the current story alone.
+  /// Replaces any list already playing.
+  public func play(list episodeIds: [String], shuffled: Bool, listeners ids: [String]) async {
+    await enqueue { await self.doPlayList(episodeIds, shuffled: shuffled, ids) }.value
+  }
+
+  /// Next story from 0:00: the next in the list, in list mode; else the next in the library
+  /// (crossing seasons and collections). Does nothing after the list's or the library's last
+  /// story.
   public func next() async { await enqueue { await self.doNext() }.value }
 
-  /// Restarts the current story when more than 5 s in; otherwise the previous story from 0:00.
-  /// Before the library's first story, restarts it.
+  /// Restarts the current story when more than 5 s in; otherwise the previous story from 0:00
+  /// (of the list, in list mode). Before the first story, restarts it.
   public func previous() async { await enqueue { await self.doPrevious() }.value }
 
   public func togglePlayPause() async {
@@ -268,7 +323,7 @@ import os
     else { return }
     let items = RemoteQueue.items(
       startingAt: episode, index: index, endpoint: endpoint, sleepTimer: sleepTimer.mode,
-      storyNumber: sleepTimer.storiesStarted)
+      storyNumber: sleepTimer.storiesStarted, list: activeList)
     updater.updateUpcoming(Array(items.dropFirst()), after: episode.id)
     noteRemoteQueueSent()
   }
@@ -307,7 +362,8 @@ import os
   /// bedtime run keeps the new queue's tag.
   func noteRemoteQueueSent() {
     guard activePlayerKind == .remote else { return }
-    sleepTimer.queueSent(nonce: (player as? any RemoteQueueAttaching)?.queueNonce)
+    sleepTimer.queueSent(
+      nonce: (player as? any RemoteQueueAttaching)?.queueNonce, listIds: activeList?.ids)
   }
 
   /// The system's media services were reset: `fresh` replaces this device's dead player.
@@ -401,10 +457,51 @@ import os
       alreadyCredited: alreadyCredited)
   }
 
+  private func doPlayList(_ episodeIds: [String], shuffled: Bool, _ ids: [String]) async {
+    let ids = Self.unique(ids)
+    guard !ids.isEmpty else {
+      fail(Self.noListenersMessage)
+      return
+    }
+    guard let index = catalog.index else {
+      fail(Self.notLoadedMessage)
+      return
+    }
+    let known = episodeIds.filter { index.episode($0) != nil }
+    guard !known.isEmpty else {
+      fail(Self.noStoriesMessage)
+      return
+    }
+    let list =
+      shuffled ? PlayList(ids: known, shuffledUsing: &random) : PlayList(ids: known)
+    guard let first = await firstPlayable(list.ids.compactMap(index.episode)) else {
+      fail(Self.notDownloadedMessage)
+      return
+    }
+    // The first story is chosen like a story picked in the library: it resumes the earliest
+    // saved place among the listeners (0:00 if that is past the finished mark). Next and the
+    // auto-advance after it start at 0:00.
+    var saved: [Double?] = []
+    for id in ids { saved.append(await savedPosition(id, first.id)) }
+    let startAt = PlaybackRules.startPosition(
+      reason: .userSelected, savedPositions: saved, duration: first.durationSec)
+    await start(
+      first, at: startAt, reason: .userSelected, listeners: ids, index: index, list: list)
+  }
+
   private func doNext() async {
-    guard let current, let index = catalog.index,
-      let next = index.nextEpisode(after: current.id)
-    else { return }
+    guard let current, let index = catalog.index else { return }
+    if let list = activeList {
+      let candidates = list.following(current.id, index: index)
+      if candidates.isEmpty { return }  // the list's last story: nothing to say
+      guard let next = await firstPlayable(candidates) else {
+        fail(Self.notDownloadedMessage)
+        return
+      }
+      await start(next, at: 0, reason: .sequentialAdvance, listeners: listeners, index: index)
+      return
+    }
+    guard let next = index.nextEpisode(after: current.id) else { return }
     await start(next, at: 0, reason: .sequentialAdvance, listeners: listeners, index: index)
   }
 
@@ -414,7 +511,7 @@ import os
       await start(current, at: 0, reason: .startOver, listeners: listeners, index: index)
     } else if currentTime > Self.previousRestartThreshold {
       await performSeek(to: 0)
-    } else if let previous = index.previousEpisode(before: current.id) {
+    } else if let previous = await previousInOrder(before: current, index: index) {
       // Going back never adds a story to a bedtime run.
       await start(
         previous, at: 0, reason: .sequentialAdvance, listeners: listeners, index: index,
@@ -475,6 +572,7 @@ import os
     interruptedPlayThrough = nil
     itemEnded = true
     current = nil
+    playList = nil
     if !keepListeners { listeners = [] }
     isPlaying = false
     position = 0
@@ -554,13 +652,25 @@ import os
     // A bedtime run saved by the last launch is only taken up if this speaker is on its queue:
     // our own queue tag, or a story the run's queue holds. Anything else (the receiver timed
     // out and another sender or a later session owns it) is unrelated and forgets the run.
+    //
+    // If that queue was built from a play list, the list comes back with the run (its ids were
+    // saved with it): the engine goes on following the list, in order, from the story the
+    // speaker is on. A list that can't be restored (a story has left the catalog, or the
+    // speaker is on a story outside it) is not guessed at as a list: the queue is loaded again
+    // below (never taken over by its tag), in library order from the story the speaker is on,
+    // with the stop where library order puts it. How far the speaker is along the run still
+    // comes from the saved ids, ghosts included (`storiesOn`): the speaker's queue held them.
+    var restoredList: PlayList?
     if let pending = sleepTimer.pendingRun {
+      let saved = Self.restoreList(pending.listIds, containing: episode, index: index)
       let ours = queueNonce != nil && queueNonce == pending.queueNonce
       let within = pending.storyId.flatMap { index.episode($0) }.map {
-        RemoteQueue.episodes(startingAt: $0, index: index).contains { $0.id == episode.id }
+        Self.storiesOn(from: $0, to: episode, index: index, list: saved, savedIds: pending.listIds)
+          != nil
       }
       if ours || within == true {
         sleepTimer.applyPendingRun()
+        restoredList = saved
       } else {
         sleepTimer.discardPendingRun()
       }
@@ -570,8 +680,9 @@ import os
     if case .stories(let n) = sleepTimer.mode, let runId = sleepTimer.runStoryId,
       let runEpisode = index.episode(runId)
     {
-      if let at = RemoteQueue.episodes(startingAt: runEpisode, index: index)
-        .firstIndex(where: { $0.id == episode.id })
+      if let at = Self.storiesOn(
+        from: runEpisode, to: episode, index: index, list: restoredList,
+        savedIds: sleepTimer.queueListIds)
       {
         steps = at
         // On the stop item or beyond: the speaker stopped there while the app was away.
@@ -588,6 +699,7 @@ import os
     // two really differ (flags), the next refresh sends one reload that puts the speaker right.
     var keepQueue: String?
     if let queueNonce, queueNonce == sleepTimer.queueNonce, case .stories = sleepTimer.mode,
+      sleepTimer.queueListIds == nil || restoredList != nil,
       player is any RemoteQueueAttaching
     {
       keepQueue = queueNonce
@@ -598,8 +710,38 @@ import os
       alreadyCredited: credited, autoplay: playing,
       // The speaker's queue may have run on into a collection the user removed: adopting it
       // must not bring that collection back.
-      userChose: false, runSteps: steps, attachNonce: keepQueue)
+      userChose: false, runSteps: steps, attachNonce: keepQueue, list: restoredList)
     return isLoaded
+  }
+
+  /// How many stories on from `runStory` the speaker's `episode` is in the queue the run sent,
+  /// or nil if it is behind it or not in it. With a restored `list` or no saved list, that queue
+  /// is the list's or the library's. With `savedIds` but no restored list (a story has left the
+  /// catalog), it is the saved ids' own order, counted by position: the speaker's queue held
+  /// every one of them, whether or not the catalog still knows it.
+  private static func storiesOn(
+    from runStory: Episode, to episode: Episode, index: CatalogIndex, list: PlayList?,
+    savedIds: [String]?
+  ) -> Int? {
+    if list == nil, let savedIds {
+      guard let from = savedIds.firstIndex(of: runStory.id),
+        let to = savedIds.firstIndex(of: episode.id), to >= from
+      else { return nil }
+      return to - from
+    }
+    return RemoteQueue.episodes(startingAt: runStory, index: index, list: list)
+      .firstIndex { $0.id == episode.id }
+  }
+
+  /// The play list saved with a bedtime run: `ids` in order, if every story is still in the
+  /// catalog and `episode` is one of them. nil otherwise (and for a run in library order).
+  private static func restoreList(
+    _ ids: [String]?, containing episode: Episode, index: CatalogIndex
+  ) -> PlayList? {
+    guard let ids, ids.contains(episode.id), ids.allSatisfy({ index.episode($0) != nil }) else {
+      return nil
+    }
+    return PlayList(ids: ids)
   }
 
   private func doSwitchPlayer(
@@ -615,7 +757,8 @@ import os
       return false
     }
     let itemMetadata = await metadata(
-      for: episode, kind: kind, storyNumber: sleepTimer.storyNumber(afterStarting: episode.id))
+      for: episode, kind: kind, storyNumber: sleepTimer.storyNumber(afterStarting: episode.id),
+      list: playList)
 
     let lost = oldPlayerLost || playerLost
     let wasPlaying = isPlaying && !lost
@@ -666,7 +809,7 @@ import os
     remoteSessionEnding = false
     if kind == .local {
       localPlayer = newPlayer
-      sleepTimer.queueSent(nonce: nil)  // no queue on a speaker any more
+      sleepTimer.queueSent(nonce: nil, listIds: nil)  // no queue on a speaker any more
     }
     activePlayerKind = kind
     newPlayer.rate = rate
@@ -714,7 +857,8 @@ import os
   private func start(
     _ episode: Episode, at startAt: Double, reason: StartReason, listeners ids: [String],
     index: CatalogIndex, alreadyCredited: Set<String> = [], autoplay: Bool = true,
-    userChose: Bool? = nil, runSteps: Int = 1, attachNonce: String? = nil
+    userChose: Bool? = nil, runSteps: Int = 1, attachNonce: String? = nil,
+    list newList: PlayList? = nil
   ) async {
     // A story starting here is not the speaker's run resuming (an adoption has already taken
     // the saved run up, or forgotten it): a run saved by the last launch is over.
@@ -732,7 +876,8 @@ import os
     }
     let itemMetadata = await metadata(
       for: episode, kind: activePlayerKind,
-      storyNumber: sleepTimer.storyNumber(afterStarting: episode.id, steps: runSteps))
+      storyNumber: sleepTimer.storyNumber(afterStarting: episode.id, steps: runSteps),
+      list: newList ?? playList)
 
     // Tear down the current item: its events are stale from here on; save its place.
     generation += 1
@@ -770,6 +915,7 @@ import os
       log.error("starting story failed: \(error)")
       generation += 1
       current = episode
+      settleList(newList, on: episode)
       listeners = ids
       itemEnded = true
       fail(Self.startFailedMessage)
@@ -781,6 +927,7 @@ import os
     interruptedPlayThrough = nil
     sleepTimer.storyStarted(episode.id, steps: runSteps)
     current = episode
+    settleList(newList, on: episode)
     listeners = ids
     position = startAt
     itemEnded = false
@@ -856,8 +1003,8 @@ import os
   private func itemDidEnd() async {
     await endCurrentItem()
     // Stops here: end of story; the last story of a bedtime run; or a run with no story left
-    // (the library ended before the count did: stopping there leaves nothing armed).
-    let next = current.flatMap { catalog.index?.nextEpisode(after: $0.id) }
+    // (the library or the list ended before the count did: stopping there leaves nothing armed).
+    let next = current.flatMap { nextInOrder(after: $0.id) }
     var isStoriesRun = false
     if case .stories = sleepTimer.mode { isStoriesRun = true }
     if sleepTimer.mode == .endOfStory || sleepTimer.isOnLastStory || (isStoriesRun && next == nil) {
@@ -867,22 +1014,29 @@ import os
     if activePlayerKind == .remote, remoteSessionEnding {
       // The speaker is going away: the next story becomes current here, not loaded there. The
       // handover back to this device loads it (paused).
-      if let current, let next = catalog.index?.nextEpisode(after: current.id) {
+      if let next {
         await moveToItem(next)
         playerLost = true  // the speaker's position is the finished story's
       }
       return
     }
+    // The library's or the list's last story ended: nothing more plays.
+    guard let next, let current, let index = catalog.index else { return }
     // Offline, the next story may not be downloaded (the story that just ended was the last of
-    // a downloaded collection): stop quietly, as at the library's end. Nothing is started, so no
-    // recorder is made and no place is saved for a story that never played.
-    if let current, let next = catalog.index?.nextEpisode(after: current.id),
-      await cannotPlayOffline(next)
-    {
+    // a downloaded collection): stop quietly, as at the library's end. A list skips on to the
+    // next downloaded story instead, and stops quietly if there is none. Nothing is started, so
+    // no recorder is made and no place is saved for a story that never played.
+    let target: Episode?
+    if let list = activeList {
+      target = await firstPlayable(list.following(current.id, index: index))
+    } else {
+      target = await cannotPlayOffline(next) ? nil : next
+    }
+    guard let target else {
       if isStoriesRun { sleepTimer.set(.off) }  // the run can't go on: nothing stays armed
       return
     }
-    await doNext()
+    await start(target, at: 0, reason: .sequentialAdvance, listeners: listeners, index: index)
   }
 
   /// The current story played to its end: its events are stale from here on and it is credited
@@ -947,7 +1101,7 @@ import os
     guard let episode = current, !itemEnded, id != episode.id, let index = catalog.index,
       let target = index.episode(id)
     else { return }
-    let ahead = RemoteQueue.episodes(startingAt: episode, index: index)
+    let ahead = RemoteQueue.episodes(startingAt: episode, index: index, list: activeList)
     guard let at = ahead.firstIndex(where: { $0.id == id }) else {
       // The player's own clock already belongs to the new item: use the last place heard.
       if let old = recorder { await leave(old, at: position) }
@@ -995,6 +1149,7 @@ import os
       log.error("recorder for the next story failed: \(error)")
       generation += 1
       current = episode
+      settleList(nil, on: episode)
       itemEnded = true
       isPlaying = false
       fail(Self.startFailedMessage)
@@ -1002,6 +1157,7 @@ import os
     }
     sleepTimer.storyStarted(episode.id, steps: steps)
     current = episode
+    settleList(nil, on: episode)
     position = 0
     itemEnded = false
     lastError = nil
@@ -1071,7 +1227,7 @@ import os
     guard activePlayerKind == .local, isPlaying, !playerLost, !itemEnded, let current,
       case .stories = sleepTimer.mode
     else { return false }
-    return sleepTimer.isOnLastStory || catalog.index?.nextEpisode(after: current.id) == nil
+    return sleepTimer.isOnLastStory || nextInOrder(after: current.id) == nil
   }
 
   /// Sets the volume for the place `t` of the story if the fade applies; otherwise makes sure
@@ -1096,6 +1252,42 @@ import os
     guard volumeLowered else { return }
     volumeLowered = false
     player.volume = 1
+  }
+
+  // MARK: - Queue model helpers
+
+  /// The list, while the current story belongs to it (list mode); nil in library mode.
+  private var activeList: PlayList? {
+    guard let playList, let current, playList.contains(current.id) else { return nil }
+    return playList
+  }
+
+  /// The story after `id` in the mode's order: in list mode the list's next (nil at its end,
+  /// never library order), else the library's. Only for the current story (`activeList`).
+  private func nextInOrder(after id: String) -> Episode? {
+    guard let index = catalog.index else { return nil }
+    if let list = activeList { return list.next(after: id, index: index) }
+    return index.nextEpisode(after: id)
+  }
+
+  private func previousInOrder(before episode: Episode, index: CatalogIndex) async -> Episode? {
+    if let list = activeList {
+      return await firstPlayable(list.preceding(episode.id, index: index))
+    }
+    return index.previousEpisode(before: episode.id)
+  }
+
+  /// The first of `candidates` this device can play now: any, but offline only a downloaded one.
+  private func firstPlayable(_ candidates: [Episode]) async -> Episode? {
+    for candidate in candidates where !(await cannotPlayOffline(candidate)) { return candidate }
+    return nil
+  }
+
+  /// `episode` is now the current story: `newList` (from `play(list:)`) takes over; a list that
+  /// doesn't hold it is over (a story outside it was chosen, or the speaker went to one).
+  private func settleList(_ newList: PlayList?, on episode: Episode) {
+    if let newList { playList = newList }
+    if let playList, !playList.contains(episode.id) { self.playList = nil }
   }
 
   // MARK: - Helpers
@@ -1134,7 +1326,7 @@ import os
   /// episode's, else its season's, else its collection's) via the content endpoint, plus, for a
   /// remote player, the story's id and the stories after it (`RemoteQueue`).
   private func metadata(
-    for episode: Episode, kind: PlayerKind, storyNumber: Int
+    for episode: Episode, kind: PlayerKind, storyNumber: Int, list: PlayList?
   ) async -> AudioItemMetadata {
     let current = await endpoint.current()
     var meta = Self.itemMetadata(for: episode, index: catalog.index, endpoint: current)
@@ -1146,7 +1338,7 @@ import os
       meta.upcoming = Array(
         RemoteQueue.items(
           startingAt: episode, index: index, endpoint: current, sleepTimer: sleepTimer.mode,
-          storyNumber: storyNumber
+          storyNumber: storyNumber, list: list
         ).dropFirst())
     }
     return meta

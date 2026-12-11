@@ -238,5 +238,32 @@ this manual run on real hardware before each release that touches Cast or playba
     apps' audio and cost battery, so it isn't done (see `AudioSessionController.setVolumeWatch`,
     which keeps only a quiet `.ambient` session, and only while the app is in front and casting).
 
+13. **A play list on the speaker. Needs the Play favourites button (#60) or a debug hook.** Start a
+    list of three or four stories that are not in library order (for example the last story of a
+    collection first, then two from the start) and cast it to the speaker at the first story. The
+    speaker plays the list's stories in the list's order, from the first story's saved place (0:00
+    for a story that is new or finished) and then each next one from 0:00, and stops after the
+    last; it never goes on into the library. Lock the phone through the first two stories and
+    unlock: Now Playing shows the speaker's story, and each story that finished has exactly one
+    listen. Set **After 2 stories** while the list plays: the speaker stops on the third story
+    paused. Tap Next on the last story of the list: nothing happens. Pick a story outside the
+    list on the phone: it plays on the speaker followed by library order.
+    **Relaunch mid-list.** With **After 3 stories** set, force-quit the app while the speaker is on
+    the list's first story and reopen it. The app adopts the speaker on that story with the
+    list's order back (the speaker doesn't re-buffer or switch story, and the tile reads "Story 1
+    of 3"). Let it go on by itself, with the phone locked or not: each story that finishes has
+    exactly one listen, a story that is next in the library but not in the list gets none, the
+    tile counts the list's stories, and the speaker stops on the item after the third and Now
+    Playing shows it paused. Only a run with **After N stories** brings the list back: without
+    one, a list is not kept across a force-quit (Continue offers the story that was playing).
+    If a story of the list has since left the catalog, the list is not restored: the app goes on
+    in library order from the story the speaker is on, still counting stories by the list's saved
+    order (a speaker one list story ahead reads "Story 2 of 3"), and loads the queue again with
+    the stop after the Nth story. No story that did not play gets a listen, and the timer is not
+    switched off early.
+    See also [play-list.md](play-list.md). **A speaker that plays a story that isn't in the
+    list, or the list in another order, a story credited without having played, or a timer that
+    stays armed after the speaker stopped, blocks the build.**
+
 Write down the device model, iOS version, receiver model and firmware, and the result of each
 step in the release notes or PR.

@@ -10,7 +10,16 @@ public enum RemoteQueue {
 
   /// `episode`, then the stories after it in library order (crossing seasons and on into the
   /// next collection), stopping after the library's last story or after `maxItems`.
-  public static func episodes(startingAt episode: Episode, index: CatalogIndex) -> [Episode] {
+  ///
+  /// With a `list` that holds `episode`, the stories after it in the list instead, stopping at
+  /// the list's end (nothing of the library follows). A list that doesn't hold `episode` (a
+  /// story chosen outside it) is ignored.
+  public static func episodes(
+    startingAt episode: Episode, index: CatalogIndex, list: PlayList? = nil
+  ) -> [Episode] {
+    if let list, list.contains(episode.id) {
+      return [episode] + list.following(episode.id, index: index).prefix(maxItems - 1)
+    }
     var queue = [episode]
     while queue.count < maxItems, let next = index.nextEpisode(after: queue[queue.count - 1].id) {
       queue.append(next)
@@ -29,12 +38,13 @@ public enum RemoteQueue {
   /// of `episode` in the run (the engine's `SleepTimer.storiesStarted`; 0 or 1 for the first),
   /// so n - storyNumber more stories play after it. At or past n it is the last story: the stop
   /// is the second item, as for end of story. The stories after the stop stay in the queue (as
-  /// for end of story), for someone who plays on from the speaker.
+  /// for end of story), for someone who plays on from the speaker. The same holds for a `list`:
+  /// the stop is the flag on the list's item after the Nth.
   public static func items(
     startingAt episode: Episode, index: CatalogIndex, endpoint: ContentEndpoint,
-    sleepTimer: SleepTimerMode = .off, storyNumber: Int = 1
+    sleepTimer: SleepTimerMode = .off, storyNumber: Int = 1, list: PlayList? = nil
   ) -> [AudioQueueItem] {
-    var items = episodes(startingAt: episode, index: index).map {
+    var items = episodes(startingAt: episode, index: index, list: list).map {
       item(for: $0, index: index, endpoint: endpoint)
     }
     switch sleepTimer {

@@ -235,6 +235,19 @@ final class TickingClock: WallClock, @unchecked Sendable {
   }
 }
 
+/// A reproducible generator (SplitMix64) for tests that shuffle.
+struct SeededGenerator: RandomNumberGenerator {
+  private var state: UInt64
+  init(seed: UInt64) { state = seed }
+  mutating func next() -> UInt64 {
+    state &+= 0x9E37_79B9_7F4A_7C15
+    var z = state
+    z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+    return z ^ (z >> 31)
+  }
+}
+
 // MARK: - Harness
 
 let audioCDN = ContentEndpoint(
@@ -258,7 +271,8 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     deviceId: @escaping @MainActor () -> String = { "dev" },
     isOnline: @escaping @MainActor () -> Bool = { true },
     catalogDirectory: URL? = nil, bedtimeStore: (any BedtimeRunStoring)? = nil,
-    bedtimeNow: @escaping @MainActor () -> Date = { Date() }
+    bedtimeNow: @escaping @MainActor () -> Date = { Date() },
+    random: any RandomNumberGenerator = SystemRandomNumberGenerator()
   ) async throws {
     let fixtureDir =
       try catalogDirectory
@@ -280,7 +294,7 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
       files: files, prefetcher: prefetcher, store: store, outbox: outbox, deviceId: deviceId,
       clock: TickingClock(),
       sleepTimer: SleepTimer(scheduler: scheduler, store: bedtimeStore, now: bedtimeNow),
-      isOnline: isOnline)
+      isOnline: isOnline, random: random)
   }
 
   /// Emits events on the current item and waits until the engine has handled them.

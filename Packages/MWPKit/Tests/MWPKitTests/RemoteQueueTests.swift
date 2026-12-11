@@ -174,4 +174,72 @@ import Testing
         storyNumber: 1
       ).count == 5)
   }
+
+  // MARK: A play list instead of library order
+
+  @Test func aListIsTheQueueInListOrderAndNothingElse() throws {
+    let index = Self.index(seasons: 2, perSeason: 2)
+    let list = PlayList(ids: ["other-s1-e1", "big-s1-e1", "big-s2-e2"])
+    let start = try #require(index.episode("other-s1-e1"))
+    #expect(
+      ids(RemoteQueue.episodes(startingAt: start, index: index, list: list)) == [
+        "other-s1-e1", "big-s1-e1", "big-s2-e2",
+      ])
+    // From the middle: that story and the rest of the list.
+    let middle = try #require(index.episode("big-s1-e1"))
+    #expect(
+      ids(RemoteQueue.episodes(startingAt: middle, index: index, list: list)) == [
+        "big-s1-e1", "big-s2-e2",
+      ])
+    // The list's last story is a queue of one, though the library goes on after it.
+    let last = try #require(index.episode("big-s2-e2"))
+    #expect(ids(RemoteQueue.episodes(startingAt: last, index: index, list: list)) == ["big-s2-e2"])
+  }
+
+  @Test func aStoryOutsideTheListGetsTheLibraryQueue() throws {
+    let index = Self.index(seasons: 1, perSeason: 3)
+    let list = PlayList(ids: ["other-s1-e1", "big-s1-e1"])
+    let outside = try #require(index.episode("big-s1-e2"))
+    #expect(
+      ids(RemoteQueue.episodes(startingAt: outside, index: index, list: list)) == [
+        "big-s1-e2", "big-s1-e3", "other-s1-e1",
+      ])
+  }
+
+  @Test func storiesThatLeftTheCatalogAreNotQueued() throws {
+    let index = Self.index(seasons: 1, perSeason: 3)
+    let list = PlayList(ids: ["big-s1-e3", "gone", "big-s1-e1"])
+    let start = try #require(index.episode("big-s1-e3"))
+    #expect(
+      ids(RemoteQueue.episodes(startingAt: start, index: index, list: list)) == [
+        "big-s1-e3", "big-s1-e1",
+      ])
+  }
+
+  @Test func aLongListIsCappedAtFiftyItems() throws {
+    let index = Self.index(seasons: 4, perSeason: 20)
+    let all = (1...4).flatMap { s in (1...20).map { "big-s\(s)-e\($0)" } }
+    let list = PlayList(ids: all.reversed())
+    let start = try #require(index.episode(all.last!))
+    let queue = ids(RemoteQueue.episodes(startingAt: start, index: index, list: list))
+    #expect(queue.count == RemoteQueue.maxItems)
+    #expect(queue == Array(all.reversed().prefix(RemoteQueue.maxItems)))
+  }
+
+  @Test func theStoriesTimerFlagsTheItemAfterTheNthOfTheList() throws {
+    let index = Self.index(seasons: 1, perSeason: 5)
+    let list = PlayList(ids: ["big-s1-e5", "big-s1-e2", "other-s1-e1", "big-s1-e1"])
+    let start = try #require(index.episode("big-s1-e5"))
+    func items(_ timer: SleepTimerMode, number: Int = 1) -> [AudioQueueItem] {
+      RemoteQueue.items(
+        startingAt: start, index: index, endpoint: audioCDN, sleepTimer: timer,
+        storyNumber: number, list: list)
+    }
+    #expect(items(.off).map(\.episodeId) == ["big-s1-e5", "big-s1-e2", "other-s1-e1", "big-s1-e1"])
+    #expect(items(.stories(2)).map(\.autoplay) == [true, true, false, true])
+    #expect(items(.stories(1)).map(\.autoplay) == [true, false, true, true])
+    #expect(items(.stories(9)).map(\.autoplay) == [true, true, true, true])  // the list ends first
+    #expect(items(.endOfStory).map(\.autoplay) == [true, false, true, true])
+    #expect(items(.minutes(30)).map(\.episodeId) == ["big-s1-e5"])
+  }
 }

@@ -58,15 +58,21 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
   /// The tag of the queue last sent to a speaker (`RemoteQueueAttaching.queueNonce`): a resumed
   /// session whose item carries it still has our queue, flags and all.
   public var queueNonce: String?
+  /// The story ids of the play list that queue was built from, in play order (the shuffled order
+  /// if shuffled); nil for a queue in library order. A run saved before lists existed has no
+  /// such key and decodes as nil. Ids only: no titles.
+  public var listIds: [String]?
   public var savedAt: Date
 
   public init(
-    stories: Int, storiesStarted: Int, storyId: String?, queueNonce: String?, savedAt: Date
+    stories: Int, storiesStarted: Int, storyId: String?, queueNonce: String?,
+    listIds: [String]? = nil, savedAt: Date
   ) {
     self.stories = stories
     self.storiesStarted = storiesStarted
     self.storyId = storyId
     self.queueNonce = queueNonce
+    self.listIds = listIds
     self.savedAt = savedAt
   }
 }
@@ -129,6 +135,8 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
   @ObservationIgnored private(set) var runStoryId: String?
   /// The tag of the queue last sent to a speaker for this run (see `SavedBedtimeRun`).
   @ObservationIgnored private(set) var queueNonce: String?
+  /// The play list (ids, in order) that queue was built from; nil: library order.
+  @ObservationIgnored private(set) var queueListIds: [String]?
   /// A saved run older than this isn't kept (a parent opening the app the next morning must not
   /// find last night's count waiting).
   public static let savedRunLifetime: TimeInterval = 6 * 3600
@@ -179,6 +187,7 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
     storiesStarted = run.storiesStarted
     runStoryId = run.storyId
     queueNonce = run.queueNonce
+    queueListIds = run.listIds
     persist()
     onChange?()
   }
@@ -215,6 +224,7 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
       storiesStarted = 0
       runStoryId = nil
       queueNonce = nil
+      queueListIds = nil
     }
     persist()
     if case .minutes(let m) = newMode {
@@ -243,10 +253,12 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
     persist()
   }
 
-  /// The queue now on the speaker carries `nonce` (nil: none, e.g. playing here).
-  func queueSent(nonce: String?) {
-    guard case .stories = mode, nonce != queueNonce else { return }
+  /// The queue now on the speaker carries `nonce` (nil: none, e.g. playing here) and was built
+  /// from the play list `listIds` (nil: library order).
+  func queueSent(nonce: String?, listIds: [String]?) {
+    guard case .stories = mode, nonce != queueNonce || listIds != queueListIds else { return }
     queueNonce = nonce
+    queueListIds = listIds
     persist()
   }
 
@@ -256,7 +268,7 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
       store.save(
         SavedBedtimeRun(
           stories: n, storiesStarted: storiesStarted, storyId: runStoryId,
-          queueNonce: queueNonce, savedAt: now()))
+          queueNonce: queueNonce, listIds: queueListIds, savedAt: now()))
     } else {
       store.save(nil)
     }

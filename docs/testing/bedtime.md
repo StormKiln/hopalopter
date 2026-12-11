@@ -18,7 +18,8 @@ Run it on a real iPhone before a TestFlight build that touches the sleep timer o
 - When the story numbered N plays to its natural end, playback stops there, the listen is
   recorded, and the timer turns itself off. The next Play is not limited.
 - If the library runs out of stories first (the last story ends before the count), it stops there
-  and the timer turns itself off, so nothing stays armed for tomorrow.
+  and the timer turns itself off, so nothing stays armed for tomorrow. A play list counts as the
+  library here: it ends at its own last story (see [play-list.md](play-list.md)).
 - Tapping Next in the last story of the run starts one more story; that story is then the last
   one and stops at its end.
 - Setting any other option, or Off, cancels the count, and choosing **After N stories** from
@@ -27,7 +28,8 @@ Run it on a real iPhone before a TestFlight build that touches the sleep timer o
   count: 2 to 3 during story 2 reads "Story 2 of 3". If the new N is at or below the number of
   stories started (3 to 1 during story 2), the story playing becomes the last one.
 - **A relaunch keeps a run on a speaker, but only waiting.** The count, the story it is on and the
-  tag of the queue sent to the speaker are saved on the phone (forgotten at the stop, when any
+  tag of the queue sent to the speaker (and, for a play list, the ids of its stories in order)
+  are saved on the phone (forgotten at the stop, when any
   other option is set, or after 6 hours). After a relaunch the timer is **Off**: the saved run is
   only taken up if the Cast session resumes onto the run's own queue (its tag, or a story that
   queue holds). Then the tile reads "Story 2 of 2" again, the speaker keeps the queue it has (no

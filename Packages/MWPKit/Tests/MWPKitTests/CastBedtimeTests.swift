@@ -421,6 +421,212 @@ import Testing
     #expect(rig.remote.queues.last?.map(\.autoplay).allSatisfy { $0 } == true)
   }
 
+  // MARK: The app relaunched mid-run, casting a play list
+
+  let t01CDN = audioCDN.url(for: "tales/s1/e01.m4a")
+  let e01CDN = audioCDN.url(for: "legends/s1/e01.m4a")
+  let ghost = "left-the-catalog"
+
+  /// The first launch: `list` playing on a speaker with `.stories(n)`, the speaker on its first
+  /// story, then the app is killed.
+  func listFirstLaunch(
+    _ list: [String], _ n: Int, store: FakeBedtimeStore, clock: HandClock
+  ) async throws -> String {
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.h.engine.play(list: list, shuffled: false, listeners: [a])
+    await rig.h.send(.time(100))
+    await rig.send(.started(deviceName: "Living Room"))
+    #expect(rig.h.engine.sleepTimer.set(.stories(n)))
+    await rig.h.engine.flush()
+    let nonce = try #require(rig.remote.nonces.last)
+    #expect(store.run?.queueNonce == nonce)
+    #expect(store.run?.listIds == list)
+    #expect(store.run?.storiesStarted == 1)
+    return nonce
+  }
+
+  /// What the relaunched app sees on its own list queue.
+  func ours(_ id: String, _ itemId: Int, _ nonce: String) -> RemoteItem {
+    RemoteItem(episodeId: id, itemId: itemId, nonce: nonce)
+  }
+
+  /// Library order puts e02 between e01 and s2e01; the list does not. The engine must follow
+  /// the list the speaker's queue was built from, so e02 is neither credited nor counted.
+  @Test func relaunchingMidListFollowsTheListNotLibraryOrder() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let nonce = try await listFirstLaunch([e01, s2e01], 3, store: store, clock: clock)
+
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, e01, 1, .playing(100), nonce: nonce, url: e01CDN))
+    await rig.h.engine.flush()
+    // The speaker's queue is taken over as it is, and the list is back.
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.remote.adoptions.count == 1)
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(rig.h.engine.playList?.ids == [e01, s2e01])
+    #expect(rig.h.engine.sleepTimer.mode == .stories(3))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 1)
+
+    await rig.report(.itemFinished, item: ours(e01, 1, nonce))
+    await rig.report(.playing(0), item: ours(s2e01, 2, nonce))
+    #expect(rig.h.engine.current?.id == s2e01)
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+    #expect(rig.h.engine.sleepTimer.mode == .stories(3))
+    #expect(try await rig.h.listens(a, e01) == 1)
+    #expect(try await rig.h.listens(a, e02) == 0)
+    #expect(try await rig.h.listens(a, s2e01) == 0)
+    #expect(store.run?.listIds == [e01, s2e01])
+    #expect(rig.remote.queues.isEmpty)
+  }
+
+  /// A list that goes against library order: the phone must follow the speaker through it to the
+  /// stop, crediting each story once, and the timer must not stay armed.
+  @Test func relaunchingMidListStopsWhereTheListsQueueStops() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let nonce = try await listFirstLaunch([t01, e02, e01], 2, store: store, clock: clock)
+
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, t01, 1, .playing(100), nonce: nonce, url: t01CDN))
+    await rig.h.engine.flush()
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.h.engine.playList?.ids == [t01, e02, e01])
+
+    await rig.report(.itemFinished, item: ours(t01, 1, nonce))
+    await rig.report(.playing(0), item: ours(e02, 2, nonce))
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+    #expect(try await rig.h.listens(a, t01) == 1)
+
+    // The speaker stops on e01, the item after the second story.
+    await rig.report(.itemFinished, item: ours(e02, 2, nonce))
+    await rig.report(.paused(0), item: ours(e01, 3, nonce))
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(store.run == nil)
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.remote.loads.last?.url == e01CDN)
+    #expect(rig.remote.loads.last?.autoplay == false)
+    #expect(try await rig.h.listens(a, t01) == 1)
+    #expect(try await rig.h.listens(a, e02) == 1)
+    #expect(try await rig.h.listens(a, e01) == 0)
+  }
+
+  /// The saved list names a story that has left the catalog: it is not guessed at. The queue is
+  /// not taken over by its tag; library order is used from the story the speaker is on, the
+  /// queue is loaded again with the stop where library order puts it, and nobody gets a listen
+  /// for stories that did not play.
+  @Test func aSavedListThatCannotBeRestoredFallsBackToLibraryOrderKeepingTheStop() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let nonce = try await listFirstLaunch([e01, t01, e02], 2, store: store, clock: clock)
+    store.run?.listIds = [e01, t01, ghost]
+
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, e01, 1, .playing(100), nonce: nonce, url: e01CDN))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.playList == nil)
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 1)
+    // Loaded again, in library order, with the stop on the item after the second story.
+    #expect(rig.remote.adoptions.isEmpty)
+    #expect(rig.remote.queues.count == 1)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [e01, e02, s2e01, t01])
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, true, false, true])
+    #expect(store.run?.listIds == nil)
+    #expect(store.run?.queueNonce == rig.remote.nonces.last)
+    for id in [e01, e02, s2e01, t01] { #expect(try await rig.h.listens(a, id) == 0) }
+
+    // And the phone follows library order from here.
+    await rig.report(.itemFinished, item: rig.own(e01, 1))
+    await rig.report(.playing(0), item: rig.own(e02, 2))
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+    #expect(try await rig.h.listens(a, e01) == 1)
+    #expect(try await rig.h.listens(a, e02) == 0)
+  }
+
+  /// The speaker is a story ahead of the run's story in a list that has lost a story, and library
+  /// order puts the two the other way round: the run still counts the story as the list's next
+  /// (the speaker's queue was the list's), so the count moves on and the reloaded queue stops
+  /// where the count says, not a full run later.
+  @Test func aSpeakerAheadInAListThatCannotBeRestoredIsCountedByTheSavedOrder() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let nonce = try await listFirstLaunch([s2e01, e01, e02], 3, store: store, clock: clock)
+    store.run?.listIds = [s2e01, e01, ghost]
+
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, e01, 2, .playing(100), nonce: nonce, url: e01CDN))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.playList == nil)
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(rig.h.engine.sleepTimer.mode == .stories(3))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)  // e01 is the second story of the run
+    // Story 3 is e02: the stop is the item after it, which library order makes s2e01. (Before
+    // the count followed the saved order the run stayed on story 1 and played one story more.)
+    #expect(rig.remote.adoptions.isEmpty)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [e01, e02, s2e01, t01])
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, true, false, true])
+    for id in [s2e01, e01, e02, t01] { #expect(try await rig.h.listens(a, id) == 0) }
+  }
+
+  /// The same, where the unrestorable list's order puts the speaker's story last in library
+  /// order: the run must not read as "the speaker stopped long ago" and switch itself off.
+  @Test func aSpeakerAheadInAListThatCannotBeRestoredKeepsTheRunArmed() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let nonce = try await listFirstLaunch([e01, t01, e02], 3, store: store, clock: clock)
+    store.run?.listIds = [e01, t01, ghost]
+
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, t01, 2, .playing(100), nonce: nonce, url: t01CDN))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.current?.id == t01)
+    #expect(rig.h.engine.sleepTimer.mode == .stories(3))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [t01])  // the library's last story
+    #expect(try await rig.h.listens(a, e01) == 0)
+  }
+
+  /// And with room in the library for the stop: story 2 of 2 is on the speaker, so the reloaded
+  /// queue stops on the item after it.
+  @Test func aSpeakerAheadInAListThatCannotBeRestoredStillGetsTheStopInTheReloadedQueue()
+    async throws
+  {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let nonce = try await listFirstLaunch([e01, e02, t01], 2, store: store, clock: clock)
+    store.run?.listIds = [e01, e02, ghost]
+
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, e02, 2, .playing(100), nonce: nonce, url: e02CDN))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [e02, s2e01, t01])
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
+  }
+
+  /// A run saved before lists existed has no list in it: it is in library order.
+  @Test func aRunSavedWithoutAListDecodesAsLibraryOrder() throws {
+    let old = Data(
+      """
+      {"stories":2,"storiesStarted":1,"storyId":"legends-s1-e01","queueNonce":"n","savedAt":0}
+      """.utf8)
+    let run = try JSONDecoder().decode(SavedBedtimeRun.self, from: old)
+    #expect(run.listIds == nil)
+    #expect(run.queueNonce == "n")
+    let withList = SavedBedtimeRun(
+      stories: 2, storiesStarted: 1, storyId: e01, queueNonce: "n", listIds: [t01, e01],
+      savedAt: Date(timeIntervalSince1970: 0))
+    let again = try JSONDecoder().decode(
+      SavedBedtimeRun.self, from: JSONEncoder().encode(withList))
+    #expect(again == withList)
+  }
+
   // MARK: Taking over a queue is one step
 
   /// No status can be taken for live between attaching and adopting: the first one that moves
