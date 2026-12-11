@@ -9,6 +9,11 @@ import Foundation
 /// that session's statuses are accepted from then on, and only for the loaded queue's URLs
 /// (statuses without media information, e.g. idle FINISHED, are matched by session id alone).
 ///
+/// A load always gets a new media session on the receiver. If the session the client reports when
+/// the request completes is the one the load replaced (or an older one), the SDK hasn't caught up
+/// yet: its statuses (e.g. the replaced item's idle FINISHED) are not the new load's, so nothing is
+/// locked then, and the first status that carries this load's nonce locks its session instead.
+///
 /// A queue load is one media session whose items the receiver plays one after another. If the
 /// receiver reports a later item of the queue under a newer session id, `observe` follows it, but
 /// only when the status carries this load's nonce (every item is tagged with one in its
@@ -24,6 +29,8 @@ public struct RemoteSessionGate: Sendable, Equatable {
   /// Tags the items of the queue we loaded (or adopted); nil when there is none.
   private var nonce: String?
   private var loading = false
+  /// The media session the latest load replaced: the load's own session is a newer one.
+  private var replaced: Int?
 
   public init() {}
 
@@ -32,17 +39,25 @@ public struct RemoteSessionGate: Sendable, Equatable {
     self.nonce = nonce
     url = urls.first
     loading = true
+    // A load sent before the previous one locked a session replaces that one's predecessor.
+    replaced = sessionID ?? replaced
     sessionID = nil
   }
 
   public mutating func onLoadSent(url: URL) { onLoadSent(urls: [url]) }
 
-  /// The load request completed; `sessionID` is the receiver's media session at that point.
+  /// The load request completed; `sessionID` is the receiver's media session at that point. Not
+  /// locked when it is the replaced session or an older one (see the type's comment).
   public mutating func onLoadFinished(sessionID: Int?) {
     loading = false
+    if let sessionID, let replaced, sessionID <= replaced {
+      self.sessionID = nil
+      return
+    }
     self.sessionID = sessionID
   }
 
+  /// The receiver keeps the media the load was to replace: the next load replaces it.
   public mutating func onLoadFailed() {
     loading = false
     sessionID = nil
@@ -57,6 +72,7 @@ public struct RemoteSessionGate: Sendable, Equatable {
     sessionID: Int?, urls: [URL], current: URL?, nonce: String? = nil
   ) {
     loading = false
+    replaced = nil
     self.sessionID = sessionID
     queue += urls.filter { !queue.contains($0) }
     if self.nonce == nil { self.nonce = nonce }
@@ -88,12 +104,21 @@ public struct RemoteSessionGate: Sendable, Equatable {
 
   /// Like `accept`, and remembers which item the receiver is on. A later item of the queue under
   /// a newer session id is followed, if the status carries our `nonce`: that session becomes
-  /// the accepted one.
+  /// the accepted one. After a load that completed on the replaced session, the first status of
+  /// an item of the queue that carries our `nonce` locks its session.
   public mutating func observe(
     sessionID reported: Int, url reportedURL: URL?, nonce reportedNonce: String? = nil
   ) -> Bool {
     if accept(sessionID: reported, url: reportedURL) {
       if let reportedURL { url = reportedURL }
+      return true
+    }
+    if !loading, sessionID == nil, replaced != nil, let nonce, reportedNonce == nonce,
+      let reportedURL, queue.contains(reportedURL)
+    {
+      sessionID = reported
+      replaced = nil
+      url = reportedURL
       return true
     }
     guard !loading, let locked = sessionID, reported > locked, let nonce, reportedNonce == nonce,

@@ -57,7 +57,10 @@ import MWPKit
     }
   }
 
-  /// Ends the current Cast session (after a failed handover). Keeps the receiver app running.
+  /// Ends the current Cast session (after a failed handover). This is `endSessionAndStopCasting:NO`:
+  /// the receiver stops anyway when this phone is its only sender (the SDK: "If only one sender
+  /// device is connected, the receiver app stops casting the media and ignores the stopCasting
+  /// value"); with other senders connected it keeps playing for them.
   func endSession() {
     GCKCastContext.sharedInstance().sessionManager.endSession()
   }
@@ -149,7 +152,10 @@ extension CastController: GCKSessionManagerListener {
 
   @objc(sessionManager:willEndCastSession:)
   nonisolated func sessionManager(_ manager: GCKSessionManager, willEnd session: GCKCastSession) {
-    MainActor.assumeIsolated { _ = model.send(.ending) }
+    MainActor.assumeIsolated {
+      bridge.sessionWasInterrupted()
+      _ = model.send(.ending)
+    }
   }
 
   @objc(sessionManager:didEndCastSession:withError:)
@@ -166,6 +172,7 @@ extension CastController: GCKSessionManagerListener {
   ) {
     // Whatever the reason, nothing moves until the SDK resumes or ends the session.
     MainActor.assumeIsolated {
+      bridge.sessionWasInterrupted()
       _ = model.send(.suspended)
       volume.sessionEnded()  // the speaker can't be reached: no slider, buttons back to the phone
     }
@@ -179,5 +186,37 @@ extension CastController: GCKSessionManagerListener {
     didReceiveDeviceVolume volume: Float, muted: Bool
   ) {
     MainActor.assumeIsolated { self.volume.received(volume: volume, muted: muted) }
+  }
+}
+
+// MARK: - Stopping, and moving to another speaker
+
+/// What the Cast SDK (4.8.6) does here, which `CastSessionModel` relies on:
+/// - `startSessionWithDevice:` "returns NO if there is a session currently established". The
+///   SDK's own Cast dialog, when a speaker is picked, only calls `startSessionWithDevice:`
+///   (`-[GCKCastUISubcontext didSelectDevice:]`), so picking another speaker in it while casting
+///   does nothing: the app offers its own "move to" instead (`CastSpeakersSheet`).
+/// - `endSession` is `endSessionAndStopCasting:NO`; `endSessionAndStopCasting:` "Ends the current
+///   session and stops casting if one sender device is connected"; with `YES` the receiver stops
+///   even when other senders are connected.
+/// - The session manager tells listeners `didEndCastSession` before it lets the session go
+///   (`notifyDidEndSession:error:` runs before `releaseSession:` in
+///   `session:didEndWithError:willTryToResume:`), so a new session can only be started after that
+///   callback has returned. The model's `.ended` handling runs on a later main-actor turn.
+extension CastController {
+  /// Ends the session and stops the speaker (the user asked, or is moving to another speaker).
+  /// The SDK's `willEnd`/`didEnd` then bring the story back here, paused.
+  func stopCasting() {
+    GCKCastContext.sharedInstance().sessionManager.endSessionAndStopCasting(true)
+  }
+
+  /// Starts a session with the discovered speaker `deviceID` (its `GCKDevice.uniqueID`). False
+  /// when it isn't discovered (any more), or the SDK refused (a session still exists).
+  func startSession(deviceID: String) -> Bool {
+    let context = GCKCastContext.sharedInstance()
+    guard let device = context.discoveryManager.device(withUniqueID: deviceID) else {
+      return false
+    }
+    return context.sessionManager.startSession(with: device)
   }
 }

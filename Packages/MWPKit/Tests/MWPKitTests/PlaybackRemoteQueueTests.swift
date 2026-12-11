@@ -261,7 +261,7 @@ import Testing
     #expect(try await h.listens(a, e01) == 1)
   }
 
-  @Test func anEndOfStoryTimerStopsAtTheItemChangeAndPausesTheSpeaker() async throws {
+  @Test func anEndOfStoryTimerStopsAtTheItemChangeOnTheNextStoryLoadedPaused() async throws {
     let h = try await Harness()
     let remote = await casting(h)
     h.engine.sleepTimer.set(.endOfStory)
@@ -270,10 +270,57 @@ import Testing
     #expect(h.engine.sleepTimer.mode == .off)
     #expect(!h.engine.isPlaying)
     #expect(remote.pauseCount >= 1)
+    // The speaker is told where it stands: the story it moved to, loaded paused at 0:00, with
+    // the queue after it (no stop in it any more).
+    #expect(remote.loads.last == .init(url: audioCDN.url(for: "legends/s1/e02.m4a"), startAt: 0))
+    #expect(!remote.isPlaying)
+    #expect(remote.metadatas.last??.upcoming.map(\.autoplay) == [true, true])
+    #expect(h.engine.current?.id == e02)
+    #expect(h.engine.isLoaded)
+    #expect(try await h.saved(a, e02) == 0)
+    // Play plays it there.
+    let loads = remote.loads.count
+    await h.engine.togglePlayPause()
+    #expect(h.engine.isPlaying)
+    #expect(remote.isPlaying)
+    #expect(remote.loads.count == loads)
+  }
+
+  @Test func anEndOfStoryTimerReachingTheEndOnTheSpeakerAlsoSettlesOnTheNextStory() async throws {
+    let h = try await Harness()
+    let remote = await casting(h)
+    h.engine.sleepTimer.set(.endOfStory)
+    await send(remote, .time(100), .ended)
+    #expect(try await h.listens(a, e01) == 1)
+    #expect(h.engine.sleepTimer.mode == .off)
+    #expect(remote.loads.last == .init(url: audioCDN.url(for: "legends/s1/e02.m4a"), startAt: 0))
+    #expect(!remote.isPlaying)
+    #expect(!h.engine.isPlaying)
+    #expect(h.engine.current?.id == e02)
+  }
+
+  @Test func anEndOfStoryTimerAtTheLibrarysLastStoryOnTheSpeakerJustStops() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: t01, listeners: [a], reason: .startOver)
+    let remote = FakeAudioPlayer()
+    await h.engine.switchPlayer(to: remote, kind: .remote)
+    h.engine.sleepTimer.set(.endOfStory)
+    await send(remote, .ended)
     #expect(remote.loads.count == 1)
-    // Play starts the story that ended again, from its saved place (0 after the end).
-    await h.engine.resume()
-    #expect(remote.loads.last?.url == audioCDN.url(for: "legends/s1/e01.m4a"))
+    #expect(!h.engine.isLoaded)
+    #expect(!h.engine.isPlaying)
+    #expect(h.engine.sleepTimer.mode == .off)
+  }
+
+  /// Here the timer leaves the story that ended loaded, as it always has.
+  @Test func anEndOfStoryTimerHereLeavesTheEndedStory() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    h.engine.sleepTimer.set(.endOfStory)
+    await send(h.player, .ended)
+    #expect(h.engine.current?.id == e01)
+    #expect(!h.engine.isLoaded)
+    #expect(h.player.loads.count == 1)
   }
 
   @Test func theReceiverEndingWithoutAnItemChangeStillAdvancesByLoading() async throws {

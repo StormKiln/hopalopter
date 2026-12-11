@@ -50,4 +50,17 @@ import Testing
     let noEpisode = RemoteItem.customData(episodeId: nil, nonce: "n")
     #expect(RemoteItem(customData: noEpisode, itemId: 1, url: nil).nonce == "n")
   }
+
+  /// An aborted load of ours. The app never cancels a load, so a cancelled one was dropped by
+  /// the SDK: while the session is suspended or ending (the connection went) that is no failure
+  /// (the story isn't over; a resume adopts what the speaker has, or reloads, and an end brings
+  /// it back here); otherwise the load is lost and the story can't play there.
+  @Test func aCancelledLoadFailsOnlyWhileTheSessionIsUp() {
+    #expect(RemoteStatusMapping.loadAborted(.replaced, sessionInterrupted: false) == nil)
+    #expect(RemoteStatusMapping.loadAborted(.replaced, sessionInterrupted: true) == nil)
+    #expect(RemoteStatusMapping.loadAborted(.cancelled, sessionInterrupted: true) == nil)
+    #expect(
+      RemoteStatusMapping.loadAborted(.cancelled, sessionInterrupted: false)
+        == .failed("The speaker couldn't play this story."))
+  }
 }

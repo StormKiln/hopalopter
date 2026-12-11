@@ -184,4 +184,68 @@ import Testing
     let followed = relaunched.observe(sessionID: 5, url: url(2), nonce: "from before")
     #expect(followed)
   }
+
+  /// A reload (the sleep timer changed, the key rotated) can complete while the SDK still reports
+  /// the media session it replaced, e.g. that session's last idle FINISHED. That session must not
+  /// be taken for the new load's: its end would end the reloaded story here, and the new
+  /// session's statuses would all be dropped.
+  @Test func aLoadCompletingOnTheReplacedSessionWaitsForTheNewOne() {
+    var gate = RemoteSessionGate()
+    gate.onLoadSent(urls: [url(1), url(2)], nonce: "first")
+    gate.onLoadFinished(sessionID: 5)
+    let first = gate.observe(sessionID: 5, url: url(1), nonce: "first")
+    #expect(first)
+
+    gate.onLoadSent(urls: [url(1), url(2)], nonce: "reload")
+    gate.onLoadFinished(sessionID: 5)  // the replaced session, still the SDK's current one
+    #expect(gate.sessionID == nil)
+    let stale = gate.observe(sessionID: 5, url: nil)
+    #expect(!stale)
+    #expect(gate.urlForStatus(sessionID: 5, reportedURL: nil) == nil)
+    let staleWithMedia = gate.observe(sessionID: 5, url: url(1), nonce: "first")
+    #expect(!staleWithMedia)
+    // The reload's media session, recognised by its tag, is taken from its first status on.
+    let fresh = gate.observe(sessionID: 6, url: url(1), nonce: "reload")
+    #expect(fresh)
+    #expect(gate.sessionID == 6)
+    #expect(gate.accept(sessionID: 6, url: nil))
+    #expect(!gate.accept(sessionID: 5, url: nil))
+  }
+
+  /// A receiver that kept the media session id for the reload is still followed: the status
+  /// carries the reload's tag.
+  @Test func aReloadUnderTheSameSessionIdIsTakenByItsTag() {
+    var gate = RemoteSessionGate()
+    gate.onLoadSent(urls: [url(1)], nonce: "first")
+    gate.onLoadFinished(sessionID: 5)
+    gate.onLoadSent(urls: [url(1)], nonce: "reload")
+    gate.onLoadFinished(sessionID: 5)
+    let tagged = gate.observe(sessionID: 5, url: url(1), nonce: "reload")
+    #expect(tagged)
+    #expect(gate.accept(sessionID: 5, url: nil))
+  }
+
+  /// A load that completes on a newer session locks it at once, as before.
+  @Test func aLoadCompletingOnANewerSessionLocksItAtOnce() {
+    var gate = RemoteSessionGate()
+    gate.onLoadSent(urls: [url(1)], nonce: "first")
+    gate.onLoadFinished(sessionID: 5)
+    gate.onLoadSent(urls: [url(1)], nonce: "reload")
+    gate.onLoadFinished(sessionID: 6)
+    #expect(gate.accept(sessionID: 6, url: nil))
+    #expect(!gate.accept(sessionID: 5, url: nil))
+  }
+
+  @Test func aFailedReloadStillKeepsTheReplacedSessionOutOfTheNextLoad() {
+    var gate = RemoteSessionGate()
+    gate.onLoadSent(urls: [url(1)], nonce: "first")
+    gate.onLoadFinished(sessionID: 5)
+    gate.onLoadSent(urls: [url(1)], nonce: "reload")
+    gate.onLoadFailed()
+    gate.onLoadSent(urls: [url(1)], nonce: "again")
+    gate.onLoadFinished(sessionID: 5)
+    #expect(!gate.accept(sessionID: 5, url: nil))
+    let fresh = gate.observe(sessionID: 7, url: url(1), nonce: "again")
+    #expect(fresh)
+  }
 }

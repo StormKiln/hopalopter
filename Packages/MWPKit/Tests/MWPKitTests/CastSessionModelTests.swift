@@ -36,6 +36,11 @@ import Testing
     var savePoints = 0
     /// Who the app says is listening (for adopting a story the speaker already plays).
     var listeners = [a]
+    var stopCastingCalls = 0
+    /// Devices a session was started with (moving to another speaker).
+    var sessionStarts: [String] = []
+    /// What starting a session returns (false: the SDK refused).
+    var startSessionResult = true
 
     init(
       castPlayer custom: (any RemoteAudioPlayer)? = nil, receiverWait: Duration = .seconds(60)
@@ -47,11 +52,17 @@ import Testing
       var hooks = CastSessionModel.Hooks()
       model = CastSessionModel(
         engine: h.engine, castPlayer: custom ?? castPlayer,
-        endpoint: provider, catalog: h.catalog, receiverWait: receiverWait)
+        endpoint: provider, catalog: h.catalog, receiverWait: receiverWait,
+        moveRetryDelay: .seconds(60))  // tests send `.moveRetryElapsed` themselves
       hooks.endSession = { [unowned self] in self.endSessionCalls += 1 }
       hooks.deactivateLocalAudio = { [unowned self] in self.deactivations += 1 }
       hooks.savePoint = { [unowned self] in self.savePoints += 1 }
       hooks.listeners = { [unowned self] in self.listeners }
+      hooks.stopCasting = { [unowned self] in self.stopCastingCalls += 1 }
+      hooks.startSession = { [unowned self] device in
+        self.sessionStarts.append(device)
+        return self.startSessionResult
+      }
       model.hooks = hooks
     }
 
