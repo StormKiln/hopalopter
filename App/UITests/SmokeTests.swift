@@ -389,15 +389,19 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(app.windows.firstMatch.frame.contains(card.frame), "\(context): the card is not whole on screen")
   }
 
+  /// The system's Hide / Show Sidebar button (every pushed screen's bar, and the sidebar's own),
+  /// or on a root screen, which has no bar, the app's own Show sidebar button.
   private func toggleSidebar(_ app: XCUIApplication, showing: Bool) {
-    let button = app.buttons[showing ? "Show Sidebar" : "Hide Sidebar"]
+    let own = app.buttons["sidebar.show"]
+    let button = showing && own.exists ? own : app.buttons[showing ? "Show Sidebar" : "Hide Sidebar"]
     XCTAssertTrue(button.waitForExistence(timeout: 5), "no \(showing ? "Show" : "Hide") Sidebar button")
     button.tap()
   }
 
-  /// iPad: hiding and showing the sidebar on a pushed collection, in both orientations. The card
-  /// follows the detail column (never over the sidebar, centred under what is left), and the
-  /// sidebar can't be lost: the root screens have no navigation bar, so it comes back on Back.
+  /// iPad: hiding and showing the sidebar, on a root screen and on a pushed collection, in both
+  /// orientations. The card follows the detail column (never over the sidebar, centred under what
+  /// is left). A root screen has no navigation bar, so while the sidebar is away it shows its own
+  /// "Show sidebar" button, and only then.
   func testMiniPlayerCardStaysClearOfTheSidebarOnIPad() throws {
     try XCTSkipUnless(
       UIDevice.current.userInterfaceIdiom == .pad, "the sidebar is iPad-only")
@@ -406,32 +410,43 @@ final class SmokeTests: XCTestCase {
     startFirstStory(app)
     XCUIDevice.shared.orientation = .portrait
     defer { XCUIDevice.shared.orientation = .portrait }
+    let ownButton = app.buttons["sidebar.show"]
     for (name, orientation) in [
       ("portrait", UIDeviceOrientation.portrait), ("landscape", .landscapeLeft),
     ] {
       XCUIDevice.shared.orientation = orientation
       selectSection(app, "Stories")
-      pushCollectionFromStories(app)
       // Whether the sidebar starts out showing depends on the size; make it show.
       if sidebarEdge(app) == 0 { toggleSidebar(app, showing: true) }
-      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), pushed")
-
-      toggleSidebar(app, showing: false)
-      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), sidebar hidden")
-
-      // Back to the root with the sidebar hidden: no button there, so it must be back.
-      app.buttons["BackButton"].tap()
-      XCTAssertTrue(app.cells.staticTexts["Home"].waitForExistence(timeout: 5), "\(name): the sidebar is lost at the root")
       assertCardClearOfSidebar(app, sidebarShown: true, "\(name), root")
+      XCTAssertFalse(ownButton.exists, "\(name): Show sidebar is on screen with the sidebar")
 
-      // Pushed again, hidden, shown: the card steps aside again.
+      // Hidden from the sidebar's own bar on a root screen: the screen has a way back.
+      toggleSidebar(app, showing: false)
+      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), root, sidebar hidden")
+      XCTAssertTrue(ownButton.waitForExistence(timeout: 5), "\(name): no way back to the sidebar")
+      XCTAssertTrue(ownButton.isHittable)
+      XCTAssertEqual(ownButton.label, "Show sidebar")
+      toggleSidebar(app, showing: true)
+      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), root, shown again")
+      wait("\(name): Show sidebar stayed on screen") { !ownButton.exists }
+
+      // On a pushed collection: the system's buttons.
       pushCollectionFromStories(app)
       toggleSidebar(app, showing: false)
-      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), hidden again")
+      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), pushed, sidebar hidden")
+      XCTAssertFalse(ownButton.exists, "\(name): the pushed screen has the system's button")
       toggleSidebar(app, showing: true)
-      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), shown again")
+      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), pushed, shown again")
+
+      // Hidden on the pushed screen, then Back: the root has its own button.
+      toggleSidebar(app, showing: false)
+      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), pushed, hidden")
       app.buttons["BackButton"].tap()
-      XCTAssertTrue(element(app, "mini.card").waitForExistence(timeout: 5))
+      XCTAssertTrue(ownButton.waitForExistence(timeout: 5), "\(name): the sidebar is lost at the root")
+      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), back at the root")
+      ownButton.tap()
+      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), root, shown")
     }
   }
 

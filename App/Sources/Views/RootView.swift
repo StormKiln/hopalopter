@@ -177,12 +177,17 @@ struct MainView: View {
     var count: Int
   }
   /// The iPad's sidebar, which the user can hide on a pushed screen (the system's button in its
-  /// navigation bar). Never hidden on a root screen: see `restoreSidebarAtRoot`.
+  /// navigation bar); a root screen has none, so it carries its own (`showSidebarButton`).
   @State private var columnVisibility = NavigationSplitViewVisibility.all
-  /// Where the sidebar column ends, in the split view's coordinates (0 while it is off screen).
-  /// Measured on the sidebar itself, which stays laid out under pushed screens (the detail root
-  /// does not report while a screen is pushed over it).
-  @State private var sidebarEdge: CGFloat = 0
+  /// Where the sidebar column ends, in the split view's coordinates. Measured on the sidebar
+  /// itself, which stays laid out under pushed screens, but it does not report when the sidebar
+  /// goes away, so it is only trusted while `columnVisibility` says the sidebar is there and a
+  /// screen is pushed.
+  @State private var sidebarEdge: CGFloat?
+  /// Where the detail column starts. Measured on the detail's root screen, so it is only
+  /// current while that is showing (it does not report under a pushed screen). Unlike the
+  /// binding it also sees the system hiding the sidebar when the window is narrow.
+  @State private var detailEdge: CGFloat?
   private static let splitSpace = "main.split"
   @Namespace private var playerNamespace
 
@@ -282,12 +287,14 @@ struct MainView: View {
     } detail: {
       stack(for: section)
         .id(section)
+        .onGeometryChange(for: CGFloat.self) {
+          $0.frame(in: .named(Self.splitSpace)).minX
+        } action: {
+          detailEdge = max(0, $0)
+        }
     }
     .coordinateSpace(.named(Self.splitSpace))
-    // The home, stories and family screens hide the navigation bar, and with it the button
-    // that brings the sidebar back.
-    .onChange(of: columnVisibility) { restoreSidebarAtRoot() }
-    .onChange(of: paths[section]?.isEmpty ?? true) { restoreSidebarAtRoot() }
+    .overlay(alignment: .topLeading) { showSidebarButton }
     // On the split view, not on the detail column: a screen pushed in the detail column is
     // hosted by the split view's own navigation controller, outside anything the column's
     // content declares, so an inset there is lost under every pushed screen. Here it is one
@@ -300,7 +307,7 @@ struct MainView: View {
           .frame(maxWidth: 640)
           .frame(maxWidth: .infinity)
           // Centred under the detail column, not across the sidebar too.
-          .padding(.leading, columnVisibility == .detailOnly ? 0 : sidebarEdge)
+          .padding(.leading, detailColumnStart)
           .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
       }
     }
@@ -310,11 +317,45 @@ struct MainView: View {
     .tint(palette.ink)
   }
 
-  /// The sidebar may be hidden only on a pushed screen, whose navigation bar has the system's
-  /// Show Sidebar button. On a root screen (no bar) it comes back, so it can't be lost.
-  private func restoreSidebarAtRoot() {
-    if columnVisibility == .detailOnly, paths[section]?.isEmpty ?? true {
-      columnVisibility = .all
+  private var atRoot: Bool { paths[section]?.isEmpty ?? true }
+
+  /// Where the detail column starts, so the card can be centred under it and not the sidebar.
+  private var detailColumnStart: CGFloat {
+    if atRoot { return detailEdge ?? 0 }
+    return columnVisibility == .detailOnly ? 0 : sidebarEdge ?? 0
+  }
+
+  /// A root screen with no sidebar beside it.
+  private var rootLacksSidebar: Bool {
+    guard atRoot else { return false }
+    return columnVisibility == .detailOnly || (detailEdge ?? 1) < 1
+  }
+
+  /// The way back to the sidebar on a root screen. Home, Stories and Family hide the navigation
+  /// bar, and with it the system's Show Sidebar button, so while the sidebar is away (it can be
+  /// hidden from its own bar, or the window can be too narrow for it) they get this one.
+  /// A pushed screen keeps the system's. Not shown before the detail column has been measured.
+  /// (An overlay sidebar, when the window is narrow, is dismissed by the system with a tap
+  /// outside it.)
+  @ViewBuilder private var showSidebarButton: some View {
+    if rootLacksSidebar {
+      Button {
+        withAnimation { columnVisibility = .all }
+      } label: {
+        Image(systemName: "sidebar.leading")
+          .font(.system(size: 18, weight: .semibold))
+          .foregroundStyle(palette.ink)
+          .frame(width: 44, height: 44)
+          .background(Circle().fill(palette.surface))
+          .overlay(Circle().strokeBorder(palette.ink.opacity(0.12)))
+          .contentShape(Circle())
+      }
+      .buttonStyle(SquishButtonStyle())
+      .padding(.leading, 16)
+      .padding(.top, 8)
+      .accessibilityLabel("Show sidebar")
+      .accessibilityIdentifier("sidebar.show")
+      .transition(.opacity)
     }
   }
 

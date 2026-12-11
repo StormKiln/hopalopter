@@ -68,7 +68,6 @@ struct MiniPlayerView: View {
     .padding(.trailing, 2)
     .modifier(Chrome(style: style, progress: np.progress))
     .matchedTransitionSource(id: NowPlayingTransition.id, in: namespace)
-    .modifier(CardIdentity(style: style))
     .onTapGesture { app.showNowPlaying = true }
     .accessibilityAction(named: "Open player") { app.showNowPlaying = true }
     .accessibilityActions {
@@ -81,6 +80,8 @@ struct MiniPlayerView: View {
         Button(place.menuTitle, systemImage: "list.bullet") { app.goToCurrentSeason() }
       }
     }
+    // Last, so the actions above stay where they were: this only wraps them.
+    .modifier(CardIdentity(style: style))
   }
 
   private var artSize: CGFloat { style == .accessory ? 36 : 44 }
