@@ -267,6 +267,39 @@ import Testing
     #expect(rig.session.calls.filter { $0 == "watch" }.count == 2)
   }
 
+  @Test func theAppIsToldEachTimeTheWatchBecomesActive() async throws {
+    let rig = try await Rig()
+    var activations = 0
+    rig.controller.onVolumeWatchActivated = { activations += 1 }
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    await rig.controller.setVolumeWatch(true)
+    #expect(activations == 1)
+    await rig.controller.setVolumeWatch(true)  // already watching: nothing new
+    #expect(activations == 1)
+    // A call takes the session and gives it back: active again.
+    rig.notes.interruptionBegan()
+    await rig.settle()
+    rig.notes.interruptionEnded(shouldResume: false)
+    await rig.settle()
+    #expect(activations == 2)
+    // So does voice search.
+    #expect(await rig.controller.beginListening())
+    await rig.controller.endListening()
+    #expect(activations == 3)
+    await rig.controller.setVolumeWatch(false)
+    #expect(activations == 3)
+  }
+
+  @Test func theAppIsNotToldOfAWatchThatFailed() async throws {
+    let rig = try await Rig()
+    var activations = 0
+    rig.controller.onVolumeWatchActivated = { activations += 1 }
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    rig.session.failure = NSError(domain: "x", code: 1)
+    await rig.controller.setVolumeWatch(true)
+    #expect(activations == 0)
+  }
+
   @Test func volumeWatchWaitsOutVoiceSearch() async throws {
     let rig = try await Rig()
     await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)

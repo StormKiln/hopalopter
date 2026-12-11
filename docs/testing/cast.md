@@ -163,9 +163,13 @@ this manual run on real hardware before each release that touches Cast or playba
       starts the 3 s again.
     - Tap the card's mute button: the speaker mutes and the icon changes; tap again to unmute. On
       a speaker that can't be muted the card has no mute button.
-    - Tap anywhere outside the card (a story row, a tab, a button): the card goes and the tap still
-      works. Swipe the card up (not on the slider): it goes. Touches elsewhere on the screen are
+    - Touch anywhere outside the card (a story row, a tab, a button): the card goes and the touch
+      still works. Check it again after using the keyboard (voice search typing, the search tab)
+      and after opening and closing a sheet. Swipe the card up (not on the slider): it goes. Touches elsewhere on the screen are
       never blocked while it is up: scroll the story list with the card showing.
+    - **Route changes.** Connect AirPods (or a car's Bluetooth) or plug in wired headphones, and
+      unplug them, while casting: the card does not appear by itself. Then press a button: it
+      does.
     - Open a sheet (the speaker list, a story's description) and press a button: the card shows
       over the sheet.
     - The speaker's own volume changes (from another phone, the Home app or the speaker) move the
@@ -173,9 +177,11 @@ this manual run on real hardware before each release that touches Cast or playba
     - Now Playing shows a volume slider under the transport buttons, with a speaker button on the
       left (tap to mute) and a loud icon on the right. Drag it: the speaker follows within about
       a second, the thumb doesn't jump back while the finger is down, and no card shows.
-    - VoiceOver: pressing a button announces the speaker's volume; swipe to the card's slider
-      ("Volume on <speaker>, 40 percent") and swipe up and down changes it by one step; the
-      mute button reads "Mute"/"Unmute"; the two-finger scrub (escape) dismisses the card.
+    - VoiceOver: when the card appears, VoiceOver moves onto its slider and says "Speaker volume
+      40 percent, adjustable" (once per appearance, not on every press while it is up).
+      Swipe up and down changes the volume by one step; the mute button reads "Mute"/"Unmute";
+      the two-finger scrub (escape) dismisses the card. While VoiceOver stays on the card it does
+      not time out; move VoiceOver away and it goes after 3 s.
     - Dynamic Type at the largest accessibility size: the card's slider takes the full width with
       the mute button and level below it; nothing is clipped, and the slider is still easy to hit.
     - Play another app's music (Spotify) on the phone first, then Cast and press the buttons: the

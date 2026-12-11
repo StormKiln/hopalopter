@@ -365,27 +365,51 @@ import Testing
   @Test func eachPressAndEachInteractionRestartsTheHideTimer() async {
     let (m, sent) = make(volume: 0.4)
     let timers: () -> Int = { sent.sleeper.pending.filter { $0 == .seconds(3) }.count }
+    let cancelled: () -> Int = { sent.sleeper.cancelled.filter { $0 == .seconds(3) }.count }
     /// Lets the cancelled timer go and the new one start.
     func settle() async { for _ in 0..<100 { await Task.yield() } }
     m.phoneVolumeButtonPressed()
     await settle()
-    #expect(timers() == 1)
-    m.phoneVolumeButtonPressed()  // a second press: one timer, not two
-    await settle()
-    #expect(timers() == 1)
-    m.toggleMuted()
-    await settle()
-    #expect(timers() == 1)
-    m.keepPopup()  // a touch on the popup that changes nothing
-    await settle()
-    #expect(timers() == 1)
-    m.setLevel(0.9)
-    await settle()
-    #expect(timers() == 1)
+    #expect(timers() == 1 && cancelled() == 0)
+    // Each of these must cancel the running timer and start a new one: a no-op fails.
+    let interactions: [(String, @MainActor () -> Void)] = [
+      ("a second press", { m.phoneVolumeButtonPressed() }),
+      ("mute", { m.toggleMuted() }),
+      ("a touch", { m.keepPopup() }),
+      ("the slider", { m.setLevel(0.9) }),
+    ]
+    for (n, (name, act)) in interactions.enumerated() {
+      act()
+      await settle()
+      #expect(timers() == 1, "\(name): one timer, not two")
+      #expect(cancelled() == n + 1, "\(name): the previous timer was cancelled")
+    }
     // Only the newest timer is alive: it hides the popup.
     sent.sleeper.fire(.seconds(3))
     await eventually { !m.isPopupVisible }
     #expect(!m.isPopupVisible)
+  }
+
+  @Test func thePopupIsHeldWhileVoiceOverIsOnItAndLetGoOnDismissal() async {
+    let (m, sent) = make()
+    let timers: () -> Int = { sent.sleeper.pending.filter { $0 == .seconds(3) }.count }
+    func settle() async { for _ in 0..<100 { await Task.yield() } }
+    m.phoneVolumeButtonPressed()
+    m.setPopupHeld(true)
+    await settle()
+    #expect(m.isPopupVisible && timers() == 0)
+    m.phoneVolumeButtonPressed()  // another press doesn't start a timer while held
+    await settle()
+    #expect(timers() == 0)
+    m.setPopupHeld(false)
+    await settle()
+    #expect(timers() == 1)
+    // Dismissed while held: the next popup times out as usual.
+    m.setPopupHeld(true)
+    m.hidePopup()
+    m.phoneVolumeButtonPressed()
+    await settle()
+    #expect(timers() == 1)
   }
 
   @Test func thePopupStaysWhileTheSliderIsDraggedAndHidesAfterLettingGo() async {

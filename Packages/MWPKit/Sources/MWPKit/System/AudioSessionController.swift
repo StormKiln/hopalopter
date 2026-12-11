@@ -72,6 +72,9 @@ import os
   /// buttons shows the Cast speaker's volume popup): `.ambient`, silent, mixes with other apps.
   /// Never true together with `isActive`.
   public private(set) var isWatchingVolume = false
+  /// The quiet volume-watch session just became active. Activating it can change the reported
+  /// output volume, which is not a press of the buttons.
+  public var onVolumeWatchActivated: (@MainActor () -> Void)?
   /// The app wants the volume watched (casting, in the foreground); kept so a session the
   /// system took (a call) or that was handed to voice search is taken again afterwards.
   private var wantsVolumeWatch = false
@@ -122,11 +125,13 @@ import os
   /// Watches (or stops watching) the phone's volume for a Cast speaker: with the session
   /// inactive the system doesn't report the phone's volume (`AVAudioSession.outputVolume`) to
   /// the app, so a press of the volume buttons goes unseen. Activates a quiet `.ambient`
-  /// session (no sound, no ducking, other apps keep playing) while `on`, and lets it go again without telling other apps to resume. Does nothing to a playback or
-  /// microphone session (`isActive` / `isListening`): a story that plays here takes the session
-  /// over (`activate`). It doesn't wait for the engine's player to be the speaker's: the Cast
-  /// session reports before the handover to the speaker has finished, and a watch refused then
-  /// would never be asked for again.
+  /// session (no sound, no ducking, other apps keep playing) while `on`, and lets it go again
+  /// without telling other apps to resume. Does nothing to a playback or microphone session
+  /// (`isActive` / `isListening`): a story that plays here takes the session over (`activate`).
+  /// It doesn't wait for the engine's player to be the speaker's: the Cast session reports
+  /// before the handover to the speaker has finished, and a watch refused then would never be
+  /// asked for again. `onVolumeWatchActivated` tells when the quiet session really became
+  /// active, here or after a call, Siri or voice search gave it back.
   public func setVolumeWatch(_ on: Bool) async {
     wantsVolumeWatch = on
     _ = await runSessionOp { [self] in
@@ -140,6 +145,7 @@ import os
     do {
       try session.setVolumeWatchCategory()
       isWatchingVolume = try await session.setActive(true)
+      if isWatchingVolume { onVolumeWatchActivated?() }
     } catch {
       log.error("audio session activation for volume buttons failed: \(error)")
     }

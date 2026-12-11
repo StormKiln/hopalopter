@@ -101,6 +101,8 @@ public struct CastVolumeTraits: Sendable, Equatable {
   @ObservationIgnored private var lastSendAt: Date?
   @ObservationIgnored private var flushTask: Task<Void, Never>?
   @ObservationIgnored private var hideTask: Task<Void, Never>?
+  /// Something holds the popup up (VoiceOver's focus is on it).
+  @ObservationIgnored private var isPopupHeld = false
   @ObservationIgnored private let now: @MainActor () -> Date
   @ObservationIgnored private let sleep: Sleep
 
@@ -257,19 +259,27 @@ public struct CastVolumeTraits: Sendable, Equatable {
   /// The popup was touched: it stays another `popupHideDelay`.
   public func keepPopup() { restartHideTimer() }
 
+  /// Holds the popup up while VoiceOver's focus is on it (someone listening to it can't be
+  /// timed out); letting go starts the `popupHideDelay` again.
+  public func setPopupHeld(_ held: Bool) {
+    isPopupHeld = held
+    restartHideTimer()
+  }
+
   /// Hides the popup now (the user dismissed it, or it timed out).
   public func hidePopup() {
     hideTask?.cancel()
     hideTask = nil
+    isPopupHeld = false
     isPopupVisible = false
   }
 
   /// Hides the popup `popupHideDelay` after the last press or touch; not while a finger is on
-  /// the slider (letting go starts it again).
+  /// the slider (letting go starts it again), or while it is held.
   private func restartHideTimer() {
     hideTask?.cancel()
     hideTask = nil
-    guard isPopupVisible, !isAdjusting else { return }
+    guard isPopupVisible, !isAdjusting, !isPopupHeld else { return }
     hideTask = Task { [weak self, sleep] in
       try? await sleep(Self.popupHideDelay)
       guard !Task.isCancelled else { return }

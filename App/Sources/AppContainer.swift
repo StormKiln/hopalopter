@@ -77,6 +77,9 @@ import os
   @ObservationIgnored private var castController: CastController?
   @ObservationIgnored private var castVolumeHUD: CastVolumeHUD?
   @ObservationIgnored private var phoneVolume: PhoneVolumeObserver?
+  /// Counts the changes of whether the phone's volume is watched, so a slow one that finishes
+  /// after a newer one is ignored.
+  @ObservationIgnored private var volumeWatchGeneration = 0
 
   /// Launch work (catalog, first profile read) finished: screens can decide what to show.
   private(set) var isReady = false
@@ -275,6 +278,9 @@ import os
     cast.hooks = hooks
     castController = CastController(model: cast, volume: castVolume, bridge: castBridge)
     phoneVolume = PhoneVolumeObserver { [castVolume] in castVolume.phoneVolumeButtonPressed() }
+    // Activating the quiet session (also again after a call or voice search) can move the
+    // reported volume: that is not a press.
+    audio.session.onVolumeWatchActivated = { [weak self] in self?.phoneVolume?.rebaseline() }
     watchHardwareVolumeButtons()
     castVolumeHUD = CastVolumeHUD(
       model: castVolume, deviceName: { [weak self] in self?.cast.deviceName })
@@ -292,13 +298,12 @@ import os
         guard let self else { return }
         self.watchHardwareVolumeButtons()  // re-arm before awaiting, so no change is missed
         let wants = self.castVolume.wantsHardwareButtons
+        self.volumeWatchGeneration += 1
+        let generation = self.volumeWatchGeneration
         await self.audio.session.setVolumeWatch(wants)
-        // Once the session is active, so its activation isn't taken for a press.
-        if self.castVolume.wantsHardwareButtons {
-          self.phoneVolume?.start()
-        } else {
-          self.phoneVolume?.stop()
-        }
+        // A newer change has taken over while this waited: its outcome is the one that counts.
+        guard generation == self.volumeWatchGeneration else { return }
+        if wants { self.phoneVolume?.start() } else { self.phoneVolume?.stop() }
       }
     }
   }

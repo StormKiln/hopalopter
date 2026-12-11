@@ -6,105 +6,95 @@ import UIKit
 /// while casting (the system's own bar shows the phone's volume as usual).
 ///
 /// While the app is in front with a speaker connected (`CastVolumeModel.wantsHardwareButtons`)
-/// this holds a window above everything the app shows (sheets included). The window takes a
-/// touch only on the popup itself: everything else goes through to the app. A tap anywhere
-/// outside the popup also dismisses it (a recogniser on the app's own windows that doesn't
-/// interfere with the tap), and so does swiping the popup up.
+/// this holds a window above everything the app shows (sheets included), in the app's own
+/// window scene. The window takes a touch only on the popup; a touch anywhere else goes through
+/// to the app, and the window's hit test also dismisses the popup for it (`PopupTouchRouter`:
+/// no recogniser to install on the app's windows, and nothing that a keyboard or sheet window
+/// could be missing). Swiping the popup up dismisses it too.
 @MainActor final class CastVolumeHUD {
   private let model: CastVolumeModel
   private let deviceName: @MainActor () -> String?
   private var window: PopupWindow?
-  private let outsideTap = OutsideTap()
-  private var tappedWindows: [UIWindow] = []
 
   init(model: CastVolumeModel, deviceName: @escaping @MainActor () -> String?) {
     self.model = model
     self.deviceName = deviceName
-    outsideTap.onTap = { [weak model] in model?.hidePopup() }
+    // The app's window scene can change (it closes, another becomes the app's window). The
+    // HUD lives as long as the app, so the observers are never removed.
+    for name in [UIScene.didActivateNotification, UIScene.didDisconnectNotification] {
+      _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
+        [weak self] _ in
+        Task { @MainActor in self?.refresh() }
+      }
+    }
     observe()
   }
 
   private func observe() {
     withObservationTracking {
-      update(show: model.wantsHardwareButtons, popupVisible: model.isPopupVisible)
+      refresh()
     } onChange: { [weak self] in
       Task { @MainActor in self?.observe() }
     }
   }
 
-  private func update(show: Bool, popupVisible: Bool) {
-    if !show {
-      stopListeningForOutsideTaps()
+  /// Makes the window match the model: there while the app wants the buttons, in the app's
+  /// scene, gone otherwise.
+  private func refresh() {
+    guard model.wantsHardwareButtons, let scene = Self.appScene() else {
       window?.isHidden = true
       window = nil
       return
     }
-    if window == nil, let scene = Self.activeScene() {
-      let window = PopupWindow(windowScene: scene)
-      window.windowLevel = .alert + 1
-      window.backgroundColor = .clear
-      let host = UIHostingController(
-        rootView: CastVolumePopup(
-          model: model, deviceName: deviceName,
-          onFrame: { [weak window] in window?.popupFrame = $0 }
-        ).providesPalette())
-      host.view.backgroundColor = .clear
-      window.rootViewController = host
-      window.isHidden = false
-      self.window = window
-    }
-    if popupVisible { listenForOutsideTaps() } else { stopListeningForOutsideTaps() }
+    if window?.windowScene === scene { return }
+    window?.isHidden = true
+    let window = PopupWindow(windowScene: scene)
+    window.windowLevel = .alert + 1
+    window.backgroundColor = .clear
+    window.onOutsideTouch = { [weak model] in model?.hidePopup() }
+    let host = UIHostingController(
+      rootView: CastVolumePopup(
+        model: model, deviceName: deviceName,
+        onFrame: { [weak window] in window?.popupFrame = $0 }
+      ).providesPalette())
+    host.view.backgroundColor = .clear
+    window.rootViewController = host
+    window.isHidden = false
+    self.window = window
   }
 
-  /// A tap recogniser on the app's windows, other than ours: it sees every touch there without
-  /// taking it from the app (`cancelsTouchesInView` off, recognises alongside everything).
-  private func listenForOutsideTaps() {
-    guard tappedWindows.isEmpty, let scene = window?.windowScene else { return }
-    tappedWindows = scene.windows.filter { $0 !== window }
-    for other in tappedWindows { other.addGestureRecognizer(outsideTap.recognizer) }
-  }
-
-  private func stopListeningForOutsideTaps() {
-    for other in tappedWindows { other.removeGestureRecognizer(outsideTap.recognizer) }
-    tappedWindows = []
-  }
-
-  private static func activeScene() -> UIWindowScene? {
-    UIApplication.shared.connectedScenes
+  /// The scene that shows the app (`SingleWindow` picks it; a second iPad window is closed),
+  /// not just any scene that happens to be active.
+  private static func appScene() -> UIWindowScene? {
+    guard let primary = WindowRegistry.claims.primary else { return nil }
+    return UIApplication.shared.connectedScenes
       .compactMap { $0 as? UIWindowScene }
-      .first { $0.activationState == .foregroundActive }
+      .first { $0.session.persistentIdentifier == primary }
   }
 }
 
-/// Takes a touch only on the popup (`popupFrame`, set by the view); the rest shows through to
-/// whatever is below.
+/// Takes a touch only on the popup; the rest shows through to whatever is below, and the first
+/// sight of each such touch asks for the popup to go.
 private final class PopupWindow: UIWindow {
-  var popupFrame: CGRect = .zero
+  var onOutsideTouch: () -> Void = {}
+  private var router = PopupTouchRouter()
+
+  /// Where the popup is in the window (zero when it isn't showing), set by the view.
+  var popupFrame: CGRect {
+    get { router.popupFrame }
+    set { router.popupFrame = newValue }
+  }
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    guard popupFrame.contains(point) else { return nil }
-    return super.hitTest(point, with: event)
+    let touch = event.flatMap { $0.type == .touches ? $0.timestamp : nil }
+    switch router.route(at: point, timestamp: touch) {
+    case .popup: return super.hitTest(point, with: event)
+    case .passThrough: return nil
+    case .dismiss:
+      onOutsideTouch()
+      return nil
+    }
   }
-}
-
-/// Sees taps on the app's windows without interfering with them.
-@MainActor private final class OutsideTap: NSObject, UIGestureRecognizerDelegate {
-  var onTap: () -> Void = {}
-  private(set) lazy var recognizer: UITapGestureRecognizer = {
-    let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
-    tap.cancelsTouchesInView = false
-    tap.delaysTouchesBegan = false
-    tap.delaysTouchesEnded = false
-    tap.delegate = self
-    return tap
-  }()
-
-  @objc private func tapped() { onTap() }
-
-  nonisolated func gestureRecognizer(
-    _ gestureRecognizer: UIGestureRecognizer,
-    shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
-  ) -> Bool { true }
 }
 
 /// A card at the top of the screen with the speaker's volume: the slider, and mute if the
@@ -118,6 +108,9 @@ private struct CastVolumePopup: View {
   @Environment(\.palette) private var palette
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dynamicTypeSize) private var typeSize
+  /// Which part of the card VoiceOver is on, if any.
+  private enum Focus { case mute, slider }
+  @AccessibilityFocusState private var focus: Focus?
 
   var body: some View {
     VStack {
@@ -129,22 +122,44 @@ private struct CastVolumePopup: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .animation(.easeInOut(duration: 0.2), value: model.isPopupVisible)
-    // VoiceOver can't see a card that comes and goes: say the volume on each press.
-    .onChange(of: model.popupToken) {
-      UIAccessibility.post(notification: .announcement, argument: model.accessibilityValue)
+    // VoiceOver can't see a card that comes and goes: when it comes, move VoiceOver onto the
+    // slider and say what it is. Later presses don't repeat it.
+    .onChange(of: model.isPopupVisible) { _, visible in
+      if visible {
+        announceAppearance()
+      } else {
+        focus = nil
+      }
     }
+    // The card waits for VoiceOver to leave it.
+    .onChange(of: focus) { model.setPopupHeld(focus != nil) }
+  }
+
+  private func announceAppearance() {
+    guard UIAccessibility.isVoiceOverRunning else { return }
+    focus = .slider
+    let text = "Speaker volume \(model.accessibilityValue), adjustable"
+    let announcement = NSMutableAttributedString(string: text)
+    // Queued behind the focus change's own speech, not over it.
+    announcement.addAttribute(
+      .accessibilitySpeechQueueAnnouncement, value: true,
+      range: NSRange(location: 0, length: announcement.length))
+    UIAccessibility.post(notification: .announcement, argument: announcement)
   }
 
   private var track: some View {
     CastVolumeTrack(
       volume: model, label: "Volume on \(deviceName() ?? "speaker")",
-      identifier: "castvolume.slider")
+      identifier: "castvolume.slider"
+    )
+    .accessibilityFocused($focus, equals: .slider)
   }
 
   private var mute: some View {
     Group {
       if model.traits.supportsMuting {
         CastMuteButton(volume: model, tint: palette.ink, identifier: "castvolume.mute")
+          .accessibilityFocused($focus, equals: .mute)
       } else {
         Image(systemName: "speaker.fill")
           .font(.system(size: 16, weight: .semibold))
