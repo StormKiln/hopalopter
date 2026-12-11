@@ -274,11 +274,11 @@ private func waitUntil(_ cond: @MainActor () -> Bool) async {
     #expect(server.syncRequests.map { $0.ops.map(\.wireType) } == [["listen"], ["favourite"]])
     #expect(try await d.pending().isEmpty)
     #expect(try await d.outbox.quarantinedCount() == 0)
-    // Now known: the next heart goes in one request.
+    // Every run asks again first (the backend may have been rolled back): a request without
+    // hearts, then the heart.
     try await d.outbox.append(heart("ep2", device: d.deviceId))
     await d.engine.syncNow()
-    #expect(server.syncRequests.last?.ops.map(\.wireType) == ["favourite"])
-    #expect(server.syncRequests.count == 3)
+    #expect(server.syncRequests.dropFirst(2).map { $0.ops.map(\.wireType) } == [[], ["favourite"]])
   }
 
   @Test func legacyBackendNeverSeesAFavouriteAndTheRestStillSyncs() async throws {
@@ -324,6 +324,36 @@ private func waitUntil(_ cond: @MainActor () -> Bool) async {
     await d.engine.syncNow()
     #expect(server.feedCount == 1)
     #expect(try await d.pending().count == 150)
+  }
+
+  @Test func aBackendRolledBackBetweenRunsStillHoldsNewHearts() async throws {
+    let server = FakeSyncServer()
+    let d = Device(server)
+    await d.engine.syncNow()  // learns `favourite`
+    server.legacy = true  // rolled back
+    try await d.outbox.append(heart("ep1", device: d.deviceId))
+    await d.engine.syncNow()
+    #expect(try await d.outbox.quarantinedCount() == 0)
+    #expect(try await d.pending().map(\.wireType) == ["favourite"])
+    #expect(server.syncRequests.allSatisfy { !$0.ops.contains { $0.wireType == "favourite" } })
+  }
+
+  @Test func aBackendRolledBackMidRunHoldsTheRefusedHeartInsteadOfQuarantiningIt() async throws {
+    let server = FakeSyncServer()
+    // The run's first request learns `favourite`; the backend is rolled back before the second.
+    server.beforeSync { if $0 == 1 { server.legacy = true } }
+    let d = Device(server)
+    try await d.outbox.append(listen("ep1", device: d.deviceId))
+    try await d.outbox.append(heart("ep1", device: d.deviceId))
+    await d.engine.syncNow()
+    #expect(try await d.outbox.quarantinedCount() == 0)
+    #expect(try await d.pending().map(\.wireType) == ["favourite"])
+    #expect(d.engine.status == .idle(lastSyncedAt: EngineClock().date))
+    // Upgraded again: the held heart goes out.
+    server.legacy = false
+    await d.engine.syncNow()
+    #expect(try await d.pending().isEmpty)
+    #expect(try await d.outbox.quarantinedCount() == 0)
   }
 
   @Test func aServerThatNamesTheOpButRefusesItQuarantinesOnlyThatOp() async throws {

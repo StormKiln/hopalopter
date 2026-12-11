@@ -66,13 +66,17 @@ public final class FavouritesService {
   }
 
   /// Reloads every live profile's hearts from the store (after a sync or a profile change).
+  /// Runs in turn with the writes, so a heart set while it reads is never overwritten by the
+  /// older snapshot.
   public func refresh() async throws {
-    var next: [String: Set<String>] = [:]
-    for profile in try await store.profiles() {
-      let hearts = try await store.favourites(profileId: profile.id)
-      next[profile.id] = Set(hearts.map(\.episodeId))
+    try await serialised {
+      var next: [String: Set<String>] = [:]
+      for profile in try await self.store.profiles() {
+        let hearts = try await self.store.favourites(profileId: profile.id)
+        next[profile.id] = Set(hearts.map(\.episodeId))
+      }
+      self.hearted = next
     }
-    hearted = next
   }
 
   // MARK: Writes

@@ -187,10 +187,12 @@ use `unicodeScalars.count` (not `String.count`). Strings must not contain surrog
   `ops`. Persist the new cursor only after the changes it covers have been applied locally.
 - **Hold back new op types.** Do not upload a type added after the first release (today
   `favourite`) until a `/sync` response lists it in `opTypes`; keep such ops queued, not
-  quarantined. The first `/sync` of a launch therefore goes without them (an empty upload is
-  fine) and they follow once the response names the type. A response without `opTypes` means
-  the backend predates them: keep holding. Reset what was learned when pairing again or
-  disconnecting.
+  quarantined. Forget what `opTypes` said at the start of every sync run (the backend may have
+  been rolled back), so the first `/sync` of a run goes without them (an empty upload is fine)
+  and they follow once the response names the type. A response without `opTypes` means the
+  backend predates them: keep holding. If a backend refuses such an op with `invalid_op`
+  anyway, forget `opTypes` and ask once more before quarantining it; quarantine only if the
+  backend names the type again and still refuses the op.
 - **Upload cap.** Send at most 100 ops per request (the server accepts 500).
 - **Audio key.** Take `audioKey` from every successful `/sync` and replace the stored key.
 - **Server-originated ops.** Never re-queue ops that arrived in `changes` into the outbox.

@@ -46,8 +46,10 @@ public struct StuckOp: Equatable, Sendable {
 ///
 /// Ops of a type in `gatedOpTypes` are held back (left queued, not quarantined) until the server
 /// has named the type in a `/sync` response, so a build that sends favourites can never have one
-/// refused by a backend that predates them. The first request of a launch therefore goes without
-/// them, and they follow in the next request once the response names the type.
+/// refused by a backend that predates them. What the server said is forgotten at the start of
+/// every run (it may have been rolled back), so each run's first request goes without them and
+/// they follow in the next request once the response names the type. If a backend refuses one
+/// anyway, the engine asks again once before it quarantines the op.
 @MainActor @Observable public final class SyncEngine {
   public static let uploadBatch = 100
   public static let maxAttempts = 5
@@ -91,7 +93,8 @@ public struct StuckOp: Equatable, Sendable {
   @ObservationIgnored private var pendingRemoteChanges = false
   @ObservationIgnored private var pendingEndpoint: ContentEndpoint?
   /// `opTypes` of the last `/sync` response (nil: not heard yet, or an older backend that does
-  /// not say). Per engine and never saved: each launch learns it from its first request.
+  /// not say). Never saved and forgotten at the start of every run (`exchange`), so a backend
+  /// that was rolled back is never trusted on what it said earlier.
   @ObservationIgnored private var serverOpTypes: Set<String>?
 
   public init(
@@ -291,6 +294,8 @@ public struct StuckOp: Equatable, Sendable {
     var c = start
     var needFeed = true  // the first request always reads the feed
     var failures = 0
+    var reprobed = false  // a gated op was refused once: ask the backend again before blaming it
+    serverOpTypes = nil
     while true {
       try Task.checkCancellation()
       let held = Self.gatedOpTypes.subtracting(serverOpTypes ?? [])
@@ -317,6 +322,15 @@ public struct StuckOp: Equatable, Sendable {
         // It stays at the head of the queue: report it so a grown-up can reconnect the device.
         if code == "device_mismatch" && batch[index].op.deviceId == c.deviceId {
           throw RunError.stuck(StuckOp(seq: batch[index].seq, code: code))
+        }
+        // A gated op may have been refused because the backend lost the type (rolled back since
+        // it last said): forget what it said and hold the op until a response names the type
+        // again. Only if it still names the type and refuses the op again is the op at fault.
+        if Self.gatedOpTypes.contains(batch[index].op.wireType), !reprobed {
+          reprobed = true
+          serverOpTypes = nil
+          needFeed = true
+          continue
         }
         try await outbox.quarantine(seq: batch[index].seq)
         continue

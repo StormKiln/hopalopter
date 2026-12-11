@@ -199,6 +199,23 @@ private let index = CatalogIndex(
     #expect(rig.service.favourites(for: "ivy", in: index).isEmpty)
   }
 
+  @Test func aHeartSetWhileRefreshIsReadingIsNotOverwrittenByTheOlderSnapshot() async throws {
+    let store = SlowProfilesStore(delay: .milliseconds(200))
+    let outbox = InMemoryOutbox()
+    let service = FavouritesService(
+      store: store, outbox: outbox, deviceId: "dev-1", clock: TickClock())
+    try await store.upsert(
+      Profile(
+        id: "ivy", name: "Ivy", avatar: Avatar(symbol: "star", colorHex: "#FFAA00"), sortOrder: 0,
+        updatedAt: Date(timeIntervalSince1970: 1), deviceId: "a", deleted: false))
+    let reading = Task { @MainActor in try await service.refresh() }
+    try await Task.sleep(for: .milliseconds(50))  // the refresh is now inside the slow read
+    try await service.set(true, episodeId: "a1", for: ["ivy"])
+    try await reading.value
+    #expect(service.isFavourite("a1", for: "ivy"))
+    #expect(try await store.favourite(profileId: "ivy", episodeId: "a1")?.isFavourite == true)
+  }
+
   @Test func changesAreObservable() async throws {
     let rig = Rig()
     let changed = Flag()
@@ -228,4 +245,36 @@ private final class Flag: @unchecked Sendable {
   private var flag = false
   var value: Bool { lock.withLock { flag } }
   func set() { lock.withLock { flag = true } }
+}
+
+/// An `InMemoryFamilyStore` whose `favourites(profileId:)` answers with what it held when asked,
+/// but late: a refresh is then holding an older snapshot while other writes land.
+private actor SlowProfilesStore: FamilyStore {
+  let inner = InMemoryFamilyStore()
+  let delay: Duration
+  init(delay: Duration) { self.delay = delay }
+
+  func profiles() async throws -> [Profile] { try await inner.profiles() }
+  func upsert(_ p: Profile) async throws { try await inner.upsert(p) }
+  func progress(profileId: String, episodeId: String) async throws -> EpisodeProgress? {
+    try await inner.progress(profileId: profileId, episodeId: episodeId)
+  }
+  func upsert(_ p: EpisodeProgress) async throws { try await inner.upsert(p) }
+  func state(profileId: String) async throws -> ProfileState? {
+    try await inner.state(profileId: profileId)
+  }
+  func upsert(_ s: ProfileState) async throws { try await inner.upsert(s) }
+  func favourite(profileId: String, episodeId: String) async throws -> Favourite? {
+    try await inner.favourite(profileId: profileId, episodeId: episodeId)
+  }
+  func setFavourite(_ f: Favourite) async throws { try await inner.setFavourite(f) }
+  func favourites(profileId: String) async throws -> [Favourite] {
+    let snapshot = try await inner.favourites(profileId: profileId)
+    try await Task.sleep(for: delay)
+    return snapshot
+  }
+  func insert(_ e: ListenEvent) async throws { try await inner.insert(e) }
+  func listenCount(profileId: String, episodeId: String) async throws -> Int {
+    try await inner.listenCount(profileId: profileId, episodeId: episodeId)
+  }
 }
