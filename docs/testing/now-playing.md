@@ -37,8 +37,7 @@ sidebar.
    "Open player").
 8. **iPad (split layout).** Repeat 1, 2 and 7 on an iPad (or a regular-width window): the sidebar
    selects Home, and the detail column shows the collection on the season, scrolled to the story.
-   (Known, and not from this change: on iPad the mini player card disappears under any pushed
-   collection, e.g. one opened from a Home tile.)
+   The mini player card stays at the foot of the detail column on the pushed collection too.
 9. **VoiceOver and Voice Control.** The link is read as a button: "Go to Season 3 of Legends of
    Magic Woods, story 10 playing". Double-tap goes to the season. With Voice Control, "Tap Go to
    Season" and "Tap" plus the link's words work.

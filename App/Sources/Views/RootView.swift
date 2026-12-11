@@ -176,6 +176,9 @@ struct MainView: View {
     var text: String
     var count: Int
   }
+  /// Where the iPad's detail column starts, so the mini player card sits centred under it
+  /// rather than across the sidebar too.
+  @State private var detailMinX: CGFloat = 0
   @Namespace private var playerNamespace
 
   init(start: Start) {
@@ -269,20 +272,28 @@ struct MainView: View {
     } detail: {
       stack(for: section)
         .id(section)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-          if app.nowPlaying.hasStory {
-            MiniPlayerView(namespace: playerNamespace, style: .card)
-              .padding(.horizontal, 12)
-              .padding(.bottom, 8)
-              .frame(maxWidth: 640)
-              .transition(
-                reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-          }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: {
+          detailMinX = $0
         }
-        .animation(
-          reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85),
-          value: app.nowPlaying.hasStory)
     }
+    // On the split view, not on the detail column: a screen pushed in the detail column is
+    // hosted by the split view's own navigation controller, outside anything the column's
+    // content declares, so an inset there is lost under every pushed screen. Here it is one
+    // card for every screen of every section, and it insets all their scroll views.
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if app.nowPlaying.hasStory {
+        MiniPlayerView(namespace: playerNamespace, style: .card)
+          .padding(.horizontal, 12)
+          .padding(.bottom, 8)
+          .frame(maxWidth: 640)
+          .frame(maxWidth: .infinity)
+          .padding(.leading, detailMinX)
+          .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+      }
+    }
+    .animation(
+      reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85),
+      value: app.nowPlaying.hasStory)
     .tint(palette.ink)
   }
 

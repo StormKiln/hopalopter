@@ -287,6 +287,75 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(locked.waitForExistence(timeout: 5), "Lock did not lock again")
   }
 
+  /// Taps Stories' tile for the fixture's collection, pushing it onto Stories' stack.
+  private func pushCollectionFromStories(_ app: XCUIApplication) {
+    selectSection(app, "Stories")
+    let tile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test Tales'")).firstMatch
+    XCTAssertTrue(tile.waitForExistence(timeout: 5), "Stories has no collection tile")
+    tile.tap()
+    XCTAssertTrue(
+      element(app, "collection.title").waitForExistence(timeout: 5), "the collection did not open")
+  }
+
+  /// The mini player stays on screen when a collection is pushed (on iPad it used to vanish
+  /// under any pushed screen), and still opens Now Playing from there.
+  func testMiniPlayerStaysOnAPushedCollection() {
+    let app = launch()
+    chooseListeners(app)
+    startFirstStory(app)
+    pushCollectionFromStories(app)
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 5), "the mini player is gone")
+    XCTAssertTrue(mini.isHittable, "the mini player is not hittable on the pushed collection")
+    // The other sections show it too, on their own screens.
+    for section in ["Family", "Home"] {
+      selectSection(app, section)
+      XCTAssertTrue(mini.waitForExistence(timeout: 5), "the mini player is gone from \(section)")
+      XCTAssertTrue(mini.isHittable, "the mini player is not hittable on \(section)")
+    }
+    mini.tap()
+    XCTAssertTrue(element(app, "nowplaying.title").waitForExistence(timeout: 5))
+  }
+
+  /// Switches section: the tab bar on iPhone, the sidebar on iPad.
+  private func selectSection(_ app: XCUIApplication, _ name: String) {
+    let tab = app.tabBars.buttons[name]
+    let row = app.cells.staticTexts[name]
+    if tab.exists {
+      tab.tap()
+    } else {
+      XCTAssertTrue(row.waitForExistence(timeout: 5), "no \(name) in the sidebar")
+      row.tap()
+    }
+  }
+
+  /// iPad: the pushed collection's last row scrolls to above the mini player card instead of
+  /// ending underneath it. (On iPhone the system's tab bar accessory does the insetting.)
+  func testLastRowClearsTheMiniPlayerCardOnIPad() throws {
+    try XCTSkipUnless(
+      UIDevice.current.userInterfaceIdiom == .pad, "the floating card is iPad-only")
+    // Larger text makes the five rows taller than the screen, so the list has to scroll.
+    let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+    chooseListeners(app)
+    startFirstStory(app)
+    pushCollectionFromStories(app)
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 5), "the mini player is gone")
+    let last = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Story 5, '")).firstMatch
+    var swipes = 0
+    // The list is lazy: the last row isn't there until the page has scrolled to it.
+    while !(last.exists && last.isHittable), swipes < 8 {
+      app.swipeUp()
+      swipes += 1
+    }
+    // A few more, to be sure the list is at its end.
+    app.swipeUp()
+    app.swipeUp()
+    XCTAssertTrue(last.isHittable, "cannot reach the last story")
+    XCTAssertLessThanOrEqual(
+      last.frame.maxY, mini.frame.minY, "the last row ends under the mini player card")
+  }
+
   /// Opens Now Playing on the first story of the fixture.
   private func openNowPlaying(_ app: XCUIApplication) {
     chooseListeners(app)
@@ -366,11 +435,8 @@ final class SmokeTests: XCTestCase {
     let number = try storyNumber(inLink: link)
     link.tap()
     assertShowsTheStoryInItsCollection(app, number: number)
-    // The player is still there, in the mini player. (Not checked on iPad: its mini player
-    // disappears under any pushed collection, with or without this link.)
-    if app.tabBars.firstMatch.exists {
-      XCTAssertTrue(element(app, "mini.title").waitForExistence(timeout: 5))
-    }
+    // The player is still there, in the mini player.
+    XCTAssertTrue(element(app, "mini.title").waitForExistence(timeout: 5))
   }
 
   /// Started on Family with the last story playing from another tab: the link goes to Home and
