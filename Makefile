@@ -1,4 +1,4 @@
-.PHONY: config-pull content-import app-icon app-generate app-build app-check-plist app-build-release app-test app-test-one app-devcontent app-devfixture app-uitestfixture app-run kit-test kit-lint
+.PHONY: config-pull content-import app-icon app-generate app-build app-check-plist app-build-release app-test app-test-ci app-test-one app-sim-info app-sim-boot ci-app-tools app-devcontent app-devfixture app-uitestfixture app-run kit-test kit-lint
 
 # Any installed iOS 27 simulator works (`xcrun simctl list devices available`).
 SIM ?= iPhone 17
@@ -74,8 +74,40 @@ app-build-release: app-generate $(if $(filter 1,$(RELEASE_REQUIRE_HOSTS)),config
 	@if [ "$(RELEASE_REQUIRE_HOSTS)" = 1 ]; then scripts/check-release-hosts.sh "$(APP_RELEASE_PRODUCT)/Info.plist"; fi
 	@echo "Release app is free of DevContent, UITestContent, DevContentEndpointProvider, the fake speech recogniser and ATS exceptions"
 
-app-test: app-generate app-uitestfixture
-	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING)
+# Extra xcodebuild arguments for app-test (e.g. APP_TEST_FLAGS='-parallel-testing-enabled NO').
+APP_TEST_FLAGS ?=
+app-test: app-generate app-uitestfixture app-sim-info
+	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) $(APP_TEST_FLAGS)
+
+# CI: the UI tests with one retry of a failed test (the accessibility audit's "Contrast failed"
+# flake; a test must fail twice to fail the run, assertions are unchanged) and a result bundle
+# (build/app-test.xcresult) for the failure artifact. xcodebuild refuses an existing bundle path.
+app-test-ci: app-sim-boot
+	rm -rf build/app-test.xcresult
+	$(MAKE) app-test APP_TEST_FLAGS="-retry-tests-on-failure -test-iterations 2 -resultBundlePath build/app-test.xcresult"
+
+# The simulator the app targets resolve to (SIM, SIM_OS: override either), and what is installed.
+# Fails early with a clear message when no iOS 27 runtime exists (SIM_OS empty).
+app-sim-info:
+	@test -n "$(SIM_OS)" || { echo "No iOS 27 simulator runtime installed (xcrun simctl list runtimes); set SIM_OS" >&2; exit 2; }
+	@echo "Destination: $(APP_DEST)"
+	@xcrun simctl list devices available | grep -E -- '^-- iOS|$(SIM)' || true
+	@xcrun simctl list devices available | grep -q -F "$(SIM) (" || { echo "No available simulator named '$(SIM)': set SIM" >&2; exit 2; }
+
+# Boots the simulator the tests target and waits until it has finished booting. On the hosted
+# runner a cold simulator made the first UI test fail to start ("Timed out waiting for AX loaded
+# notification", "Failed to launch") before any test ran; xcodebuild then found it already up.
+app-sim-boot: app-sim-info
+	@udid=$$(xcrun simctl list devices available | awk -v hdr="-- iOS $(SIM_OS) --" -v name="$(SIM)" \
+		'$$0==hdr{on=1;next} /^-- /{on=0} on && index($$0,"    " name " (")==1 {match($$0,/\([0-9A-F-]{36}\)/); print substr($$0,RSTART+1,RLENGTH-2); exit}'); \
+	test -n "$$udid" || { echo "No '$(SIM)' on iOS $(SIM_OS) to boot" >&2; exit 2; }; \
+	echo "Booting $(SIM) (iOS $(SIM_OS)) $$udid"; \
+	xcrun simctl bootstatus "$$udid" -b
+
+# Tools the app targets need that the hosted macOS runner lacks (XcodeGen; ffmpeg for the UI test
+# fixture). uv comes from astral-sh/setup-uv in CI. Idempotent.
+ci-app-tools:
+	HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen ffmpeg
 
 # One UI test class or method: make app-test-one ONLY=SmokeTests/testSelectListenPlayNext
 app-test-one: app-generate app-uitestfixture

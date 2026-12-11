@@ -33,11 +33,17 @@ final class SmokeTests: XCTestCase {
   /// (ink and inkSoft on every surface, and `TintPlan` on any cover tint).
   private static let contrastFalsePositives: [String: Set<String>] = [
     "Who's listening": ["Ivy", "Theo"],
-    "Home": ["1", "Test Tales", "1 season"],
+    "Home": ["1", "Test Tales", "1 season", "Collections"],
     "Collection": ["1 season"],
     "Now Playing": ["Ivy and Theo", "AirPlay"],
     // A big-cover tile is one element: the cover picture and the title under it.
     "Voice results": ["Doggie Falls in Love", "Doggie\u{2019}s Magic Wand"],
+    // Added after the hosted CI simulator (Xcode 27.2, iOS 27.2) reported them, and only there
+    // (Actions run 48865329729, artifact app-test-xcresult): both element screenshots show dark
+    // text on the pale background (Home's "Collections" heading is `ink`, Search's result
+    // subtitle is `inkSoft`), and MWPKit's ContrastTests measure ink and inkSoft at 4.5:1 or
+    // better on every surface. The audit averages the element's frame, gradient and blur included.
+    "Search": ["Tests \u{00B7} Season 1 \u{00B7} Story 2"],
   ]
 
   /// Runs the accessibility audit; any issue fails unless it is a known false positive:
@@ -83,6 +89,23 @@ final class SmokeTests: XCTestCase {
         if type == .dynamicType, screen == "Now Playing", let frame = element?.frame,
           frame.minY >= self.element(app, "nowplaying.cast").frame.minY - 1
         {
+          return true
+        }
+        // Now Playing, Dynamic Type, and the audit cannot hand back the element at all (nil, empty
+        // label). On the hosted CI simulator (Xcode 27.2, iOS 27.2) the audit raised exactly this on
+        // Now Playing in two runs of testAccessibilityAudits and one of
+        // testNowPlayingShowsTheStoryDescription, with the detail "User will not be able to change
+        // the font size of this SwiftUI.AccessibilityNode" and XCUI failing to re-find the node
+        // ("Find the Any (Descendant with identity binding to AX element ...)" retried, then
+        // dropped). Locally the same test passes. It is the nondeterminism the tiles note above
+        // describes, here with the node unresolvable, so nothing about it can be checked: only
+        // fixed-size SF Symbol icons (hidden from VoiceOver) are left on this screen, the texts
+        // all scale. Evidence: StormKiln/hopalopter Actions run 48857176055 (artifact
+        // app-test-xcresult). Only this case: a Dynamic Type issue with an element is still checked.
+        if type == .dynamicType, screen == "Now Playing", element == nil {
+          XCTContext.runActivity(
+            named: "[\(screen)] ignored: \(issue.compactDescription) (audit gave no element)"
+          ) { _ in }
           return true
         }
         // Name the screen and element in the test log; the audit then reports the failure.
@@ -162,6 +185,42 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(element(app, "nowplaying.title").waitForExistence(timeout: 5))
   }
 
+  /// The fixture stories last 30 s and playback moves on to the next one, so on a slow runner the
+  /// story a test started may be over by the time it follows a link (CI run 48865329729: story 2
+  /// was "Now playing" when the season link was followed). Tests that go to the playing story
+  /// pause first and then ask which story that is.
+  private static let fixtureTitles = [
+    "The Lantern Path", "The Quiet Pond", "The Sleepy Fox", "Doggie Falls in Love",
+    "Doggie\u{2019}s Magic Wand",
+  ]
+
+  /// Pauses from Now Playing (waits until the button says Play).
+  private func pauseNowPlaying(_ app: XCUIApplication) {
+    let play = app.buttons["nowplaying.play"]
+    XCTAssertTrue(play.waitForExistence(timeout: 5))
+    if play.label == "Pause" { play.tap() }
+    let paused = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == 'Play'"), object: play)
+    XCTAssertEqual(XCTWaiter().wait(for: [paused], timeout: 10), .completed, "did not pause")
+  }
+
+  /// Pauses from the mini player (its button is labelled Pause while a story plays).
+  private func pauseFromMiniPlayer(_ app: XCUIApplication) {
+    let pause = app.buttons["Pause"].firstMatch
+    XCTAssertTrue(pause.waitForExistence(timeout: 5), "nothing is playing")
+    pause.tap()
+    waitForDisappearance(pause)
+  }
+
+  /// The story number the Now Playing season link names ("Go to Test Tales, story 3 playing").
+  private func storyNumber(inLink link: XCUIElement) throws -> Int {
+    let prefix = "Go to Test Tales, story "
+    let suffix = " playing"
+    XCTAssertTrue(
+      link.label.hasPrefix(prefix) && link.label.hasSuffix(suffix), "link: \(link.label)")
+    return try XCTUnwrap(Int(link.label.dropFirst(prefix.count).dropLast(suffix.count)))
+  }
+
   /// The story's collection is on screen (Home's stack), on its season, with the story's row
   /// highlighted: what "Go to Season" leads to. The fixture has one collection with one season,
   /// so the link names only the collection; which season opens is covered by MWPKit's tests.
@@ -188,15 +247,16 @@ final class SmokeTests: XCTestCase {
 
   /// Under the title, "Test Tales · Story 1 ›" names where the story lives; tapping it closes
   /// Now Playing and opens that collection, on the story's season, with the story in view.
-  func testNowPlayingSeasonLinkOpensTheCollection() {
+  func testNowPlayingSeasonLinkOpensTheCollection() throws {
     let app = launch()
     openNowPlaying(app)
+    pauseNowPlaying(app)
     let link = app.buttons["nowplaying.season"]
     XCTAssertTrue(link.waitForExistence(timeout: 5), "Now Playing has no season link")
     // One season: only the collection is named, and the story's number.
-    XCTAssertEqual(link.label, "Go to Test Tales, story 1 playing")
+    let number = try storyNumber(inLink: link)
     link.tap()
-    assertShowsTheStoryInItsCollection(app)
+    assertShowsTheStoryInItsCollection(app, number: number)
     // The player is still there, in the mini player. (Not checked on iPad: its mini player
     // disappears under any pushed collection, with or without this link.)
     if app.tabBars.firstMatch.exists {
@@ -207,7 +267,7 @@ final class SmokeTests: XCTestCase {
   /// Started on Family with the last story playing from another tab: the link goes to Home and
   /// scrolls to the story. With larger text the five rows are taller than the screen, so the
   /// last one is under the tab bar until the list has moved.
-  func testSeasonLinkScrollsToTheLastStoryFromAnotherTab() {
+  func testSeasonLinkScrollsToTheLastStoryFromAnotherTab() throws {
     let app = launch([
       "-StartScreen", "family",
       "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL",
@@ -234,25 +294,33 @@ final class SmokeTests: XCTestCase {
     app.tabBars.buttons["Family"].tap()
     XCTAssertFalse(element(app, "collection.title").exists, "still on the collection")
     mini.tap()
+    pauseNowPlaying(app)
     let link = app.buttons["nowplaying.season"]
     XCTAssertTrue(link.waitForExistence(timeout: 5))
-    XCTAssertEqual(link.label, "Go to Test Tales, story 5 playing")
+    // The last story: nothing follows it, so it is still the one playing.
+    let number = try storyNumber(inLink: link)
+    XCTAssertEqual(number, 5, "link: \(link.label)")
     link.tap()
-    assertShowsTheStoryInItsCollection(app, number: 5)
+    assertShowsTheStoryInItsCollection(app, number: number)
   }
 
   /// The mini player's menu does the same: touch and hold, then "Go to Collection" (a collection
   /// with several seasons says "Go to Season").
-  func testMiniPlayerMenuGoesToTheStorysCollection() {
+  func testMiniPlayerMenuGoesToTheStorysCollection() throws {
     let app = launch()
     chooseListeners(app)
     startFirstStory(app)
     let mini = element(app, "mini.title")
+    pauseFromMiniPlayer(app)
+    // Which fixture story is playing now (see fixtureTitles).
+    let number = try XCTUnwrap(
+      Self.fixtureTitles.firstIndex { mini.label.contains($0) }.map { $0 + 1 },
+      "mini player: \(mini.label)")
     mini.press(forDuration: 1.2)
     let item = app.buttons["Go to Collection"]
     XCTAssertTrue(item.waitForExistence(timeout: 5), "the mini player has no menu")
     item.tap()
-    assertShowsTheStoryInItsCollection(app)
+    assertShowsTheStoryInItsCollection(app, number: number)
   }
 
   /// Both route tiles are real buttons: a tap reaches their action (the DEBUG probe lists what

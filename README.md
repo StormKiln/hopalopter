@@ -73,5 +73,13 @@ ONLY=testDevice1PairsPlaysAndSyncs` against a running `make backend-local`.
 
 ## CI
 
-CI runs `core-test`, `core-lint`, `kit-test` and `kit-lint` on the hosted macOS runner. It cannot
-build the app (`app-build` / `app-test`) until the hosted runner has Xcode 27; those run locally.
+CI (`.github/workflows/ci.yml`) has four jobs, all through Makefile targets:
+
+- `core` (macOS, default Xcode): `core-test`, `core-lint`, `kit-test`, `kit-lint`.
+- `app` (the `xcode-27` runner label: Xcode 27.2, iOS 27 simulators), in sequence: `app-build`,
+  `app-build-release` (no API host needed: `RELEASE_REQUIRE_HOSTS` stays 0), `app-test-ci` (the UI
+  tests; a failed test is retried once for the accessibility audit's contrast flake, and the
+  `.xcresult` is uploaded when the job fails). Override `SIM` / `SIM_OS` to pick another simulator.
+- `backend` and `infra` (Linux).
+
+The signed TestFlight archive stays local (`docs/release.md`).
