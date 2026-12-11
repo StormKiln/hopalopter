@@ -25,13 +25,13 @@ import Testing
 
   @Test func playsTheListInOrderFromZeroThenStopsAfterTheLastStory() async throws {
     let h = try await Harness()
-    // Saved places must not matter: a list plays every story from 0:00.
-    for id in [s2e01, e01, e02] { try await h.seed(a, id, 300) }
+    // Saved places don't matter after the first story: the rest of the list plays from 0:00.
+    for id in [e01, e02] { try await h.seed(a, id, 300) }
     await start(h, [s2e01, e01, e02])
     #expect(h.engine.current?.id == s2e01)
     #expect(h.player.loads.last?.startAt == 0)
     #expect(h.engine.isPlaying)
-    #expect(try await h.saved(a, s2e01) == 0)
+    #expect(try await h.saved(a, s2e01) == nil)
 
     await h.send(.time(500), .ended)
     #expect(h.engine.current?.id == e01)
@@ -53,6 +53,36 @@ import Testing
     #expect(h.engine.lastError == nil)
     for id in [s2e01, e01, e02] { #expect(try await h.listens(a, id) == 1) }
     #expect(try await h.listens(a, t01) == 0)
+  }
+
+  /// The first story is chosen like a story picked in the library: it resumes.
+  @Test func aHalfHeardFirstStoryResumesWhereItWasLeft() async throws {
+    let h = try await Harness()
+    try await h.seed(a, s2e01, 300)
+    try await h.seed(a, e01, 200)
+    await start(h, [s2e01, e01, e02])
+    #expect(h.engine.current?.id == s2e01)
+    #expect(h.player.loads.last?.startAt == 300)
+    #expect(h.engine.position == 300)
+    #expect(try await h.saved(a, s2e01) == 300)  // not flushed back to 0:00
+
+    // The next story still starts at 0:00, over its saved place.
+    await h.engine.next()
+    #expect(h.player.loads.last?.startAt == 0)
+    #expect(try await h.saved(a, e01) == 0)
+  }
+
+  @Test func aFirstStoryHeardToItsEndStartsFromZeroAndTheEarliestListenerWins() async throws {
+    let h = try await Harness()
+    try await h.seed(a, s2e01, 598)  // within the finished threshold of its 600 s
+    await start(h, [s2e01, e01])
+    #expect(h.player.loads.last?.startAt == 0)
+
+    let other = try await Harness()
+    try await other.seed(a, s2e01, 400)
+    try await other.seed(b, s2e01, 150)
+    await start(other, [s2e01, e01], listeners: [a, b])
+    #expect(other.player.loads.last?.startAt == 150)
   }
 
   @Test func nextOnTheLastItemStartsNothingAndShowsNoError() async throws {

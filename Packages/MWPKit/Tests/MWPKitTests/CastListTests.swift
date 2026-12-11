@@ -134,7 +134,6 @@ import Testing
 
   @Test func theTimerChangingMidListReshapesTheSpeakersQueueFromTheList() async throws {
     let rig = try await castingList()
-    let loads = rig.remote.loads.count
     rig.h.engine.sleepTimer.set(.endOfStory)
     await rig.h.engine.flush()
     #expect(rig.remote.queues.last?.map(\.episodeId) == [s2e01, e01, e02])

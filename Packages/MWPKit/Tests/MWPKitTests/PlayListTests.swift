@@ -74,12 +74,4 @@ import Testing
     let second = PlayList(ids: source, shuffledUsing: &two)
     #expect(first.ids != second.ids)
   }
-
-  @Test func theShuffledOrderIsFixedOnceMade() {
-    var g = SeededGenerator(seed: 3)
-    let list = PlayList(ids: (1...6).map { "s\($0)" }, shuffledUsing: &g)
-    // Reading it any number of times, in either direction, always gives the same order.
-    #expect(list.ids == list.ids)
-    #expect(list.contains(list.ids[2]))
-  }
 }

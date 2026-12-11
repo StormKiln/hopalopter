@@ -13,8 +13,10 @@ until it lands there is no screen for it, so these checks need a debug hook or t
   order. **The list ends at its last story**: Next there does nothing (no error, and Next is
   greyed out on the lock screen), and when the last story ends playback stops. It never carries
   on into library order.
-- Every story of a list starts at 0:00 (a saved place is overwritten, as with Next). A story
-  counts as heard at 90%, places and listens sync as usual.
+- The first story of a list starts like a story picked in the library: it resumes the earliest
+  saved place among the listeners (0:00 if that is within 5 s of the end). Every later story
+  starts at 0:00 (a saved place is overwritten, as with Next). A story counts as heard at 90%,
+  places and listens sync as usual.
 - **Shuffle** is decided once, when the list starts, and kept for the run: Previous goes back
   through the stories actually played, and a speaker's queue has the same order.
 - **Choosing a story in the app, CarPlay or Siri:** if the story is in the list, the list goes on
@@ -24,8 +26,10 @@ until it lands there is no screen for it, so these checks need a debug hook or t
   skipped too (the downloaded ones still play); the list ends quietly when none is left, and
   Next with none left says "This story isn't downloaded yet."
 - The list is **not kept across a relaunch**: Continue still offers the story that was playing,
-  and starting the list again is up to the button. A speaker adopted after a relaunch carries on
-  in library order from its story (the list is gone).
+  and starting the list again is up to the button. One exception: with **After N stories** set
+  and the list on a speaker, the run is saved with the list's story ids, and a speaker adopted
+  after a relaunch goes on following the list (see step 13 of [cast.md](cast.md)). If one of those
+  stories has left the catalog, the speaker carries on in library order from its story instead.
 
 Unit tests: `PlayListTests`, `PlaybackListTests` (order, Next, Previous, end of list, leaving the
 list, offline, sleep timer, lock screen), `CastListTests` (the speaker's queue, catch-up) and the
@@ -34,8 +38,8 @@ list cases in `RemoteQueueTests`.
 ## Steps and expected results
 
 1. **Order.** Start a list of three stories that are not in library order. They play in the list's
-   order, each from 0:00, then playback stops after the third (the mini player shows it paused,
-   no other story starts, no error banner).
+   order (the first resumes where it was left, the others start from 0:00), then playback stops
+   after the third (the mini player shows it paused, no other story starts, no error banner).
 2. **Next and Previous.** Next on the last story does nothing, and the lock screen's and
    CarPlay's Next are greyed out. Previous within 5 s goes back through the list; at the first
    story it restarts it; after 5 s it restarts the story.
