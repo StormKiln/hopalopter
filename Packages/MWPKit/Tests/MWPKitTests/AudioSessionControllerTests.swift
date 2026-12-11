@@ -58,6 +58,14 @@ import Testing
     if let failure { throw failure }
     calls.append("listening")
   }
+  func setVolumeWatchCategory() throws {
+    if let failure { throw failure }
+    calls.append("watch")
+  }
+  func releaseVolumeWatch() throws {
+    if let deactivationFailure { throw deactivationFailure }
+    calls.append("release")
+  }
   func setActive(_ active: Bool) async throws -> Bool {
     if let failure { throw failure }
     if !active, let deactivationFailure { throw deactivationFailure }
@@ -144,6 +152,85 @@ import Testing
     #expect(rig.h.engine.isPlaying)
     await rig.controller.deactivateIfIdle()
     #expect(rig.session.calls == ["category", "active:true", "active:false"])
+  }
+
+  // MARK: Catching the hardware volume buttons while casting
+
+  @Test func volumeWatchIsQuietAndOnlyWhileCasting() async throws {
+    let rig = try await Rig()
+    // Playing here: the playback session already gets the buttons; nothing to add.
+    await rig.controller.setVolumeWatch(true)
+    #expect(rig.session.calls.isEmpty)
+    #expect(!rig.controller.isWatchingVolume)
+
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    await rig.controller.setVolumeWatch(true)
+    #expect(rig.session.calls == ["watch", "active:true"])  // ambient: no ducking, no stopping
+    #expect(rig.controller.isWatchingVolume)
+    await rig.controller.setVolumeWatch(true)  // already watching
+    #expect(rig.session.calls == ["watch", "active:true"])
+
+    await rig.controller.setVolumeWatch(false)
+    // Released without "others may resume": nothing of theirs was stopped.
+    #expect(rig.session.calls == ["watch", "active:true", "release"])
+    #expect(!rig.controller.isWatchingVolume)
+    await rig.controller.setVolumeWatch(false)
+    #expect(rig.session.calls.count == 3)
+  }
+
+  @Test func handingPlaybackToASpeakerMovesToTheQuietSessionWhenButtonsAreWanted() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    await rig.controller.setVolumeWatch(true)  // the playback session is still active
+    #expect(!rig.controller.isWatchingVolume)
+    await rig.controller.deactivateIfIdle()
+    #expect(
+      rig.session.calls == ["category", "active:true", "active:false", "watch", "active:true"])
+    #expect(rig.controller.isWatchingVolume)
+  }
+
+  @Test func playingHereAgainTakesTheSessionFromTheWatch() async throws {
+    let rig = try await Rig()
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    await rig.controller.setVolumeWatch(true)
+    await rig.h.engine.switchPlayer(to: rig.h.player, kind: .local)
+    #expect(await rig.controller.activate())
+    #expect(!rig.controller.isWatchingVolume)
+    await rig.controller.setVolumeWatch(false)  // must not deactivate the playback session
+    #expect(rig.session.calls == ["watch", "active:true", "category", "active:true"])
+  }
+
+  @Test func volumeWatchIsTakenAgainAfterAnInterruption() async throws {
+    let rig = try await Rig()
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    await rig.controller.setVolumeWatch(true)
+    rig.notes.interruptionBegan()
+    await rig.settle()
+    #expect(!rig.controller.isWatchingVolume)
+    rig.notes.interruptionEnded(shouldResume: false)
+    await rig.settle()
+    #expect(rig.controller.isWatchingVolume)
+    #expect(rig.session.calls.filter { $0 == "watch" }.count == 2)
+  }
+
+  @Test func volumeWatchWaitsOutVoiceSearch() async throws {
+    let rig = try await Rig()
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    #expect(await rig.controller.beginListening())
+    await rig.controller.setVolumeWatch(true)
+    #expect(!rig.controller.isWatchingVolume)  // the microphone session is not ours to change
+    await rig.controller.endListening()
+    #expect(rig.controller.isWatchingVolume)
+  }
+
+  @Test func volumeWatchFailureLeavesTheSessionAlone() async throws {
+    let rig = try await Rig()
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    rig.session.failure = NSError(domain: "x", code: 1)
+    await rig.controller.setVolumeWatch(true)
+    #expect(!rig.controller.isWatchingVolume)
+    #expect(rig.session.calls.isEmpty)
   }
 
   @Test func resumeAfterInterruptionReactivatesTheSession() async throws {

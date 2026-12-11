@@ -1095,7 +1095,94 @@ extension VMHarness {
     #expect(m.collectionTitle("legends") == "Legends of Magic Woods")
   }
 
-  @Test func storiesHaveSeasonSectionsAndWhoHeardThem() async throws {
+  @Test func collectionWithSeveralSeasonsOpensTheirList() async throws {
+    let h = try await VMHarness()
+    let (m, _) = try await h.carPlay()
+    #expect(m.firstLevel(forCollection: "legends") == .seasons(collectionId: "legends"))
+    #expect(m.title(for: .seasons(collectionId: "legends")) == "Legends of Magic Woods")
+    #expect(m.collectionId(of: .seasons(collectionId: "legends")) == "legends")
+    #expect(m.collectionSections.flatMap(\.items).map(\.kind) == [.collection, .collection])
+  }
+
+  @Test func singleSeasonCollectionGoesStraightToItsStories() async throws {
+    let h = try await VMHarness()
+    let (m, _) = try await h.carPlay()
+    #expect(m.firstLevel(forCollection: "tales") == .stories(seasonId: "t1"))
+    // Titled by the collection: there is no seasons list to come back to.
+    #expect(m.title(for: .stories(seasonId: "t1")) == "Tales")
+    #expect(m.collectionId(of: .stories(seasonId: "t1")) == "tales")
+    #expect(m.firstLevel(forCollection: "nope") == nil)
+    #expect(await m.sections(for: .stories(seasonId: "t1")).flatMap(\.items).map(\.id) == ["d1"])
+  }
+
+  @Test func seasonsListShowsTitleCountAndArtwork() async throws {
+    let h = try await VMHarness()
+    let (m, _) = try await h.carPlay()
+    let sections = await m.sections(for: .seasons(collectionId: "legends"))
+    #expect(sections.count == 1)
+    let items = sections[0].items
+    #expect(items.map(\.id) == ["l1", "l2"])
+    #expect(items.map(\.title) == ["Season 1", "Season 2"])
+    #expect(items.map(\.detail) == ["9 stories", "2 stories"])
+    #expect(items.allSatisfy { $0.kind == .season && !$0.isPlaying })
+    // The season has no art of its own: the collection's.
+    #expect(items.allSatisfy { $0.artworkURL != nil })
+    #expect(await m.sections(for: .seasons(collectionId: "nope")).isEmpty)
+  }
+
+  @Test func seasonsCountWhatEverySelectedListenerHeard() async throws {
+    let h = try await VMHarness()
+    // Nobody selected: just the count.
+    var (m, _) = try await h.carPlay()
+    #expect(
+      await m.seasonSections(collectionId: "legends").flatMap(\.items).map(\.detail)
+        == ["9 stories", "2 stories"])
+    await h.select(ivy, theo)
+    try await h.listen(ivy, "l1-10", times: 1)
+    try await h.listen(theo, "l1-10", times: 2)
+    try await h.listen(ivy, "l1-11", times: 1)  // only Ivy: not heard by everyone
+    try await h.listen(ivy, "l2-1", times: 1)
+    try await h.listen(theo, "l2-1", times: 1)
+    try await h.listen(ivy, "l2-2", times: 1)
+    try await h.listen(theo, "l2-2", times: 1)
+    (m, _) = try await h.carPlay()
+    #expect(
+      await m.seasonSections(collectionId: "legends").flatMap(\.items).map(\.detail)
+        == ["9 stories, 1 heard", "2 stories, all heard"])
+    #expect(CarPlayModel.seasonDetail(stories: 1, heard: nil) == "1 story")
+    #expect(CarPlayModel.seasonDetail(stories: 1, heard: 1) == "1 story, all heard")
+    #expect(CarPlayModel.seasonDetail(stories: 3, heard: 0) == "3 stories")
+  }
+
+  @Test func seasonRowPlaysWhenItsStoryDoes() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let (m, _) = try await h.carPlay()
+    await h.engine.play(episodeId: "l2-1", listeners: [ivy], reason: .userSelected)
+    let items = await m.seasonSections(collectionId: "legends").flatMap(\.items)
+    #expect(items.map(\.isPlaying) == [false, true])
+    #expect(m.isPlayingSeason("l2") && !m.isPlayingSeason("l1"))
+    #expect(m.isPlaying(items[1].ref) && !m.isPlaying(items[0].ref))
+    // The indicator follows the engine, not the rows built earlier.
+    await h.engine.pause()
+    #expect(!m.isPlaying(items[1].ref))
+    #expect(!m.isPlaying(CarPlayRowRef(kind: .collection, id: "legends")))
+  }
+
+  @Test func seasonsRespectTheItemCap() async throws {
+    let h = try await VMHarness()
+    let (m, _) = try await h.carPlay(CarPlayLimits(maxItems: 1, maxSections: 1))
+    #expect(
+      await m.seasonSections(collectionId: "legends").flatMap(\.items).map(\.id) == ["l1"])
+  }
+
+  @Test func seasonTitleFallsBackToItsNumber() {
+    let season = Season(
+      id: "s", collectionId: "c", number: 3, title: "", order: 3, sizeBytes: 1)
+    #expect(CarPlayModel.seasonTitle(season) == "Season 3")
+  }
+
+  @Test func storiesOfASeasonAndWhoHeardThem() async throws {
     let h = try await VMHarness()
     await h.select(ivy, theo)
     try await h.listen(ivy, "l1-10", times: 2)
@@ -1103,37 +1190,58 @@ extension VMHarness {
     try await h.listen(theo, "l1-11", times: 1)
     try await h.listen(mum, "l1-12", times: 1)  // not listening: not shown
     let (m, _) = try await h.carPlay()
-    let sections = await m.storySections(collectionId: "legends")
-    #expect(sections.map(\.header) == ["Season 1", "Season 2"])
-    #expect(sections.map(\.items.count) == [9, 2])
+    #expect(m.title(for: .stories(seasonId: "l1")) == "Season 1")
+    #expect(m.collectionId(of: .stories(seasonId: "l1")) == "legends")
+    let sections = await m.sections(for: .stories(seasonId: "l1"))
+    #expect(sections.count == 1)
+    #expect(sections[0].items.count == 9)
     let s1 = sections[0].items
     #expect(s1[0].title == "Story l1-10")
     #expect(s1[0].detail == "Story 10, 15 min. Heard by Ivy and Theo")
     #expect(s1[1].detail == "Story 11, 15 min. Heard by Theo")
     #expect(s1[2].detail == "Story 12, 15 min")
-    #expect(sections[1].items.map(\.id) == ["l2-1", "l2-2"])
-    #expect(await m.storySections(collectionId: "nope").isEmpty)
+    #expect(s1.allSatisfy { $0.kind == .story })
+    #expect(
+      await m.sections(for: .stories(seasonId: "l2")).flatMap(\.items).map(\.id)
+        == ["l2-1", "l2-2"])
+    #expect(await m.sections(for: .stories(seasonId: "nope")).isEmpty)
   }
 
-  @Test func storiesThatDontFitStartAtTheContinueSeason() async throws {
+  @Test func aSeasonThatDoesntFitStartsAtTheContinueStory() async throws {
     let h = try await VMHarness()
     await h.select(ivy)
-    try await h.setState(ivy, "l2-1")
-    let (m, _) = try await h.carPlay(CarPlayLimits(maxItems: 5, maxSections: 5))
-    let sections = await m.storySections(collectionId: "legends")
-    #expect(sections.map(\.header) == ["Season 2"])
-    #expect(sections.flatMap(\.items).map(\.id) == ["l2-1", "l2-2"])
-    // Everything fits: the whole collection from the first season.
-    m.limits = .unlimited
-    #expect(await m.storySections(collectionId: "legends").count == 2)
-    // No continue story in this collection: from the first season, capped.
-    let tales = await m.storySections(collectionId: "tales")
-    #expect(tales.flatMap(\.items).map(\.id) == ["d1"])
-    m.limits = CarPlayLimits(maxItems: 3, maxSections: 1)
+    try await h.setState(ivy, "l1-14")
+    let (m, _) = try await h.carPlay(CarPlayLimits(maxItems: 3, maxSections: 5))
+    #expect(
+      await m.sections(for: .stories(seasonId: "l1")).flatMap(\.items).map(\.id)
+        == ["l1-14", "l1-15", "l1-16"])
+    // The continue story is in another season: from the first story, capped.
     try await h.setState(ivy, "d1", t0.addingTimeInterval(1))
-    let capped = await m.storySections(collectionId: "legends")
-    #expect(capped.map(\.header) == ["Season 1"])
-    #expect(capped.flatMap(\.items).map(\.id) == ["l1-10", "l1-11", "l1-12"])
+    #expect(
+      await m.sections(for: .stories(seasonId: "l1")).flatMap(\.items).map(\.id)
+        == ["l1-10", "l1-11", "l1-12"])
+    // Everything fits: the whole season.
+    m.limits = .unlimited
+    #expect(await m.sections(for: .stories(seasonId: "l1")).flatMap(\.items).count == 9)
+  }
+
+  @Test func storyRowsPlayWhenLoaded() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let (m, _) = try await h.carPlay()
+    await h.engine.play(episodeId: "l1-11", listeners: [ivy], reason: .userSelected)
+    let items = await m.sections(for: .stories(seasonId: "l1")).flatMap(\.items)
+    #expect(items.filter(\.isPlaying).map(\.id) == ["l1-11"])
+  }
+
+  @Test func templateDepthLeavesRoomForTheDrillDown() {
+    // Tab bar (1) + seasons (2) + stories (3): below the audio limit; Now Playing is pushed
+    // from the root.
+    #expect(CarPlayModel.maxTemplateDepth == 5)
+    #expect(CarPlayModel.canPush(onStackOfDepth: 1))
+    #expect(CarPlayModel.canPush(onStackOfDepth: 2))
+    #expect(CarPlayModel.canPush(onStackOfDepth: 4))
+    #expect(!CarPlayModel.canPush(onStackOfDepth: 5))
   }
 
   @Test func listenersRowsFooterAndCaps() async throws {

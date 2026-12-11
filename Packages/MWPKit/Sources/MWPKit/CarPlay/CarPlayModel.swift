@@ -17,25 +17,50 @@ public struct CarPlayLimits: Sendable, Equatable {
   public static let unlimited = CarPlayLimits(maxItems: .max, maxSections: .max)
 }
 
-/// One row: a story or a collection.
+/// One row: a story, a season or a collection.
 public struct CarPlayItem: Sendable, Equatable, Identifiable {
+  public enum Kind: Sendable, Hashable { case story, season, collection }
+
   public var id: String
   public var title: String
-  /// "Legends, season 1, story 12", "2 seasons", "Story 12, 15 min. Heard by Ivy".
+  /// "Legends, season 1, story 12", "2 seasons", "24 stories, 10 heard",
+  /// "Story 12, 15 min. Heard by Ivy".
   public var detail: String?
   public var artworkURL: URL?
-  /// The story is loaded and playing (the list shows the playing indicator).
+  /// The story (or, for a season, the story being played) is loaded and playing (the list shows
+  /// the playing indicator).
   public var isPlaying: Bool
+  public var kind: Kind
 
   public init(
-    id: String, title: String, detail: String?, artworkURL: URL?, isPlaying: Bool = false
+    id: String, title: String, detail: String?, artworkURL: URL?, isPlaying: Bool = false,
+    kind: Kind = .story
   ) {
     self.id = id
     self.title = title
     self.detail = detail
     self.artworkURL = artworkURL
     self.isPlaying = isPlaying
+    self.kind = kind
   }
+
+  /// What a template row carries to find this item again (`CPListItem.userInfo`).
+  public var ref: CarPlayRowRef { CarPlayRowRef(kind: kind, id: id) }
+}
+
+/// Identifies a row (a story, season or collection) so the app can ask whether it is playing.
+public struct CarPlayRowRef: Sendable, Hashable {
+  public var kind: CarPlayItem.Kind
+  public var id: String
+}
+
+/// One list of a collection's drill-down: Stories → collection → seasons → stories. A
+/// collection with a single season skips the seasons list.
+public enum CarPlayLevel: Sendable, Hashable {
+  /// The seasons of a collection (collection id).
+  case seasons(collectionId: String)
+  /// The stories of one season (season id).
+  case stories(seasonId: String)
 }
 
 public struct CarPlaySection: Sendable, Equatable {
@@ -80,9 +105,10 @@ public enum CarPlayStoryAction: Sendable, Equatable {
 }
 
 /// The data behind the CarPlay templates: Continue (the continue story and up next), Stories
-/// (collections, then one collection's seasons) and Listeners. SDK-free; the app turns it into
-/// `CPListTemplate`s and re-reads it when it changes (everything but `storySections` is
-/// computed from observable models, so `withObservationTracking` follows it).
+/// (collections, then a collection's seasons, then a season's stories) and Listeners. SDK-free;
+/// the app turns it into `CPListTemplate`s and re-reads it when it changes (the drill-down
+/// lists are async, as they read the store; the rest is computed from observable models, so
+/// `withObservationTracking` follows it).
 ///
 /// Continue and the collection list come from `HomeModel` (refreshed by the app as usual);
 /// the playing state is read live from the engine.
@@ -158,7 +184,9 @@ public enum CarPlayStoryAction: Sendable, Equatable {
   /// The collections, "2 seasons" each, capped.
   public var collectionSections: [CarPlaySection] {
     let items = home.collections.map {
-      CarPlayItem(id: $0.id, title: $0.title, detail: $0.detail, artworkURL: $0.artworkURL)
+      CarPlayItem(
+        id: $0.id, title: $0.title, detail: $0.detail, artworkURL: $0.artworkURL,
+        kind: .collection)
     }
     return Self.capped([CarPlaySection(header: nil, items: items)], to: limits)
   }
@@ -167,35 +195,100 @@ public enum CarPlayStoryAction: Sendable, Equatable {
     catalog.index?.collection(id)?.title ?? ""
   }
 
-  /// One collection's stories, a section per season: "Story 12, 15 min. Heard by Ivy" (which of
-  /// the selected listeners have heard it). When the whole collection doesn't fit the car's
-  /// limits, the list starts at the continue story's season (if it's in this collection), so
-  /// where the family is in the story stays reachable; otherwise at the first season.
-  public func storySections(collectionId: String) async -> [CarPlaySection] {
-    guard let index = catalog.index else { return [] }
-    let limits = limits
+  /// The deepest template stack an audio app may build, root included (the tab bar is the
+  /// root): CarPlay Developer Guide, 5 for audio apps. Stories → collection → seasons → stories
+  /// is root + 2 (Now Playing is pushed from the root after the lists are popped, so it is
+  /// root + 1). The app checks this before pushing and degrades to replacing the top list.
+  public static let maxTemplateDepth = 5
+
+  /// Whether another template may be pushed onto a stack that is `depth` templates deep.
+  public static func canPush(onStackOfDepth depth: Int) -> Bool { depth < maxTemplateDepth }
+
+  /// The list tapping a collection opens: its seasons, or straight to the stories when it has
+  /// just one season. Nil when the collection isn't in the catalog or has no seasons.
+  public func firstLevel(forCollection collectionId: String) -> CarPlayLevel? {
+    guard let index = catalog.index else { return nil }
     let seasons = index.seasons(inCollection: collectionId)
-    let collection = index.collection(collectionId)
-    let all = seasons.map { season in
-      CarPlaySection(
-        header: season.title,
-        items: index.episodes(inSeason: season.id).map { e in
-          CarPlayItem(
-            id: e.id, title: e.title,
-            detail: "Story \(e.number), \(StoryText.shortDuration(e.durationSec))",
-            artworkURL: catalog.artworkURL(HomeModel.artworkPath(e, season, collection)))
-        })
+    switch seasons.count {
+    case 0: return nil
+    case 1: return .stories(seasonId: seasons[0].id)
+    default: return .seasons(collectionId: collectionId)
     }
+  }
+
+  /// The collection a level belongs to.
+  public func collectionId(of level: CarPlayLevel) -> String? {
+    switch level {
+    case .seasons(let id): return id
+    case .stories(let seasonId): return catalog.index?.season(seasonId)?.collectionId
+    }
+  }
+
+  /// A list's title: the collection's for its seasons (and for the stories of a collection with
+  /// one season), else the season's.
+  public func title(for level: CarPlayLevel) -> String {
+    guard let index = catalog.index else { return "" }
+    switch level {
+    case .seasons(let id): return collectionTitle(id)
+    case .stories(let seasonId):
+      guard let season = index.season(seasonId) else { return "" }
+      if index.seasons(inCollection: season.collectionId).count == 1 {
+        return collectionTitle(season.collectionId)
+      }
+      return Self.seasonTitle(season)
+    }
+  }
+
+  /// The rows of a drill-down list, capped to the car's limits.
+  public func sections(for level: CarPlayLevel) async -> [CarPlaySection] {
+    switch level {
+    case .seasons(let id): return await seasonSections(collectionId: id)
+    case .stories(let id): return await storySections(seasonId: id)
+    }
+  }
+
+  /// One collection's seasons: "Season 3", "24 stories, 10 heard" (heard by every selected
+  /// listener), the season's artwork, and the playing indicator when the loaded story is in it.
+  public func seasonSections(collectionId: String) async -> [CarPlaySection] {
+    guard let index = catalog.index else { return [] }
+    let collection = index.collection(collectionId)
+    var items: [CarPlayItem] = []
+    // Only the rows that fit are read from the store.
+    for season in index.seasons(inCollection: collectionId).prefix(max(0, limits.maxItems)) {
+      let episodes = index.episodes(inSeason: season.id)
+      let heard = await heardByAll(episodes.map(\.id))
+      items.append(
+        CarPlayItem(
+          id: season.id, title: Self.seasonTitle(season),
+          detail: Self.seasonDetail(stories: episodes.count, heard: heard),
+          artworkURL: catalog.artworkURL(
+            [season.artwork, collection?.artwork].compactMap { $0 }.first { !$0.isEmpty }),
+          isPlaying: isPlayingSeason(season.id), kind: .season))
+    }
+    return Self.capped([CarPlaySection(header: nil, items: items)], to: limits)
+  }
+
+  /// One season's stories: "Story 12, 15 min. Heard by Ivy" (which of the selected listeners
+  /// have heard it). When the season doesn't fit the car's limit, the list starts at the continue
+  /// story (if it's in this season), so where the family is in the story stays reachable;
+  /// otherwise at the first story.
+  public func storySections(seasonId: String) async -> [CarPlaySection] {
+    guard let index = catalog.index, let season = index.season(seasonId) else { return [] }
+    let collection = index.collection(season.collectionId)
+    let episodes = index.episodes(inSeason: seasonId)
     var start = 0
-    let fits =
-      all.count <= limits.maxSections && all.reduce(0, { $0 + $1.items.count }) <= limits.maxItems
-    if !fits, let target = await engine.continueTarget(),
-      let i = seasons.firstIndex(where: { $0.id == target.episode.seasonId })
+    if episodes.count > limits.maxItems, let target = await engine.continueTarget(),
+      let i = episodes.firstIndex(where: { $0.id == target.episode.id })
     {
       start = i
     }
-    var sections = Self.capped(Array(all[start...]), to: limits)
-    // Only the rows shown are read from the store.
+    let items = episodes[start...].prefix(max(0, limits.maxItems)).map { e in
+      CarPlayItem(
+        id: e.id, title: e.title,
+        detail: "Story \(e.number), \(StoryText.shortDuration(e.durationSec))",
+        artworkURL: catalog.artworkURL(HomeModel.artworkPath(e, season, collection)))
+    }
+    var sections = Self.capped([CarPlaySection(header: nil, items: Array(items))], to: limits)
     let listeners = who.selectedProfiles
     for s in sections.indices {
       for i in sections[s].items.indices {
@@ -211,6 +304,48 @@ public enum CarPlayStoryAction: Sendable, Equatable {
       }
     }
     return sections
+  }
+
+  /// A season's name: its title, else "Season 3".
+  static func seasonTitle(_ season: Season) -> String {
+    season.title.isEmpty ? "Season \(season.number)" : season.title
+  }
+
+  /// "1 story", "24 stories", "24 stories, 10 heard", "24 stories, all heard".
+  static func seasonDetail(stories: Int, heard: Int?) -> String {
+    let count = stories == 1 ? "1 story" : "\(stories) stories"
+    guard let heard, heard > 0 else { return count }
+    return heard >= stories ? "\(count), all heard" : "\(count), \(heard) heard"
+  }
+
+  /// How many of the stories every selected listener has heard; nil when nobody is selected.
+  private func heardByAll(_ episodeIds: [String]) async -> Int? {
+    let listeners = who.selectedProfiles
+    guard !listeners.isEmpty else { return nil }
+    var heard = 0
+    for id in episodeIds {
+      var all = true
+      for p in listeners where await FamilyReads.listenCount(store, p.id, id) == 0 {
+        all = false
+        break
+      }
+      if all { heard += 1 }
+    }
+    return heard
+  }
+
+  /// The loaded story is playing and is one of this season's.
+  public func isPlayingSeason(_ seasonId: String) -> Bool {
+    engine.isPlaying && engine.isLoaded && engine.current?.seasonId == seasonId
+  }
+
+  /// Whether a row shows the playing indicator now (read live from the engine).
+  public func isPlaying(_ ref: CarPlayRowRef) -> Bool {
+    switch ref.kind {
+    case .story: return isPlaying(ref.id)
+    case .season: return isPlayingSeason(ref.id)
+    case .collection: return false
+    }
   }
 
   // MARK: Listeners
