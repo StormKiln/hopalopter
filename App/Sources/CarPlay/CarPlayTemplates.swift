@@ -10,10 +10,12 @@ import UIKit
 /// Depth is at most root + 2: Stories → a collection's seasons → a season's stories (a
 /// collection with one season skips the seasons list), or Search → its results list, and Now
 /// Playing is pushed from the root (anything already pushed is popped first), so it is never
-/// deeper than root + 1. `CarPlayModel.maxTemplateDepth` is the audio limit (5, root included);
-/// a push that would pass it, or that CarPlay refuses, shows the stories in place of the list it
-/// was tapped in. Lists follow the model through observation and are updated in place, never
-/// re-pushed; a change that only moves the playing indicator touches just that flag.
+/// deeper than root + 1. Now Playing's album/artist button also pops to the root and pushes the
+/// loaded story's season (its stories), so that list is root + 1.
+/// `CarPlayModel.maxTemplateDepth` is the audio limit (5, root included); a push that would pass
+/// it, or that CarPlay refuses, shows the stories in place of the list it was tapped in. Lists
+/// follow the model through observation and are updated in place, never re-pushed; a change that
+/// only moves the playing indicator touches just that flag.
 ///
 /// The Listeners tab is a listener chooser (like the phone's "Who's listening?"): while it is
 /// shown, toggles wait and are applied once when it is left, so picking never stops the story.
@@ -109,6 +111,9 @@ import UIKit
         self?.selectListenersTab()
       },
       showNowPlaying: { [weak self] in await self?.showNowPlaying() })
+    // The album/artist button on Now Playing opens the loaded story's season.
+    CPNowPlayingTemplate.shared.isAlbumArtistButtonEnabled = true
+    CPNowPlayingTemplate.shared.add(self)
     observe()
     Task {
       // Launched by the car with no phone window: the usual launch work runs here instead
@@ -121,6 +126,7 @@ import UIKit
 
   func disconnect() {
     connected = false
+    CPNowPlayingTemplate.shared.remove(self)
     container.carPlayActions = nil
     openLists = []
     setChoosingListeners(false)
@@ -411,6 +417,19 @@ import UIKit
   /// Replaces any other pushed list (pops to the root first).
   private func openCollection(_ id: String, from origin: CPListTemplate) async {
     guard isShowing(origin), let level = model.firstLevel(forCollection: id) else { return }
+    await open(level)
+  }
+
+  /// Now Playing's album/artist button: the loaded story's season, its story marked as playing.
+  /// Replaces whatever is pushed, Now Playing included (Back lands on the tabs).
+  private func openCurrentSeason() async {
+    guard connected, let level = model.levelForCurrentStory else { return }
+    await open(level)
+  }
+
+  /// Pops to the root, then pushes `level`'s list. Gives up when another navigation started
+  /// while it read the rows or popped.
+  private func open(_ level: CarPlayLevel) async {
     let token = beginNavigation()
     let sections = await model.sections(for: level)
     guard connected, token == navigation else { return }
@@ -482,6 +501,15 @@ import UIKit
     openLists = []
     guard interface.templates.count > 1 else { return }
     _ = try? await interface.popToRootTemplate(animated: false)
+  }
+}
+
+extension CarPlayTemplates: CPNowPlayingTemplateObserver {
+  /// The system calls observers on the main thread, but the protocol isn't main-actor isolated.
+  nonisolated func nowPlayingTemplateAlbumArtistButtonTapped(
+    _ nowPlayingTemplate: CPNowPlayingTemplate
+  ) {
+    Task { @MainActor in await self.openCurrentSeason() }
   }
 }
 

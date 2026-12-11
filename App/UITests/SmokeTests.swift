@@ -162,6 +162,59 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(element(app, "nowplaying.title").waitForExistence(timeout: 5))
   }
 
+  /// The story's collection is on screen (Home's stack), on its season, with the story's row
+  /// highlighted: what "Go to Season" leads to. The fixture has one collection with one season,
+  /// so the link names only the collection; which season opens is covered by MWPKit's tests.
+  private func assertShowsTheStoryInItsCollection(_ app: XCUIApplication, story: String) {
+    let heading = app.staticTexts["Test Tales"]
+    XCTAssertTrue(heading.waitForExistence(timeout: 5), "the collection screen did not open")
+    waitForDisappearance(element(app, "nowplaying.title"))
+    // iPhone: the Home tab. (An iPad has the sidebar instead, whose selection has no stable query.)
+    if app.tabBars.firstMatch.exists {
+      XCTAssertTrue(app.tabBars.buttons["Home"].isSelected, "did not go to Home")
+    }
+    let chip = app.buttons["Season 1"]
+    XCTAssertTrue(chip.waitForExistence(timeout: 5))
+    XCTAssertTrue(chip.isSelected, "the story's season is not selected")
+    let row = app.buttons.matching(
+      NSPredicate(format: "label BEGINSWITH 'Story 1, \(story)' AND label CONTAINS 'Now playing'")
+    ).firstMatch
+    XCTAssertTrue(row.waitForExistence(timeout: 5), "the playing story is not in the list")
+    XCTAssertTrue(row.isHittable, "the playing story is not in view")
+  }
+
+  /// Under the title, "Test Tales ›" names where the story lives; tapping it closes Now Playing
+  /// and opens that collection, on the story's season, with the story in view.
+  func testNowPlayingSeasonLinkOpensTheCollection() {
+    let app = launch()
+    openNowPlaying(app)
+    let link = app.buttons["nowplaying.season"]
+    XCTAssertTrue(link.waitForExistence(timeout: 5), "Now Playing has no season link")
+    // One season: only the collection is named.
+    XCTAssertEqual(link.label, "Go to Test Tales")
+    link.tap()
+    assertShowsTheStoryInItsCollection(app, story: "The Lantern Path")
+    // The player is still there, in the mini player. (Not checked on iPad: its mini player
+    // disappears under any pushed collection, with or without this link.)
+    if app.tabBars.firstMatch.exists {
+      XCTAssertTrue(element(app, "mini.title").waitForExistence(timeout: 5))
+    }
+  }
+
+  /// The mini player's menu does the same: touch and hold, then "Go to Collection" (a collection
+  /// with several seasons says "Go to Season").
+  func testMiniPlayerMenuGoesToTheStorysCollection() {
+    let app = launch()
+    chooseListeners(app)
+    startFirstStory(app)
+    let mini = element(app, "mini.title")
+    mini.press(forDuration: 1.2)
+    let item = app.buttons["Go to Collection"]
+    XCTAssertTrue(item.waitForExistence(timeout: 5), "the mini player has no menu")
+    item.tap()
+    assertShowsTheStoryInItsCollection(app, story: "The Lantern Path")
+  }
+
   /// Both route tiles are real buttons: a tap reaches their action (the DEBUG probe lists what
   /// ran). The Cast one also opens the SDK's chooser, which is dismissed again. The simulator has
   /// no AirPlay route picker to show (a tap on a plain, visible `AVRoutePickerView` shows nothing
@@ -525,6 +578,9 @@ final class SmokeTests: XCTestCase {
     let play = app.buttons["nowplaying.play"]
     XCTAssertTrue(play.waitForExistence(timeout: 5))
     XCTAssertTrue(play.isHittable, "Play is clipped at the largest text size")
+    XCTAssertTrue(
+      app.buttons["nowplaying.season"].isHittable,
+      "the season link is clipped at the largest text size")
     // The description is there, and the page scrolls to the tiles at the foot of it: both are
     // whole on screen, and a tap on AirPlay reaches its action.
     XCTAssertTrue(element(app, "nowplaying.description.text").exists)

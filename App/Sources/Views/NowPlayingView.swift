@@ -57,11 +57,17 @@ struct NowPlayingView: View {
             .padding(.bottom, 4)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("nowplaying.title")
-          Text(np.subtitle)
-            .font(.sans(14, .regular, .subheadline))
-            .foregroundStyle(secondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
+          // Where the story lives, as a link back to it; it takes the subtitle's place (the
+          // subtitle only names the same collection and season, and adds the story's number).
+          if let place = np.place {
+            SeasonLink(place: place)
+          } else {
+            Text(np.subtitle)
+              .font(.sans(14, .regular, .subheadline))
+              .foregroundStyle(secondary)
+              .multilineTextAlignment(.center)
+              .fixedSize(horizontal: false, vertical: true)
+          }
           if let castLine = app.cast.statusLine {
             Label(castLine, systemImage: "tv.and.mediabox")
               .font(.sans(13, .semibold, .footnote))
@@ -152,6 +158,35 @@ struct NowPlayingView: View {
 
   private var accent: String? {
     app.engine.current.flatMap { app.catalog.index?.collection(forEpisode: $0.id)?.accentColor }
+  }
+}
+
+// MARK: - Season link
+
+/// Under the title: where the story lives ("Legends of Magic Woods · Season 3 ›"). Tapping it
+/// closes Now Playing and opens that season, with the story in view, to pick another.
+private struct SeasonLink: View {
+  let place: StoryPlace
+  @Environment(AppContainer.self) private var app
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    Button {
+      app.goToCurrentSeason()
+    } label: {
+      // One text with the chevron inline, so it wraps with the words at the largest sizes.
+      Text("\(place.linkText) \(Image(systemName: "chevron.right"))")
+        .font(.sans(14, .semibold, .subheadline))
+        .foregroundStyle(palette.ink)
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(SquishButtonStyle())
+    .accessibilityLabel(place.linkAccessibilityLabel)
+    .accessibilityIdentifier("nowplaying.season")
   }
 }
 

@@ -1,7 +1,7 @@
 # CarPlay: manual test
 
 CI can't drive CarPlay. `CarPlayModel` (MWPKit) has unit tests for the lists (collections, seasons, stories), the caps,
-the empty states, the single-season shortcut and the "nobody selected" routing (`CarPlayModelTests`). The templates and scene in
+the empty states, the single-season shortcut, the list the album/artist button opens (`levelForCurrentStory`) and the "nobody selected" routing (`CarPlayModelTests`). The templates and scene in
 `App/Sources/CarPlay/` need this manual run.
 
 ## Where to run it
@@ -66,6 +66,17 @@ DevContent: `make app-devfixture` or `make app-devcontent`). Then open the CarPl
     place of the seasons in the open list (Back leaves the collection). Check the stack with
     Stories → Legends → Season 1 → a story → Now Playing → Back → Back: no crash, no blank
     screen.
+
+12. **Go to the season (Now Playing's album/artist button).** Play a story of Legends season 2.
+    On Now Playing the album/artist line is a button (the album reads "Legends of Magic Woods,
+    season 2"). Tap it: Now Playing is replaced by the season's stories list (titled "Season 2",
+    or the collection's title for a one-season collection), with the playing story marked. Tap
+    another story: it plays and Now Playing opens. Back from the list lands on the tabs. Tap the
+    button again, then quickly tap a collection in Stories: the collection's list wins (the
+    last navigation ends up on screen, never both). The stack is the tabs and the list, so the
+    template depth limit isn't near.
+13. **Album/artist button after a disconnect.** Close the CarPlay display and open it again: the
+    button still works (the observer is added on connect and removed on disconnect).
 
 ## Search and Siri (iOS 27)
 

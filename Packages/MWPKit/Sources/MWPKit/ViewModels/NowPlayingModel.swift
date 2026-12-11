@@ -36,6 +36,12 @@ public struct ListenerAvatar: Sendable, Equatable, Identifiable {
     return "\(collection.title), \(StoryText.place(season: season.number, story: episode.number))"
   }
 
+  /// Where the current story lives, for the link back to its season. Nil with nothing loaded.
+  public var place: StoryPlace? {
+    guard let id = engine.current?.id, let index = catalog.index else { return nil }
+    return StoryPlace(episodeId: id, in: index)
+  }
+
   /// The current story's description as a list shows it (tidied), nil when it has none. Built
   /// once per story: Now Playing re-reads the model with every tick of the clock.
   public var storyDescription: StoryDescription? {

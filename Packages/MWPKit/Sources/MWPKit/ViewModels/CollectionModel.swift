@@ -82,6 +82,8 @@ struct StoryProgress: Sendable, Equatable {
   @ObservationIgnored private let downloadState: @MainActor (String) -> DownloadState?
   /// Bumped by every `refresh()`, so a stale overlapping refresh drops its results.
   @ObservationIgnored private var generation = 0
+  /// A season to open once the seasons are loaded (`show(season:)` before the first refresh).
+  @ObservationIgnored private var pendingSeasonId: String?
   /// Store-backed row data per season; download and now-playing are read live in `rows`.
   private var loaded: [String: [StoryRow]] = [:]
 
@@ -107,6 +109,14 @@ struct StoryProgress: Sendable, Equatable {
     catalog.artworkURL(catalog.index?.collection(collectionId)?.artwork)
   }
 
+  /// A story to bring into view (the screen scrolls to it), and which request this is: asking
+  /// for the same story twice is two requests.
+  public struct Reveal: Sendable, Equatable {
+    public var episodeId: String
+    public var serial: Int
+  }
+  public private(set) var reveal: Reveal?
+
   public var selectedSeason: SeasonChip? { seasons.first { $0.id == selectedSeasonId } }
 
   /// The selected season's stories in story order.
@@ -123,6 +133,25 @@ struct StoryProgress: Sendable, Equatable {
   public func selectSeason(_ id: String) {
     guard seasons.contains(where: { $0.id == id }) else { return }
     selectedSeasonId = id
+  }
+
+  /// Opens a season (now, or once the seasons load: it overrides the default and an earlier pick)
+  /// and asks the screen to scroll to one of its stories. Unknown ids are ignored.
+  public func show(season id: String?, episode episodeId: String?) {
+    if let id {
+      if seasons.contains(where: { $0.id == id }) {
+        selectedSeasonId = id
+        pendingSeasonId = nil
+      } else {
+        pendingSeasonId = id
+      }
+    }
+    if let episodeId { reveal = Reveal(episodeId: episodeId, serial: (reveal?.serial ?? 0) + 1) }
+  }
+
+  /// The screen scrolled to this request: it is done (a newer request is kept).
+  public func revealed(_ request: Reveal) {
+    if reveal == request { reveal = nil }
   }
 
   /// Loads seasons and per-listener progress. The selected season defaults to the continue
@@ -163,6 +192,13 @@ struct StoryProgress: Sendable, Equatable {
     seasons = chips
     loaded = result
 
+    if let want = pendingSeasonId {
+      pendingSeasonId = nil
+      if seasons.contains(where: { $0.id == want }) {
+        selectedSeasonId = want
+        return
+      }
+    }
     if let current = selectedSeasonId, seasons.contains(where: { $0.id == current }) { return }
     if let target, seasons.contains(where: { $0.id == target.episode.seasonId }) {
       selectedSeasonId = target.episode.seasonId

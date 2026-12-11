@@ -3,33 +3,27 @@ import MWPKit
 import SwiftUI
 
 /// A collection: blurred art header with the lantern cover, season chips, then its stories.
+/// A route that names a season opens on it, and one that names a story scrolls to it.
 struct CollectionView: View {
-  let collectionId: String
+  let route: CollectionRoute
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
+
+  private var collectionId: String { route.id }
 
   var body: some View {
     let model = app.collectionModel(collectionId)
     let collection = app.catalog.index?.collection(collectionId)
-    ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        CollectionHero(model: model, accentHex: collection?.accentColor, byline: byline(model))
-        SeasonChips(model: model)
-        LazyVStack(spacing: 0) {
-          ForEach(model.rows) { row in
-            StoryRowView(row: row)
-          }
-        }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 24)
-        .frame(maxWidth: 820)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if model.rows.isEmpty, model.selectedSeason != nil {
-          Text("Stories for this season appear here once they're added.")
-            .font(.sans(17))
-            .foregroundStyle(palette.inkSoft)
-            .padding(20)
-        }
+    ScrollViewReader { proxy in
+      ScrollView {
+        content(model, collection)
+      }
+      // The story to bring into view, once it is among the rows (the season may still be
+      // loading). Each request is new, so asking for the same story again scrolls again.
+      .onChange(of: revealTarget(model), initial: true) { _, target in
+        guard let target else { return }
+        scroll(to: target.episodeId, with: proxy)
+        model.revealed(target)
       }
     }
     .ignoresSafeArea(edges: .top)
@@ -37,7 +31,45 @@ struct CollectionView: View {
     .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
     .toolbarBackground(.hidden, for: .navigationBar)
+    .task(id: route) { model.show(season: route.seasonId, episode: route.episodeId) }
     .task(id: app.modelsVersion) { await model.refresh() }
+  }
+
+  /// The pending request to scroll, once its story is in the shown season.
+  private func revealTarget(_ model: CollectionModel) -> CollectionModel.Reveal? {
+    guard let reveal = model.reveal, model.rows.contains(where: { $0.id == reveal.episodeId })
+    else { return nil }
+    return reveal
+  }
+
+  /// Scrolls after the rows have been laid out (a lazy stack knows only the rows it has built).
+  private func scroll(to id: String, with proxy: ScrollViewProxy) {
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(100))
+      proxy.scrollTo(id, anchor: .center)
+    }
+  }
+
+  private func content(_ model: CollectionModel, _ collection: StoryCollection?) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      CollectionHero(model: model, accentHex: collection?.accentColor, byline: byline(model))
+      SeasonChips(model: model)
+      LazyVStack(spacing: 0) {
+        ForEach(model.rows) { row in
+          StoryRowView(row: row).id(row.id)
+        }
+      }
+      .padding(.horizontal, 14)
+      .padding(.bottom, 24)
+      .frame(maxWidth: 820)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if model.rows.isEmpty, model.selectedSeason != nil {
+        Text("Stories for this season appear here once they're added.")
+          .font(.sans(17))
+          .foregroundStyle(palette.inkSoft)
+          .padding(20)
+      }
+    }
   }
 
   /// "2 seasons, downloaded" / "2 seasons, downloading" / "2 seasons".
@@ -156,11 +188,12 @@ private struct StoryRowView: View {
       if let description = row.description {
         StoryDescriptionView(
           description: description, identifier: "story.description.\(row.id)",
-          onPlay: { Task { await app.play(row.id) } })
-          // Under the title: the row's side padding, the number's column and the gap after it.
-          .padding(.leading, 8 + numberWidth + 12)
-          .padding(.trailing, 8)
-          .padding(.bottom, 10)
+          onPlay: { Task { await app.play(row.id) } }
+        )
+        // Under the title: the row's side padding, the number's column and the gap after it.
+        .padding(.leading, 8 + numberWidth + 12)
+        .padding(.trailing, 8)
+        .padding(.bottom, 10)
       }
     }
     .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 1) }

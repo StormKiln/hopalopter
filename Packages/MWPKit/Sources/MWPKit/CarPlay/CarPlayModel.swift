@@ -216,6 +216,16 @@ public enum CarPlayStoryAction: Sendable, Equatable {
     }
   }
 
+  /// The list of the loaded story's season (what the Now Playing album/artist button opens):
+  /// the stories of that season, with the story marked as playing. Nil with nothing loaded or
+  /// when the story isn't in the catalog.
+  public var levelForCurrentStory: CarPlayLevel? {
+    guard let episode = engine.current, let index = catalog.index,
+      let season = index.season(episode.seasonId)
+    else { return nil }
+    return .stories(seasonId: season.id)
+  }
+
   /// The collection a level belongs to.
   public func collectionId(of level: CarPlayLevel) -> String? {
     switch level {
@@ -307,9 +317,7 @@ public enum CarPlayStoryAction: Sendable, Equatable {
   }
 
   /// A season's name: its title, else "Season 3".
-  static func seasonTitle(_ season: Season) -> String {
-    season.title.isEmpty ? "Season \(season.number)" : season.title
-  }
+  static func seasonTitle(_ season: Season) -> String { StoryText.seasonName(season) }
 
   /// "1 story", "24 stories", "24 stories, 10 heard", "24 stories, all heard".
   static func seasonDetail(stories: Int, heard: Int?) -> String {
