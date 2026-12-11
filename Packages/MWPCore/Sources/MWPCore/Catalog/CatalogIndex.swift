@@ -62,6 +62,13 @@ public struct CatalogIndex: Sendable {
     return episodesByID[playOrder[i + 1]]
   }
 
+  /// The known episodes among `ids` in library order (the order `nextEpisode` walks), each
+  /// once. Unknown ids, and episodes with no place in the library, are left out.
+  public func inLibraryOrder(_ ids: some Sequence<String>) -> [Episode] {
+    let known = Set(ids).compactMap { id in playOrderIndex[id].map { (index: $0, id: id) } }
+    return known.sorted { $0.index < $1.index }.compactMap { episodesByID[$0.id] }
+  }
+
   /// The previous story in library order (the mirror of `nextEpisode`); nil before the first.
   public func previousEpisode(before id: String) -> Episode? {
     guard let i = playOrderIndex[id], i > 0 else { return nil }

@@ -21,6 +21,9 @@ public struct SyncResponse: Sendable {
   public let cursor: Int
   public let hasMore: Bool
   public let audioKey: String
+  /// The op types the backend accepts (`/sync` `opTypes`); nil when it does not say, which is
+  /// every backend from before `favourite`.
+  public let opTypes: Set<String>?
 }
 
 public struct SyncAPI: Sendable {
@@ -115,8 +118,14 @@ public struct SyncAPI: Sendable {
       else { throw SyncAPIError.badResponse("sync_shape") }
       raw.append(data)
     }
+    // Anything but a list of strings counts as "not said": hold back what we are unsure of.
+    let opTypes = (obj["opTypes"] as? [Any]).flatMap { list -> Set<String>? in
+      let names = list.compactMap { $0 as? String }
+      return names.count == list.count ? Set(names) : nil
+    }
     return SyncResponse(
-      applied: applied, changes: raw, cursor: cursor, hasMore: hasMore, audioKey: audioKey)
+      applied: applied, changes: raw, cursor: cursor, hasMore: hasMore, audioKey: audioKey,
+      opTypes: opTypes)
   }
 
   // MARK: Transport

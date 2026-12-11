@@ -68,6 +68,26 @@ public struct ListenEvent: Codable, Sendable, Equatable, Identifiable {
   }
 }
 
+/// A listener's heart on a story. Un-hearting is a write (`isFavourite: false`), not a delete,
+/// so it wins or loses last-writer-wins like any other change.
+public struct Favourite: Codable, Sendable, Equatable {
+  public var profileId: String
+  public var episodeId: String
+  public var isFavourite: Bool
+  public var updatedAt: Date
+  public var deviceId: String
+
+  public init(
+    profileId: String, episodeId: String, isFavourite: Bool, updatedAt: Date, deviceId: String
+  ) {
+    self.profileId = profileId
+    self.episodeId = episodeId
+    self.isFavourite = isFavourite
+    self.updatedAt = updatedAt
+    self.deviceId = deviceId
+  }
+}
+
 public struct ProfileState: Codable, Sendable, Equatable {
   public var profileId: String
   public var lastEpisodeId: String

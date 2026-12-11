@@ -49,10 +49,12 @@ private actor FlakyOutbox: SyncOutbox {
   func setRewriteFailures(_ n: Int) { rewriteFailures = n }
   func setAppendAfterRewrite(_ op: SyncOp) { appendAfterRewrite = op }
   func append(_ op: SyncOp) async throws { try await inner.append(op) }
-  func pending(limit: Int) async throws -> [(seq: Int, op: SyncOp)] {
-    try await inner.pending(limit: limit)
+  func pending(limit: Int, holding: Set<String>) async throws -> [(seq: Int, op: SyncOp)] {
+    try await inner.pending(limit: limit, holding: holding)
   }
-  func acknowledge(through seq: Int) async throws { try await inner.acknowledge(through: seq) }
+  func acknowledge(through seq: Int, holding: Set<String>) async throws {
+    try await inner.acknowledge(through: seq, holding: holding)
+  }
   func quarantine(seq: Int) async throws { try await inner.quarantine(seq: seq) }
   func quarantinedCount() async throws -> Int { try await inner.quarantinedCount() }
   func rewriteDeviceId(to newId: String) async throws -> Int {
@@ -107,6 +109,12 @@ private func progress(_ ep: String, _ pos: Double, at: Date = t0, device: String
   .progress(
     EpisodeProgress(
       profileId: "ivy", episodeId: ep, positionSec: pos, updatedAt: at, deviceId: device))
+}
+
+private func heart(_ ep: String, _ on: Bool = true, at: Date = t0, device: String) -> SyncOp {
+  .favourite(
+    Favourite(
+      profileId: "ivy", episodeId: ep, isFavourite: on, updatedAt: at, deviceId: device))
 }
 
 private func listen(_ ep: String, id: UUID = UUID(), device: String) -> SyncOp {
@@ -235,6 +243,101 @@ private func waitUntil(_ cond: @MainActor () -> Bool) async {
     #expect(try await d.outbox.quarantinedCount() == 1)
     #expect(server.feedCount == 2)
     #expect(await d.sleeps.durations.isEmpty)
+    #expect(d.engine.status == .idle(lastSyncedAt: EngineClock().date))
+  }
+
+  // MARK: Favourites (a backend from before the op rejects the whole batch)
+
+  @Test func favouritesSyncBetweenTwoDevices() async throws {
+    let server = FakeSyncServer()
+    let a = Device(server)
+    let b = Device(server)
+    try await a.write(heart("ep1", device: a.deviceId))
+    try await a.write(heart("ep2", device: a.deviceId))
+    try await a.write(heart("ep2", false, at: t0.addingTimeInterval(1), device: a.deviceId))
+    await a.engine.syncNow()
+    #expect(try await a.pending().isEmpty)
+    await b.engine.syncNow()
+    #expect(try await b.store.favourites(profileId: "ivy").map(\.episodeId) == ["ep1"])
+    #expect(try await b.store.favourite(profileId: "ivy", episodeId: "ep2")?.isFavourite == false)
+    #expect(b.remoteChangeCalls == 1)
+  }
+
+  @Test func firstRequestHoldsFavouritesUntilTheServerNamesTheOp() async throws {
+    let server = FakeSyncServer()
+    let d = Device(server)
+    try await d.outbox.append(heart("ep1", device: d.deviceId))
+    try await d.outbox.append(listen("ep1", device: d.deviceId))
+    await d.engine.syncNow()
+    // Capability is unknown at first: the first request carries no favourite, the response
+    // names the type, and the heart goes in the second request.
+    #expect(server.syncRequests.map { $0.ops.map(\.wireType) } == [["listen"], ["favourite"]])
+    #expect(try await d.pending().isEmpty)
+    #expect(try await d.outbox.quarantinedCount() == 0)
+    // Now known: the next heart goes in one request.
+    try await d.outbox.append(heart("ep2", device: d.deviceId))
+    await d.engine.syncNow()
+    #expect(server.syncRequests.last?.ops.map(\.wireType) == ["favourite"])
+    #expect(server.syncRequests.count == 3)
+  }
+
+  @Test func legacyBackendNeverSeesAFavouriteAndTheRestStillSyncs() async throws {
+    let server = FakeSyncServer()
+    server.legacy = true
+    let d = Device(server)
+    try await d.outbox.append(listen("ep1", device: d.deviceId))
+    try await d.outbox.append(heart("ep1", device: d.deviceId))
+    try await d.outbox.append(progress("ep1", 5, device: d.deviceId))
+    await d.engine.syncNow()
+    #expect(server.syncRequests.flatMap(\.ops).map(\.wireType) == ["listen", "progress"])
+    #expect(d.engine.status == .idle(lastSyncedAt: EngineClock().date))
+    // Held, not quarantined and not lost.
+    #expect(try await d.outbox.quarantinedCount() == 0)
+    #expect(try await d.pending().map(\.wireType) == ["favourite"])
+    #expect(await d.sleeps.durations.isEmpty)
+    // A second run does not resend or drop it.
+    await d.engine.syncNow()
+    #expect(try await d.pending().map(\.wireType) == ["favourite"])
+    #expect(server.syncRequests.allSatisfy { !$0.ops.contains { $0.wireType == "favourite" } })
+  }
+
+  @Test func heldFavouritesGoOutOnceTheBackendIsUpgraded() async throws {
+    let server = FakeSyncServer()
+    server.legacy = true
+    let d = Device(server)
+    try await d.outbox.append(heart("ep1", device: d.deviceId))
+    await d.engine.syncNow()
+    #expect(try await d.pending().count == 1)
+    server.legacy = false  // `make infra-apply`
+    await d.engine.syncNow()
+    #expect(try await d.pending().isEmpty)
+    #expect(server.feedCount == 1)
+    #expect(try await d.outbox.quarantinedCount() == 0)
+  }
+
+  @Test func manyHeldFavouritesDoNotStarveOtherOps() async throws {
+    let server = FakeSyncServer()
+    server.legacy = true
+    let d = Device(server)
+    for i in 0..<150 { try await d.outbox.append(heart("ep\(i)", device: d.deviceId)) }
+    try await d.outbox.append(listen("late", device: d.deviceId))
+    await d.engine.syncNow()
+    #expect(server.feedCount == 1)
+    #expect(try await d.pending().count == 150)
+  }
+
+  @Test func aServerThatNamesTheOpButRefusesItQuarantinesOnlyThatOp() async throws {
+    let server = FakeSyncServer()
+    server.reject { if case .favourite(let f) = $0 { f.episodeId == "bad" } else { false } }
+    let d = Device(server)
+    await d.engine.syncNow()  // learn the capability first
+    try await d.outbox.append(listen("ep1", device: d.deviceId))
+    try await d.outbox.append(heart("bad", device: d.deviceId))
+    try await d.outbox.append(heart("ok", device: d.deviceId))
+    await d.engine.syncNow()
+    #expect(try await d.pending().isEmpty)
+    #expect(try await d.outbox.quarantinedCount() == 1)
+    #expect(server.feedCount == 2)  // the listen and the good heart
     #expect(d.engine.status == .idle(lastSyncedAt: EngineClock().date))
   }
 

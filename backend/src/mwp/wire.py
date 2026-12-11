@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-OpType = Literal["profile", "progress", "state", "listen"]
+OpType = Literal["profile", "progress", "state", "listen", "favourite"]
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _DATE_RE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{3}))?Z")
@@ -148,6 +148,23 @@ def _progress(d: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _bool(d: dict[str, Any], key: str) -> bool:
+    v = d.get(key)
+    if not isinstance(v, bool):
+        raise WireError(f"{key} must be a bool")
+    return v
+
+
+def _favourite(d: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "profileId": _ident(d, "profileId"),
+        "episodeId": _ident(d, "episodeId"),
+        "isFavourite": _bool(d, "isFavourite"),
+        "updatedAt": _date(d, "updatedAt"),
+        "deviceId": _uuid(d, "deviceId"),
+    }
+
+
 def _state(d: dict[str, Any]) -> dict[str, Any]:
     return {
         "profileId": _ident(d, "profileId"),
@@ -167,7 +184,17 @@ def _listen(d: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-_VALIDATORS = {"profile": _profile, "progress": _progress, "state": _state, "listen": _listen}
+_VALIDATORS = {
+    "profile": _profile,
+    "progress": _progress,
+    "state": _state,
+    "listen": _listen,
+    "favourite": _favourite,
+}
+
+# Op types this server accepts, in contract order. `/sync` returns them so a client can hold
+# back a type an older server would reject (the whole batch is all-or-nothing).
+OP_TYPES: tuple[str, ...] = tuple(_VALIDATORS)
 
 
 def parse_op(obj: Any) -> Op:
@@ -200,6 +227,8 @@ def item_key(op: Op) -> str:
             return f"STATE#{d['profileId']}"
         case "listen":
             return f"LISTEN#{d['id']}"
+        case "favourite":
+            return f"FAVOURITE#{d['profileId']}#{d['episodeId']}"
 
 
 def lww_key(op: Op) -> str | None:

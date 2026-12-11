@@ -1,0 +1,4 @@
+[
+  {"data":{"deviceId":"00000000-0000-4000-8000-000000000000","episodeId":"e1","isFavourite":true,"profileId":"p1","updatedAt":"2026-12-07T19:00:00.000Z"},"type":"favourite"},
+  {"data":{"deviceId":"ffffffff-ffff-4fff-8fff-ffffffffffff","episodeId":"e1","isFavourite":false,"profileId":"p1","updatedAt":"2026-12-07T19:00:00.123Z"},"type":"favourite"}
+]

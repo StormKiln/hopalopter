@@ -16,13 +16,14 @@ public actor InMemoryOutbox: SyncOutbox {
     nextSeq += 1
   }
 
-  public func pending(limit: Int) async throws -> [(seq: Int, op: SyncOp)] {
+  public func pending(limit: Int, holding: Set<String>) async throws -> [(seq: Int, op: SyncOp)] {
     guard limit > 0 else { return [] }
-    return rows.lazy.filter { !$0.quarantined }.prefix(limit).map { (seq: $0.seq, op: $0.op) }
+    return rows.lazy.filter { !$0.quarantined && !holding.contains($0.op.wireType) }
+      .prefix(limit).map { (seq: $0.seq, op: $0.op) }
   }
 
-  public func acknowledge(through seq: Int) async throws {
-    rows.removeAll { $0.seq <= seq && !$0.quarantined }
+  public func acknowledge(through seq: Int, holding: Set<String>) async throws {
+    rows.removeAll { $0.seq <= seq && !$0.quarantined && !holding.contains($0.op.wireType) }
   }
 
   public func quarantine(seq: Int) async throws {

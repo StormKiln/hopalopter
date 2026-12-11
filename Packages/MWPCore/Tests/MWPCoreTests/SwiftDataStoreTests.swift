@@ -172,4 +172,49 @@ import Testing
         .state(ProfileState(profileId: "p", lastEpisodeId: "e", updatedAt: t(1), deviceId: "new"))
       ])
   }
+
+}
+
+@Suite(.serialized) struct SwiftDataMigrationTests {
+  /// The store written by the last release has no favourites entity. Opening it with the
+  /// current schema is an additive (lightweight) change: nothing is lost, hearts work.
+  @Test func storeFromThePreviousReleaseOpensWithFavouritesAdded() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("mwp.store")
+    let previousRelease = Schema([
+      ProfileRecord.self, ProgressRecord.self, StateRecord.self, ListenRecord.self,
+      OutboxRecord.self, OutboxCounterRecord.self,
+    ])
+    #expect(SwiftDataStack.schema.entities.count == previousRelease.entities.count + 1)
+    do {
+      let old = try ModelContainer(
+        for: previousRelease, configurations: ModelConfiguration(url: url))
+      let store = SwiftDataFamilyStore(modelContainer: old)
+      let box = SwiftDataOutbox(modelContainer: old)
+      try await store.upsert(
+        Profile(
+          id: "p1", name: "Ada", avatar: Avatar(symbol: "star", colorHex: "#FFAA00"),
+          sortOrder: 0, updatedAt: t(1), deviceId: "a", deleted: false))
+      try await store.upsert(
+        EpisodeProgress(
+          profileId: "p1", episodeId: "e1", positionSec: 42, updatedAt: t(2), deviceId: "a"))
+      try await store.insert(
+        ListenEvent(id: UUID(), profileId: "p1", episodeId: "e1", completedAt: t(3), deviceId: "a"))
+      try await box.append(
+        .state(ProfileState(profileId: "p1", lastEpisodeId: "e1", updatedAt: t(4), deviceId: "a")))
+    }
+    let pair = try SwiftDataStack.make(url: url)
+    #expect(try await pair.store.profiles().map(\.name) == ["Ada"])
+    #expect(try await pair.store.progress(profileId: "p1", episodeId: "e1")?.positionSec == 42)
+    #expect(try await pair.store.listenCount(profileId: "p1", episodeId: "e1") == 1)
+    #expect(try await pair.outbox.pending(limit: 10).map(\.seq) == [1])
+    #expect(try await pair.store.favourites(profileId: "p1").isEmpty)
+    try await pair.store.setFavourite(
+      Favourite(
+        profileId: "p1", episodeId: "e1", isFavourite: true, updatedAt: t(5), deviceId: "a"))
+    let reopened = try SwiftDataStack.make(url: url)
+    #expect(try await reopened.store.favourites(profileId: "p1").map(\.episodeId) == ["e1"])
+  }
 }

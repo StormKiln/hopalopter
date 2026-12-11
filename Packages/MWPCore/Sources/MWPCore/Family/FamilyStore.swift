@@ -23,6 +23,13 @@ public protocol FamilyStore: Sendable {
   func upsert(_ p: EpisodeProgress) async throws
   func state(profileId: String) async throws -> ProfileState?
   func upsert(_ s: ProfileState) async throws
+  /// The stored heart for one story, including a cleared one (`isFavourite == false`).
+  func favourite(profileId: String, episodeId: String) async throws -> Favourite?
+  /// Last-writer-wins by `(updatedAt, deviceId)` per profile and story, like progress.
+  func setFavourite(_ f: Favourite) async throws
+  /// The profile's hearted stories (`isFavourite == true`), sorted by `episodeId`; catalog
+  /// order is the caller's job (`CatalogIndex.inLibraryOrder`). Empty for a deleted profile.
+  func favourites(profileId: String) async throws -> [Favourite]
   /// Idempotent by `id`.
   func insert(_ e: ListenEvent) async throws
   func listenCount(profileId: String, episodeId: String) async throws -> Int
@@ -38,6 +45,7 @@ extension FamilyStore {
     case .progress(let v): try await upsert(v)
     case .state(let v): try await upsert(v)
     case .listen(let v): try await insert(v)
+    case .favourite(let v): try await setFavourite(v)
     }
   }
 }

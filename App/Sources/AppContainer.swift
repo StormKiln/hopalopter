@@ -50,6 +50,8 @@ import os
   let engine: PlaybackEngine
   let audio: AppAudio
   let profiles: ProfileService
+  /// Hearts on stories (no screen uses them yet; the UI arrives with the Favourites row).
+  let favourites: FavouritesService
   let selection: ListenerSelection
   let who: WhoListeningModel
   let home: HomeModel
@@ -225,6 +227,8 @@ import os
       isOnline: { reachability.isOnline })
     audio = AppAudio(engine: engine, catalog: catalog)
     profiles = ProfileService(store: store, outbox: outbox, deviceId: deviceId, clock: clock)
+    favourites = FavouritesService(
+      store: store, outbox: outbox, deviceId: deviceId, clock: clock)
     selection = ListenerSelection(defaults: defaults)
     // Until the first profile read completes, nothing may prune the saved selection.
     selection.reconcile(with: [], loaded: false)
@@ -580,6 +584,11 @@ import os
   /// coalesced by the models.
   func refreshModels() async {
     modelsVersion += 1
+    do {
+      try await favourites.refresh()
+    } catch {
+      log.error("favourites read failed: \(error)")
+    }
     await home.refresh()
   }
 

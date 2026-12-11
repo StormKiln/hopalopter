@@ -5,8 +5,9 @@ Cross-language contract between `MWPCore` (`Sync/SyncOp.swift`) and the Python b
 ## Envelope
 
 Every op is `{"type": <string>, "data": <object>}`. The Swift encoder emits keys sorted
-alphabetically at every level. `type` is one of `profile`, `progress`, `state`, `listen`;
-unknown types are a decode error (the Swift outbox quarantines such rows).
+alphabetically at every level. `type` is one of `profile`, `progress`, `state`, `listen`, `favourite`;
+unknown types are a decode error (the Swift outbox quarantines such rows). `/sync` responses
+name the types the backend accepts in `opTypes` (see "Adding an op type").
 
 ## Fields (camelCase)
 
@@ -16,6 +17,26 @@ unknown types are a decode error (the Swift outbox quarantines such rows).
 | `progress` | `profileId`, `episodeId`, `positionSec` (number), `updatedAt`, `deviceId` |
 | `state` | `profileId`, `lastEpisodeId`, `updatedAt`, `deviceId` |
 | `listen` | `id`, `profileId`, `episodeId`, `completedAt`, `deviceId` |
+| `favourite` | `profileId`, `episodeId`, `isFavourite` (bool), `updatedAt`, `deviceId` |
+
+`favourite` is a listener's heart on a story. `isFavourite: false` is an ordinary write that
+replaces the heart (never a delete), so it wins or loses last-writer-wins like any other value.
+A device hearting a story for several selected listeners sends one op per listener.
+
+### Storage keys
+
+The backend keeps one item per key under the family; a winning write replaces the item and moves
+it to a new feed position.
+
+| type | item key | ordering |
+|---|---|---|
+| `profile` | `PROFILE#<id>` | LWW |
+| `progress` | `PROGRESS#<profileId>#<episodeId>` | LWW |
+| `state` | `STATE#<profileId>` | LWW |
+| `listen` | `LISTEN#<id>` | append-only |
+| `favourite` | `FAVOURITE#<profileId>#<episodeId>` | LWW |
+
+Ids never contain `#`, so keys cannot collide.
 
 ## Dates
 
@@ -25,9 +46,10 @@ ISO-8601 UTC with exactly three fractional digits and a trailing `Z`, for exampl
 Swift also accepts dates without fractional seconds on decode; the backend should always send
 three digits.
 
-## Last-writer-wins (profile, progress, state)
+## Last-writer-wins (profile, progress, state, favourite)
 
-For the same key (`id`; `profileId`+`episodeId`; `profileId`), compare the incoming and
+For the same key (`id`; `profileId`+`episodeId`; `profileId`; `profileId`+`episodeId` for
+`favourite`), compare the incoming and
 existing `(updatedAt, deviceId)`:
 
 1. Later millisecond `updatedAt` wins.
@@ -35,7 +57,9 @@ existing `(updatedAt, deviceId)`:
 3. If both are equal, the existing value stays.
 
 `deviceId` MUST be a lowercase ASCII UUID string, so every implementation orders it identically.
-A device never emits two different writes with the same (millisecond, `deviceId`).
+A device never emits two different writes with the same (millisecond, `deviceId`). Whether the
+heart is on or off plays no part in the ordering, so two devices toggling the same story
+converge on the write with the greater `(updatedAt, deviceId)`, and replaying an op is a no-op.
 
 ## Listen events
 
@@ -43,6 +67,8 @@ Append-only and idempotent by `id`, a lowercase UUID string (Swift's default upp
 `UUID` encoding is converted on the wire). Replaying an event with a known `id` is a no-op.
 
 ## Values
+
+`isFavourite` is a JSON boolean; `0`, `1`, `"true"` and `null` are rejected with `invalid_op`.
 
 `positionSec` is always finite (never NaN or infinity) and `>= 0`; the recorder clamps it to
 `0...durationSec` when the duration is known.
@@ -102,11 +128,13 @@ Empty body. Creates a pairing code for the caller's family. Response
 Request `{"cursor": <int, 0 at first>, "ops": [<op>, ...]}` with at most 500 ops, each
 stamped with the caller's own `deviceId` and with a date no more than 24 h in the future.
 Response `{"applied": <int>, "changes": [<op>, ...], "cursor": <int>, "hasMore": <bool>,
-"audioKey": "<current audio key>"}`.
+"audioKey": "<current audio key>", "opTypes": ["<type>", ...]}`.
 `changes` holds at most 500 ops with server sequence greater than `cursor`, in order;
 `cursor` is the last one's sequence (the request cursor if there are none). While `hasMore`
 is true, call again with the new cursor (and empty `ops`). `changes` may include the caller's
-own ops; applying them again is harmless.
+own ops; applying them again is harmless. `opTypes` lists every op `type` this backend accepts
+(`profile`, `progress`, `state`, `listen`, `favourite`). Backends from before `favourite` do not
+send the field.
 
 ### Error codes
 
@@ -139,7 +167,7 @@ use `unicodeScalars.count` (not `String.count`). Strings must not contain surrog
 |---|---|
 | profile `name` | 1-60 code points |
 | avatar `symbol` | 1-64 code points |
-| ids (`id`, `profileId`, `episodeId`, `lastEpisodeId`) | 1-128 code points, no `#` |
+| ids (`id`, `profileId`, `episodeId`, `lastEpisodeId`) | 1-128 code points, no `#` (this includes a `favourite`'s `profileId` and `episodeId`) |
 | avatar `colorHex` | `#RRGGBB` or `#RRGGBBAA` |
 | `sortOrder` | integer in `-2^31 ... 2^31-1` |
 | device name (`deviceName`) | 1-40 code points after NFC normalisation and trimming; no category Cc/Cf (except U+200D ZWJ and U+FE0F VS16, kept for emoji sequences), Cs, Co, Cn, Zl or Zp |
@@ -151,11 +179,18 @@ use `unicodeScalars.count` (not `String.count`). Strings must not contain surrog
 - **Retry/backoff.** Retry 429, 500, 502, 503, 504 and network errors with exponential backoff
   and jitter (see Gateway-generated errors). Other 4xx are not retried; 401 means re-pair.
 - **Decode individually.** Decode each change op on its own. Skip any that cannot be decoded
-  (unknown type, bad shape) but still advance the cursor past them.
+  (unknown type, bad shape) but still advance the cursor past them. This is how a client from
+  before `favourite` copes with a `favourite` in `changes`: it skips it and moves on.
 - **Quarantine.** On `invalid_op` or `device_mismatch`, quarantine the outbox op at `index`
   (it will never succeed) and resend the rest; do not retry the whole batch unchanged.
 - **Paging.** While `hasMore` is true, call `/sync` again with the returned cursor and empty
   `ops`. Persist the new cursor only after the changes it covers have been applied locally.
+- **Hold back new op types.** Do not upload a type added after the first release (today
+  `favourite`) until a `/sync` response lists it in `opTypes`; keep such ops queued, not
+  quarantined. The first `/sync` of a launch therefore goes without them (an empty upload is
+  fine) and they follow once the response names the type. A response without `opTypes` means
+  the backend predates them: keep holding. Reset what was learned when pairing again or
+  disconnecting.
 - **Upload cap.** Send at most 100 ops per request (the server accepts 500).
 - **Audio key.** Take `audioKey` from every successful `/sync` and replace the stored key.
 - **Server-originated ops.** Never re-queue ops that arrived in `changes` into the outbox.
@@ -167,3 +202,21 @@ use `unicodeScalars.count` (not `String.count`). Strings must not contain surrog
   URLs handed to Cast. The CDN sends CORS headers (`Access-Control-Allow-Origin: *`, allow
   `Range`, expose `Content-Range, Content-Length, Accept-Ranges`) and answers
   `OPTIONS` preflights (204, at the edge) without a key, so a Cast receiver can fetch with `Range`.
+
+## Adding an op type
+
+`/sync` is all-or-nothing: a backend that does not know a type refuses the whole batch with
+`invalid_op`, and a client that sent it would quarantine that op for good. So a new type is
+rolled out in this order:
+
+1. **Deploy the backend first** (`make infra-apply`, which ships the Lambda). Old app builds are
+   unaffected: they skip the new type in `changes` and still advance the cursor.
+2. **Then release the app build that writes the type.** Builds that gate on `opTypes` (see
+   "Hold back new op types") are safe even if they reach a device before the backend is
+   deployed: the ops wait in the outbox and go out after the backend lists the type.
+3. If a build without the gate ever meets an old backend, the backend answers `invalid_op` with
+   the op's `index`; the client quarantines that op (it is lost for sync) and resends the rest.
+
+The wire shape of each type has a fixture in `docs/sync-wire-fixtures/` that the backend
+(`backend/tests/test_wire.py`) and the Swift client (`SyncOpTests`) both decode and re-encode
+identically.

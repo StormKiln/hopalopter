@@ -19,7 +19,7 @@ import boto3
 
 from mwp.auth import Auth, AuthError, Device
 from mwp.repo import Repo
-from mwp.wire import WireError, dump_op, format_ms, parse_ms, parse_op
+from mwp.wire import OP_TYPES, WireError, dump_op, format_ms, parse_ms, parse_op
 
 log = logging.getLogger(__name__)
 
@@ -189,6 +189,7 @@ def _sync(event: dict[str, Any], deps: _Deps) -> dict[str, Any]:
         "cursor": new_cursor,
         "hasMore": has_more,
         "audioKey": audio_key,
+        "opTypes": list(OP_TYPES),
     }
 
 

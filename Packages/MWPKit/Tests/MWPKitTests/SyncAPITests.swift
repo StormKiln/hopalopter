@@ -246,6 +246,22 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     #expect((obj?["ops"] as? [Any])?.count == 0)
   }
 
+  @Test func syncReadsTheServersOpTypesAndTreatsAnythingElseAsNone() async throws {
+    func opTypes(_ field: String) async throws -> Set<String>? {
+      let api = api { _, _ in
+        self.json(
+          #"{"applied":0,"changes":[],"cursor":5,"hasMore":false,"audioKey":"\#(Self.key)"\#(field)}"#
+        )
+      }
+      return try await api.sync(creds(), ops: [], cursor: 5).opTypes
+    }
+    #expect(
+      try await opTypes(#","opTypes":["profile","favourite"]"#) == ["profile", "favourite"])
+    #expect(try await opTypes("") == nil)  // a backend from before the field existed
+    #expect(try await opTypes(#","opTypes":"favourite""#) == nil)
+    #expect(try await opTypes(#","opTypes":["favourite",3]"#) == nil)
+  }
+
   @Test func syncMalformedResponsesAreBadResponse() async {
     for body in [
       "[]", #"{"applied":1}"#,

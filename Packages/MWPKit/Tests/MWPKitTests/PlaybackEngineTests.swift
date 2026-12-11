@@ -141,6 +141,13 @@ final class GatedStore: FamilyStore {
     await stateGate.pass()
     try await inner.upsert(s)
   }
+  func favourite(profileId: String, episodeId: String) async throws -> Favourite? {
+    try await inner.favourite(profileId: profileId, episodeId: episodeId)
+  }
+  func setFavourite(_ f: Favourite) async throws { try await inner.setFavourite(f) }
+  func favourites(profileId: String) async throws -> [Favourite] {
+    try await inner.favourites(profileId: profileId)
+  }
   func insert(_ e: ListenEvent) async throws { try await inner.insert(e) }
   func listenCount(profileId: String, episodeId: String) async throws -> Int {
     try await inner.listenCount(profileId: profileId, episodeId: episodeId)

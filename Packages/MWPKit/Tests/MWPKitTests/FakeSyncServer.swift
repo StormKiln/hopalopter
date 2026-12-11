@@ -6,6 +6,8 @@ import MWPCore
 /// In-memory implementation of the sync wire contract (docs/sync-wire-contract.md), reached
 /// through `FakeSyncProtocol`. One family; LWW by (millisecond, deviceId); listens idempotent by
 /// id; one feed item per key whose seq is bumped when a write wins (like `mwp.repo`).
+/// `legacy` makes it the backend from before the `favourite` op: it neither names its op types in
+/// `/sync` responses nor accepts a `favourite` (`invalid_op`, refusing the whole batch).
 final class FakeSyncServer: @unchecked Sendable {
   enum Failure: Sendable {
     case status(Int, String)
@@ -38,6 +40,7 @@ final class FakeSyncServer: @unchecked Sendable {
   private var _requests: [Request] = []
   private var _pageSize = 500
   private var _audioKey = String(repeating: "k", count: 32)
+  private var _legacy = false
   private var _rejects: (@Sendable (SyncOp) -> Bool)?
   private var _beforeSync: (@Sendable (Int) async -> Void)?
 
@@ -65,6 +68,10 @@ final class FakeSyncServer: @unchecked Sendable {
   var audioKey: String {
     get { lock.withLock { _audioKey } }
     set { lock.withLock { _audioKey = newValue } }
+  }
+  var legacy: Bool {
+    get { lock.withLock { _legacy } }
+    set { lock.withLock { _legacy = newValue } }
   }
   /// Ops for which this returns true are refused with `invalid_op` at their index.
   func reject(_ f: @escaping @Sendable (SyncOp) -> Bool) { lock.withLock { _rejects = f } }
@@ -162,16 +169,19 @@ final class FakeSyncServer: @unchecked Sendable {
       // All-or-nothing validation, like the handler.
       for (i, op) in ops.enumerated() {
         if _rejects?(op) == true { return Self.error(400, "invalid_op", index: i) }
+        if _legacy, op.wireType == "favourite" { return Self.error(400, "invalid_op", index: i) }
         if op.deviceId != deviceId { return Self.error(400, "device_mismatch", index: i) }
       }
       let applied = ops.filter { store($0) }.count
       let sorted = items.values.filter { $0.seq > cursor }.sorted { $0.seq < $1.seq }
       let page = Array(sorted.prefix(_pageSize))
       let changes = page.map { try! JSONSerialization.jsonObject(with: $0.raw) }
-      return Self.json([
+      var body: [String: Any] = [
         "applied": applied, "changes": changes, "cursor": page.last?.seq ?? cursor,
         "hasMore": sorted.count > page.count, "audioKey": _audioKey,
-      ])
+      ]
+      if !_legacy { body["opTypes"] = Self.opTypes }
+      return Self.json(body)
     }
   }
 
@@ -196,8 +206,13 @@ final class FakeSyncServer: @unchecked Sendable {
       return ("progress#\(v.profileId)#\(v.episodeId)", (epochMillis(v.updatedAt), v.deviceId))
     case .state(let v): return ("state#\(v.profileId)", (epochMillis(v.updatedAt), v.deviceId))
     case .listen(let v): return ("listen#\(v.id.uuidString.lowercased())", nil)
+    case .favourite(let v):
+      return ("favourite#\(v.profileId)#\(v.episodeId)", (epochMillis(v.updatedAt), v.deviceId))
     }
   }
+
+  /// What `mwp.wire.OP_TYPES` returns.
+  static let opTypes = ["profile", "progress", "state", "listen", "favourite"]
 
   /// Status meaning "fail the request with the URLError code in the body".
   static let networkFailure = -1

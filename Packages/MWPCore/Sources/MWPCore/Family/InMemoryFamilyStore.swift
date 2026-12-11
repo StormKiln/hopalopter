@@ -9,6 +9,7 @@ public actor InMemoryFamilyStore: FamilyStore {
   private var profilesByID: [String: Profile] = [:]
   private var progressByKey: [Key: EpisodeProgress] = [:]
   private var statesByProfile: [String: ProfileState] = [:]
+  private var favouritesByKey: [Key: Favourite] = [:]
   private var events: [UUID: ListenEvent] = [:]
 
   public init() {}
@@ -53,6 +54,27 @@ public actor InMemoryFamilyStore: FamilyStore {
       return
     }
     statesByProfile[s.profileId] = s
+  }
+
+  public func favourite(profileId: String, episodeId: String) async throws -> Favourite? {
+    favouritesByKey[Key(profileId: profileId, episodeId: episodeId)]
+  }
+
+  public func setFavourite(_ f: Favourite) async throws {
+    let key = Key(profileId: f.profileId, episodeId: f.episodeId)
+    if let old = favouritesByKey[key],
+      !Merge.wins((f.updatedAt, f.deviceId), over: (old.updatedAt, old.deviceId))
+    {
+      return
+    }
+    favouritesByKey[key] = f
+  }
+
+  public func favourites(profileId: String) async throws -> [Favourite] {
+    if profilesByID[profileId]?.deleted == true { return [] }
+    return favouritesByKey.values
+      .filter { $0.profileId == profileId && $0.isFavourite }
+      .sorted { $0.episodeId < $1.episodeId }
   }
 
   public func insert(_ e: ListenEvent) async throws {
