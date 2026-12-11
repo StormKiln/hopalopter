@@ -66,8 +66,8 @@ app-build-release: app-generate $(if $(filter 1,$(RELEASE_REQUIRE_HOSTS)),config
 	if [ -n "$$found" ]; then echo "Release app bundles dev content: $$found" >&2; exit 1; fi
 	@if grep -q DevContentEndpointProvider "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
 		echo "Release app links DevContentEndpointProvider" >&2; exit 1; fi
-	@if grep -q -e DebugFakeSpeechRecognizer -e FakeSpeechHold -e RouteDebugLog -e nowplaying.routes.invoked "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
-		echo "Release app links DEBUG-only test hooks (fake speech recogniser or route probe)" >&2; exit 1; fi
+	@if grep -q -e DebugFakeSpeechRecognizer -e FakeSpeechHold -e RouteDebugLog -e nowplaying.routes.invoked -e SeedFavourites -e SeedProfiles "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
+		echo "Release app links DEBUG-only test hooks (fake speech recogniser, route probe or seed arguments)" >&2; exit 1; fi
 	@scripts/check-plist-keys.sh "$(APP_RELEASE_PRODUCT)/Info.plist" $(VOICE_PLIST_KEYS)
 	@if /usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity' "$(APP_RELEASE_PRODUCT)/Info.plist" >/dev/null 2>&1; then \
 		echo "Release Info.plist carries NSAppTransportSecurity (Debug only)" >&2; exit 1; fi

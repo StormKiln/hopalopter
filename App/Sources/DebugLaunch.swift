@@ -8,6 +8,8 @@
   /// - `-SeedProfiles`: adds Ivy 🐰 and Theo 🐻 when there are no profiles, and selects both.
   /// - `-SeedHistory`: gives them the mockup's listening history in the first collection
   ///   (stories 1–11 heard, story 12 part-way through).
+  /// - `-SeedFavourites`: with `-SeedProfiles`, hearts some stories for Ivy and Theo (seven
+  ///   different ones between them, so Home's Favourites row has a "See all").
   /// - `-StartScreen who|home|collection|nowplaying|stories|family`.
   /// - `-UITestFixture`: for UI tests. A fresh temporary store and the tiny `UITestContent`
   ///   library, Ivy and Theo created but nobody selected, and animations off.
@@ -91,6 +93,9 @@
             app.selection.toggle(id)
           }
           if args.contains("-SeedHistory") { await seedHistory(app, ivy: ivy.id, theo: theo.id) }
+          if args.contains("-SeedFavourites") {
+            await seedFavourites(app, ivy: ivy.id, theo: theo.id)
+          }
         } catch {
           print("SeedProfiles failed: \(error)")
         }
@@ -186,6 +191,20 @@
       guard let card = app.home.continueCard else { return }
       await app.play(card.episodeId)
       await app.engine.pause()
+    }
+
+    /// Hearts by story position in the library (several by both, the rest by one of them).
+    private static func seedFavourites(_ app: AppContainer, ivy: String, theo: String) async {
+      guard let index = app.catalog.index else { return }
+      let all = index.collections.flatMap { c in
+        index.seasons(inCollection: c.id).flatMap { index.episodes(inSeason: $0.id) }
+      }
+      let hearts: [Int: [String]] = [
+        0: [ivy], 2: [ivy, theo], 5: [ivy], 7: [theo], 11: [ivy, theo], 14: [theo], 17: [ivy],
+      ]
+      for (i, who) in hearts where i < all.count {
+        try? await app.favourites.set(true, episodeId: all[i].id, for: who)
+      }
     }
 
     /// The mockup's history: listens per story (Ivy, Theo); story 12 is 38% in.

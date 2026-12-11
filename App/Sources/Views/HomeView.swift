@@ -7,7 +7,8 @@ struct CollectionRoute: Hashable {
   let id: String
 }
 
-/// Home: greeting and listeners, the arched Continue card, Up next, Collections, Heard the most.
+/// Home: greeting and listeners, the arched Continue card, Up next, Favourites, Collections,
+/// Heard the most.
 struct HomeView: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
@@ -66,7 +67,7 @@ struct HomeView: View {
     }
   }
 
-  /// The normal screen below the field: Continue, Up next, Collections, Heard the most.
+  /// The normal screen below the field: Continue, Up next, Favourites, Collections, Heard the most.
   @ViewBuilder private func library(_ home: HomeModel) -> some View {
     Group {
       if let card = home.continueCard {
@@ -80,6 +81,14 @@ struct HomeView: View {
     if !home.upNext.isEmpty {
       SectionHeader(title: "Up next", caption: home.upNextCaption)
       StoryRowScroller(tiles: home.upNext)
+    }
+
+    let favourites = home.favourites
+    if !favourites.isEmpty {
+      FavouritesHeader(count: favourites.count, names: home.listenerNames)
+      StoryRowScroller(
+        tiles: Array(favourites.prefix(HomeModel.maxFavouritesShown)),
+        identifierPrefix: "home.favourites.tile")
     }
 
     if !home.collections.isEmpty {
@@ -217,9 +226,11 @@ private struct ContinueCardView: View {
 
 // MARK: - Rows and grids
 
-/// A horizontal row of small story tiles (Up next, Heard the most). Tapping plays.
+/// A horizontal row of small story tiles (Up next, Favourites, Heard the most). Tapping plays.
 struct StoryRowScroller: View {
   let tiles: [StoryTile]
+  /// When set, each tile gets the accessibility identifier "<prefix>.<story id>".
+  var identifierPrefix: String?
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
 
@@ -255,6 +266,7 @@ struct StoryRowScroller: View {
           .accessibilityElement(children: .combine)
           .accessibilityLabel("\(tile.title), \(tile.detail)")
           .accessibilityHint("Plays this story")
+          .modifier(OptionalIdentifier(identifier: identifierPrefix.map { "\($0).\(tile.id)" }))
         }
       }
       .padding(.horizontal, 20)
@@ -262,6 +274,45 @@ struct StoryRowScroller: View {
     }
     .padding(.horizontal, -20)
     .scrollClipDisabled()
+  }
+}
+
+/// "Favourites" with "See all" once there are more tiles than the row shows, else who they are for.
+private struct FavouritesHeader: View {
+  let count: Int
+  let names: String
+  @Environment(\.palette) private var palette
+
+  private var hasMore: Bool { count > HomeModel.maxFavouritesShown }
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline) {
+      Text("Favourites")
+        .font(.serif(20, .title3))
+        .foregroundStyle(palette.ink)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("home.favourites.header")
+      Spacer(minLength: 12)
+      if hasMore {
+        NavigationLink(value: FavouritesRoute()) {
+          Text("See all \(count)")
+            .font(.sans(14, .semibold, .subheadline))
+            .foregroundStyle(palette.ink)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("See all \(count) favourites")
+        .accessibilityIdentifier("home.favourites.seeAll")
+      } else if !names.isEmpty {
+        Text("for \(names)")
+          .font(.sans(14, .regular, .subheadline))
+          .foregroundStyle(palette.inkSoft)
+      }
+    }
+    // The link is 44 pt tall, so it takes the padding the caption's line would have.
+    .padding(.top, hasMore ? 14 : 26)
+    .padding(.bottom, hasMore ? 0 : 12)
   }
 }
 

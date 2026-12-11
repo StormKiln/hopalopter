@@ -47,26 +47,41 @@ struct NowPlayingView: View {
           .accessibilityElement()
           .accessibilityLabel("Cover of \(np.title)")
           .accessibilityAddTraits(.isImage)
+          // After the cover's own accessibility element, so the heart stays a button of its own.
+          .frame(maxWidth: .infinity)
+          .overlay(alignment: .bottomTrailing) {
+            if typeSize.isAccessibilitySize { heart(np).offset(x: 16) }
+          }
 
-          Text(np.title)
-            .font(.serif(26, .title))
-            .foregroundStyle(palette.ink)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 22)
-            .padding(.bottom, 4)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("nowplaying.title")
-          // Where the story lives, as a link back to it; it takes the subtitle's place (the link
-          // names the same collection, season and story number).
-          if let place = np.place {
-            SeasonLink(place: place)
-          } else {
-            Text(np.subtitle)
-              .font(.sans(14, .regular, .subheadline))
-              .foregroundStyle(secondary)
+          // The title and where it lives, with the heart at the end of the block: it takes no
+          // height of its own, and the text keeps clear of it on both sides to stay centred.
+          VStack(spacing: 0) {
+            Text(np.title)
+              .font(.serif(26, .title))
+              .foregroundStyle(palette.ink)
               .multilineTextAlignment(.center)
               .fixedSize(horizontal: false, vertical: true)
+              .padding(.top, 22)
+              .padding(.bottom, 4)
+              .accessibilityAddTraits(.isHeader)
+              .accessibilityIdentifier("nowplaying.title")
+            // Where the story lives, as a link back to it; it takes the subtitle's place (the
+            // link names the same collection, season and story number).
+            if let place = np.place {
+              SeasonLink(place: place)
+            } else {
+              Text(np.subtitle)
+                .font(.sans(14, .regular, .subheadline))
+                .foregroundStyle(secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          // At accessibility sizes the text needs the full width (a narrower column would push
+          // Play down): the heart sits beside the smaller cover instead.
+          .padding(.horizontal, typeSize.isAccessibilitySize ? 0 : 40)
+          .overlay(alignment: .trailing) {
+            if !typeSize.isAccessibilitySize { heart(np).offset(x: 16, y: 10) }
           }
           if let castLine = app.cast.statusLine {
             Label(castLine, systemImage: "tv.and.mediabox")
@@ -153,6 +168,13 @@ struct NowPlayingView: View {
     .sheet(isPresented: $choosingListeners) {
       WhoListeningView { choosingListeners = false }
         .presentationDragIndicator(.visible)
+    }
+  }
+
+  /// The story's heart, 56 pt square; nothing while no story is loaded.
+  @ViewBuilder private func heart(_ np: NowPlayingModel) -> some View {
+    if let id = np.episodeId {
+      HeartButton(episodeId: id, target: 56, iconSize: 28, identifier: "nowplaying.heart")
     }
   }
 

@@ -105,7 +105,11 @@ private struct SearchResultRow: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      playButton
+      // The heart is its own button beside the row's, so tapping it never starts the story.
+      HStack(spacing: 0) {
+        playButton
+        HeartButton(episodeId: row.id, fillsHeight: true, identifier: "search.heart.\(row.id)")
+      }
       if let description = row.description {
         StoryDescriptionView(
           description: description, identifier: "search.description.\(row.id)", onPlay: play)
@@ -174,6 +178,7 @@ private struct SearchResultRow: View {
     .accessibilityHint("Plays this story")
     .accessibilityAddTraits(row.isNowPlaying ? [.isButton, .isSelected] : .isButton)
     .accessibilityIdentifier("search.result.\(row.id)")
+    .heartAction(row.id)
   }
 
   /// The cover's side: scaled a little with text, and a modest fixed size at accessibility sizes.
@@ -182,6 +187,8 @@ private struct SearchResultRow: View {
   private var accessibilityText: String {
     var parts = [row.title, row.spokenPlace, row.remainingText ?? row.durationText]
     parts += app.heardPhrases(for: row.dots)
+    let heart = app.hearts.heart(for: row.id)
+    if heart.fill != .empty { parts.append(heart.value) }
     if row.isNowPlaying { parts.append("Now playing") }
     return parts.joined(separator: ", ")
   }

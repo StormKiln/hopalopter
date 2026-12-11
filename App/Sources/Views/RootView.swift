@@ -298,6 +298,7 @@ struct MainView: View {
       .navigationDestination(for: CollectionRoute.self) { route in
         CollectionView(collectionId: route.id)
       }
+      .navigationDestination(for: FavouritesRoute.self) { _ in FavouritesListView() }
     }
   }
 
