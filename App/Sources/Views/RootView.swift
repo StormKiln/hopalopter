@@ -176,9 +176,14 @@ struct MainView: View {
     var text: String
     var count: Int
   }
-  /// Where the iPad's detail column starts, so the mini player card sits centred under it
-  /// rather than across the sidebar too.
-  @State private var detailMinX: CGFloat = 0
+  /// The iPad's sidebar, which the user can hide on a pushed screen (the system's button in its
+  /// navigation bar). Never hidden on a root screen: see `restoreSidebarAtRoot`.
+  @State private var columnVisibility = NavigationSplitViewVisibility.all
+  /// Where the sidebar column ends, in the split view's coordinates (0 while it is off screen).
+  /// Measured on the sidebar itself, which stays laid out under pushed screens (the detail root
+  /// does not report while a screen is pushed over it).
+  @State private var sidebarEdge: CGFloat = 0
+  private static let splitSpace = "main.split"
   @Namespace private var playerNamespace
 
   init(start: Start) {
@@ -260,7 +265,7 @@ struct MainView: View {
   }
 
   private var splitView: some View {
-    NavigationSplitView {
+    NavigationSplitView(columnVisibility: $columnVisibility) {
       List(Section.allCases, selection: Binding($section)) { s in
         Label(s.rawValue, systemImage: s.symbol)
           .font(.sans(17, .semibold))
@@ -269,13 +274,20 @@ struct MainView: View {
       .navigationTitle(Brand.displayName)
       .scrollContentBackground(.hidden)
       .background(palette.surface2.ignoresSafeArea())
+      .onGeometryChange(for: CGFloat.self) {
+        $0.frame(in: .named(Self.splitSpace)).maxX
+      } action: {
+        sidebarEdge = max(0, $0)
+      }
     } detail: {
       stack(for: section)
         .id(section)
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: {
-          detailMinX = $0
-        }
     }
+    .coordinateSpace(.named(Self.splitSpace))
+    // The home, stories and family screens hide the navigation bar, and with it the button
+    // that brings the sidebar back.
+    .onChange(of: columnVisibility) { restoreSidebarAtRoot() }
+    .onChange(of: paths[section]?.isEmpty ?? true) { restoreSidebarAtRoot() }
     // On the split view, not on the detail column: a screen pushed in the detail column is
     // hosted by the split view's own navigation controller, outside anything the column's
     // content declares, so an inset there is lost under every pushed screen. Here it is one
@@ -287,7 +299,8 @@ struct MainView: View {
           .padding(.bottom, 8)
           .frame(maxWidth: 640)
           .frame(maxWidth: .infinity)
-          .padding(.leading, detailMinX)
+          // Centred under the detail column, not across the sidebar too.
+          .padding(.leading, columnVisibility == .detailOnly ? 0 : sidebarEdge)
           .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
       }
     }
@@ -295,6 +308,14 @@ struct MainView: View {
       reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85),
       value: app.nowPlaying.hasStory)
     .tint(palette.ink)
+  }
+
+  /// The sidebar may be hidden only on a pushed screen, whose navigation bar has the system's
+  /// Show Sidebar button. On a root screen (no bar) it comes back, so it can't be lost.
+  private func restoreSidebarAtRoot() {
+    if columnVisibility == .detailOnly, paths[section]?.isEmpty ?? true {
+      columnVisibility = .all
+    }
   }
 
   private func stack(for s: Section) -> some View {

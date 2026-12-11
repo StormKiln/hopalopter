@@ -68,6 +68,7 @@ struct MiniPlayerView: View {
     .padding(.trailing, 2)
     .modifier(Chrome(style: style, progress: np.progress))
     .matchedTransitionSource(id: NowPlayingTransition.id, in: namespace)
+    .modifier(CardIdentity(style: style))
     .onTapGesture { app.showNowPlaying = true }
     .accessibilityAction(named: "Open player") { app.showNowPlaying = true }
     .accessibilityActions {
@@ -124,6 +125,21 @@ struct MiniPlayerView: View {
           .frame(maxHeight: .infinity, alignment: .bottom)
       }
       .allowsHitTesting(false)
+    }
+  }
+
+  /// Names the free-standing card as a whole (its frame is what must clear content and the
+  /// sidebar); its title and buttons stay separate elements inside it. The accessory is the
+  /// system's, and wrapping it changes what the accessibility audit sees behind it.
+  private struct CardIdentity: ViewModifier {
+    let style: Style
+
+    @ViewBuilder func body(content: Content) -> some View {
+      if style == .card {
+        content.accessibilityElement(children: .contain).accessibilityIdentifier("mini.card")
+      } else {
+        content
+      }
     }
   }
 

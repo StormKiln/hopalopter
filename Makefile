@@ -6,6 +6,8 @@ SIM ?= iPhone 17
 # the newest installed iOS 27 runtime unless overridden (`make app-test SIM_OS=27.1`).
 SIM_OS ?= $(shell xcrun simctl list runtimes | grep -o 'iOS 27\.[0-9.]*' | cut -d' ' -f2 | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
 APP_DEST := platform=iOS Simulator,name=$(SIM),OS=$(SIM_OS)
+IPAD_SIM ?= iPad Pro 13-inch (M5)
+IPAD_DEST := platform=iOS Simulator,name=$(IPAD_SIM),OS=$(SIM_OS)
 APP_DERIVED := build/DerivedData
 # Deployment-specific identifiers (Apple team, API host, AWS bucket names, ...) are GitHub Actions
 # variables on this repo, never committed. `make config-pull` writes the gitignored
@@ -129,10 +131,9 @@ app-test-repeat: app-generate app-uitestfixture app-sim-info
 # The mini player UI tests on an iPad simulator (the split layout's floating card):
 #   make app-test-ipad [IPAD_SIM="iPad Air 11-inch (M4)"] [SIM_OS=27.2]
 # The rest of the suite drives the iPhone tab bar, so app-test stays on SIM.
-IPAD_SIM ?= iPad Pro 13-inch (M5)
-IPAD_TESTS := SmokeTests/testMiniPlayerStaysOnAPushedCollection SmokeTests/testLastRowClearsTheMiniPlayerCardOnIPad
+IPAD_TESTS := SmokeTests/testMiniPlayerStaysOnAPushedCollection SmokeTests/testLastRowClearsTheMiniPlayerCardOnIPad SmokeTests/testMiniPlayerCardStaysClearOfTheSidebarOnIPad
 app-test-ipad: app-generate app-uitestfixture
-	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination 'platform=iOS Simulator,name=$(IPAD_SIM),OS=$(SIM_OS)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) $(addprefix -only-testing:MagicWoodsPlayerUITests/,$(IPAD_TESTS))
+	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(IPAD_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) $(addprefix -only-testing:MagicWoodsPlayerUITests/,$(IPAD_TESTS))
 
 # Copy built content (`make content-build` output in content/) into the Debug app's DevContent.
 app-devcontent:

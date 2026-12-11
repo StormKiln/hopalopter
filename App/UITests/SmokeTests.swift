@@ -339,8 +339,8 @@ final class SmokeTests: XCTestCase {
     chooseListeners(app)
     startFirstStory(app)
     pushCollectionFromStories(app)
-    let mini = element(app, "mini.title")
-    XCTAssertTrue(mini.waitForExistence(timeout: 5), "the mini player is gone")
+    let card = element(app, "mini.card")
+    XCTAssertTrue(card.waitForExistence(timeout: 5), "the mini player is gone")
     let last = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Story 5, '")).firstMatch
     var swipes = 0
     // The list is lazy: the last row isn't there until the page has scrolled to it.
@@ -353,7 +353,86 @@ final class SmokeTests: XCTestCase {
     app.swipeUp()
     XCTAssertTrue(last.isHittable, "cannot reach the last story")
     XCTAssertLessThanOrEqual(
-      last.frame.maxY, mini.frame.minY, "the last row ends under the mini player card")
+      last.frame.maxY, card.frame.minY, "the last row ends under the mini player card")
+  }
+
+  /// The sidebar's right edge on screen, or 0 while it is hidden.
+  private func sidebarEdge(_ app: XCUIApplication) -> CGFloat {
+    guard app.cells.staticTexts["Home"].exists else { return 0 }
+    let sidebar = app.collectionViews["Sidebar"]
+    return sidebar.exists ? max(0, sidebar.frame.maxX) : 0
+  }
+
+  /// Waits for `condition`, e.g. for the sidebar's slide to finish.
+  private func wait(_ what: String, _ condition: @escaping () -> Bool) {
+    let done = XCTNSPredicateExpectation(
+      predicate: NSPredicate(block: { _, _ in condition() }), object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [done], timeout: 5), .completed, what)
+  }
+
+  /// The card is whole on screen, clear of the sidebar (if it is showing) and centred in the
+  /// column to its right, or in the window when there is no sidebar.
+  private func assertCardClearOfSidebar(_ app: XCUIApplication, sidebarShown: Bool, _ context: String) {
+    let card = element(app, "mini.card")
+    let window = app.windows.firstMatch.frame
+    wait("\(context): sidebar \(sidebarShown ? "did not show" : "did not hide")") {
+      (self.sidebarEdge(app) > 0) == sidebarShown
+    }
+    let edge = sidebarEdge(app)
+    let column = CGRect(x: edge, y: 0, width: window.width - edge, height: window.height)
+    // The card's offset follows the sidebar's one frame late: wait for it to settle.
+    wait("\(context): the card is not centred in the detail column (card \(card.frame), column \(column))") {
+      card.exists && abs(card.frame.midX - column.midX) <= 3
+    }
+    XCTAssertGreaterThanOrEqual(card.frame.minX, edge, "\(context): the card overlaps the sidebar")
+    XCTAssertLessThanOrEqual(card.frame.maxX, window.maxX, "\(context): the card runs off screen")
+    XCTAssertTrue(app.windows.firstMatch.frame.contains(card.frame), "\(context): the card is not whole on screen")
+  }
+
+  private func toggleSidebar(_ app: XCUIApplication, showing: Bool) {
+    let button = app.buttons[showing ? "Show Sidebar" : "Hide Sidebar"]
+    XCTAssertTrue(button.waitForExistence(timeout: 5), "no \(showing ? "Show" : "Hide") Sidebar button")
+    button.tap()
+  }
+
+  /// iPad: hiding and showing the sidebar on a pushed collection, in both orientations. The card
+  /// follows the detail column (never over the sidebar, centred under what is left), and the
+  /// sidebar can't be lost: the root screens have no navigation bar, so it comes back on Back.
+  func testMiniPlayerCardStaysClearOfTheSidebarOnIPad() throws {
+    try XCTSkipUnless(
+      UIDevice.current.userInterfaceIdiom == .pad, "the sidebar is iPad-only")
+    let app = launch()
+    chooseListeners(app)
+    startFirstStory(app)
+    XCUIDevice.shared.orientation = .portrait
+    defer { XCUIDevice.shared.orientation = .portrait }
+    for (name, orientation) in [
+      ("portrait", UIDeviceOrientation.portrait), ("landscape", .landscapeLeft),
+    ] {
+      XCUIDevice.shared.orientation = orientation
+      selectSection(app, "Stories")
+      pushCollectionFromStories(app)
+      // Whether the sidebar starts out showing depends on the size; make it show.
+      if sidebarEdge(app) == 0 { toggleSidebar(app, showing: true) }
+      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), pushed")
+
+      toggleSidebar(app, showing: false)
+      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), sidebar hidden")
+
+      // Back to the root with the sidebar hidden: no button there, so it must be back.
+      app.buttons["BackButton"].tap()
+      XCTAssertTrue(app.cells.staticTexts["Home"].waitForExistence(timeout: 5), "\(name): the sidebar is lost at the root")
+      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), root")
+
+      // Pushed again, hidden, shown: the card steps aside again.
+      pushCollectionFromStories(app)
+      toggleSidebar(app, showing: false)
+      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), hidden again")
+      toggleSidebar(app, showing: true)
+      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), shown again")
+      app.buttons["BackButton"].tap()
+      XCTAssertTrue(element(app, "mini.card").waitForExistence(timeout: 5))
+    }
   }
 
   /// Opens Now Playing on the first story of the fixture.
