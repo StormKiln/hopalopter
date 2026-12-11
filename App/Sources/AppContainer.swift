@@ -64,8 +64,11 @@ import os
   let carPlay: CarPlayModel
   /// Google Cast: the session state Now Playing shows, and the handover to and from the speaker.
   let cast: CastSessionModel
+  /// The Cast speaker's volume: Now Playing's slider, the popup and the hardware buttons.
+  let castVolume = CastVolumeModel()
   @ObservationIgnored private let castBridge: GoogleCastBridge
   @ObservationIgnored private var castController: CastController?
+  @ObservationIgnored private var castVolumeHUD: CastVolumeHUD?
 
   /// Launch work (catalog, first profile read) finished: screens can decide what to show.
   private(set) var isReady = false
@@ -258,7 +261,24 @@ import os
     // A story the speaker already plays after a relaunch is adopted for whoever is selected.
     hooks.listeners = { [weak self] in self?.selection.selectedIds ?? [] }
     cast.hooks = hooks
-    castController = CastController(model: cast, bridge: castBridge)
+    castController = CastController(model: cast, volume: castVolume, bridge: castBridge)
+    watchHardwareVolumeButtons()
+    castVolumeHUD = CastVolumeHUD(model: castVolume)
+  }
+
+  /// While a speaker is connected and the app is in front, the audio session is kept active
+  /// (quietly: `AudioSessionController.setVolumeWatch`) so the system delivers the phone's
+  /// volume buttons to the Cast SDK.
+  private func watchHardwareVolumeButtons() {
+    withObservationTracking {
+      _ = castVolume.wantsHardwareButtons
+    } onChange: { [weak self] in
+      Task { @MainActor in
+        guard let self else { return }
+        self.watchHardwareVolumeButtons()  // re-arm before awaiting, so no change is missed
+        await self.audio.session.setVolumeWatch(self.castVolume.wantsHardwareButtons)
+      }
+    }
   }
 
   // MARK: Sync

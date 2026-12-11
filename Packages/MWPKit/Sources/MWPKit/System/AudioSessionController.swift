@@ -11,6 +11,12 @@ import os
   func setCategory() throws
   /// Category `.record`, mode `.measurement`: the microphone for voice search, nothing played.
   func setListeningCategory() throws
+  /// Category `.ambient`: mixes with whatever else plays, never ducks or interrupts it, plays
+  /// nothing itself. For the quiet session that lets the system deliver volume-button presses
+  /// while casting.
+  func setVolumeWatchCategory() throws
+  /// Deactivates without telling other apps they may resume (nothing of theirs was stopped).
+  func releaseVolumeWatch() throws
   /// Returns whether the session ended up in the requested state. Deactivating tells other
   /// apps they may resume their audio.
   func setActive(_ active: Bool) async throws -> Bool
@@ -27,6 +33,14 @@ import os
 
     public func setListeningCategory() throws {
       try AVAudioSession.sharedInstance().setCategory(.record, mode: .measurement)
+    }
+
+    public func setVolumeWatchCategory() throws {
+      try AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default, options: [])
+    }
+
+    public func releaseVolumeWatch() throws {
+      try AVAudioSession.sharedInstance().setActive(false, options: [])
     }
 
     public func setActive(_ active: Bool) async throws -> Bool {
@@ -54,6 +68,12 @@ import os
   public private(set) var isListening = false
   /// The playback session was active when listening began, so it is made active again.
   private var reactivateAfterListening = false
+  /// The session is active only to catch the hardware volume buttons for a Cast speaker
+  /// (`.ambient`: silent, mixes with other apps). Never true together with `isActive`.
+  public private(set) var isWatchingVolume = false
+  /// The app wants the buttons caught (casting, in the foreground); kept so a session the
+  /// system took (a call) or that was handed to voice search is taken again afterwards.
+  private var wantsVolumeWatch = false
   /// In-flight activation/deactivation; later ones wait for it.
   private var sessionOp: Task<Bool, Never>?
   /// Set when an interruption begins while playing (decided inside the event queue, after
@@ -90,10 +110,52 @@ import os
       do {
         try session.setCategory()
         isActive = try await session.setActive(true)
+        if isActive { isWatchingVolume = false }  // the playback session is the active one now
       } catch {
         log.error("audio session activation failed: \(error)")
       }
       return isActive
+    }
+  }
+
+  /// Catches (or stops catching) the hardware volume buttons for a Cast speaker: with the
+  /// session inactive the system sends the buttons to the ringer, not to the app. Activates a
+  /// quiet `.ambient` session (no sound, no ducking, other apps keep playing) while `on`, and
+  /// lets it go again without telling other apps to resume. Does nothing to a playback or
+  /// microphone session (`isActive` / `isListening`): a story that plays here takes the session
+  /// over (`activate`). It doesn't wait for the engine's player to be the speaker's: the Cast
+  /// session reports before the handover to the speaker has finished, and a watch refused then
+  /// would never be asked for again.
+  public func setVolumeWatch(_ on: Bool) async {
+    wantsVolumeWatch = on
+    _ = await runSessionOp { [self] in
+      if on { await startVolumeWatch() } else { stopVolumeWatch() }
+      return isActive
+    }
+  }
+
+  private func startVolumeWatch() async {
+    guard wantsVolumeWatch, !isWatchingVolume, !isListening, !isActive else { return }
+    do {
+      try session.setVolumeWatchCategory()
+      isWatchingVolume = try await session.setActive(true)
+    } catch {
+      log.error("audio session activation for volume buttons failed: \(error)")
+    }
+  }
+
+  private func stopVolumeWatch() {
+    guard isWatchingVolume else { return }
+    isWatchingVolume = false
+    do { try session.releaseVolumeWatch() } catch {
+      // Still active as `.ambient`: leave the category alone (it can't change under an active
+      // session without surprises); the next play sets it again.
+      log.error("audio session release after volume buttons failed: \(error)")
+      return
+    }
+    // Back to the playback category, so the next play (or Control Centre) never meets `.ambient`.
+    do { try session.setCategory() } catch {
+      log.error("audio session category after volume buttons failed: \(error)")
     }
   }
 
@@ -102,13 +164,20 @@ import os
   public func deactivateIfIdle() async {
     _ = await runSessionOp { [self] in
       guard !isListening, isActive, !engine.isPlaying || engine.activePlayerKind == .remote
-      else { return false }
+      else {
+        // Nothing to give back, but the handover to a speaker may have finished since the
+        // watch was first asked for.
+        await startVolumeWatch()
+        return false
+      }
       do {
         _ = try await session.setActive(false)
         isActive = false
       } catch {
         log.error("audio session deactivation failed: \(error)")
       }
+      // Handed to a speaker: the buttons are still wanted, with the quiet session.
+      await startVolumeWatch()
       return isActive
     }
   }
@@ -136,6 +205,7 @@ import os
       }
       reactivateAfterListening = wasActive
       isActive = false  // the record session isn't the playback one
+      isWatchingVolume = false
       isListening = true
       return true
     }
@@ -163,6 +233,7 @@ import os
         log.error("audio session restore after listening failed: \(error)")
       }
       reactivateAfterListening = false
+      await startVolumeWatch()
       return isActive
     }
   }
@@ -209,6 +280,7 @@ import os
     if raw == SystemNotifications.interruptionBegan {
       enqueue { c in
         c.isActive = false  // the system took the session
+        c.isWatchingVolume = false
         // While casting nothing plays here: the speaker keeps going, only the place is saved.
         guard c.engine.activePlayerKind == .local else {
           c.resumeAfterInterruption = false
@@ -224,6 +296,13 @@ import os
       enqueue { c in
         let resume = c.resumeAfterInterruption && shouldResume
         c.resumeAfterInterruption = false
+        // Casting: nothing to resume here, but the buttons are wanted again.
+        if c.wantsVolumeWatch {
+          _ = await c.runSessionOp {
+            await c.startVolumeWatch()
+            return c.isActive
+          }
+        }
         guard resume, await c.activate() else { return }
         await c.engine.resume()
       }
@@ -251,9 +330,16 @@ import os
   private func mediaServicesWereReset() async {
     log.error("media services were reset; rebuilding the local player")
     isActive = false
+    isWatchingVolume = false
     resumeAfterInterruption = false
     do { try session.setCategory() } catch {
       log.error("audio session configuration after reset failed: \(error)")
+    }
+    if wantsVolumeWatch {
+      _ = await runSessionOp { [self] in
+        await startVolumeWatch()
+        return isActive
+      }
     }
     guard let makeLocalPlayer else { return }
     let fresh = makeLocalPlayer()

@@ -1,7 +1,7 @@
 # CarPlay: manual test
 
-CI can't drive CarPlay. `CarPlayModel` (MWPKit) has unit tests for the lists, the caps, the empty
-states and the "nobody selected" routing (`CarPlayModelTests`). The templates and scene in
+CI can't drive CarPlay. `CarPlayModel` (MWPKit) has unit tests for the lists (collections, seasons, stories), the caps,
+the empty states, the single-season shortcut and the "nobody selected" routing (`CarPlayModelTests`). The templates and scene in
 `App/Sources/CarPlay/` need this manual run.
 
 ## Where to run it
@@ -33,9 +33,22 @@ DevContent: `make app-devfixture` or `make app-devcontent`). Then open the CarPl
 4. **Continue.** Continue shows the continue story ("Legends, season 1, story 12") and up to six
    Up next stories, with covers. Tap the continue story: it plays from its saved place and Now
    Playing opens (title, cover, play/pause, skip). The row shows the playing indicator.
-5. **Stories.** Tap a collection: one list opens with a section per season and rows like
-   "Story 3, 12 min. Heard by Ivy". Tap a story: it plays and Now Playing opens. Go back and open
-   a different collection: the old list is replaced, never stacked (one level below the tabs).
+5. **Stories.** Tap a collection with several seasons (Legends): a list of seasons opens, titled
+   with the collection. Each row has the season's title ("Season 3"), "24 stories" (with
+   ", 10 heard" when listeners are selected: stories every selected listener has heard, or
+   ", all heard"), the season's art and a disclosure arrow. Tap a season: its stories open
+   (rows like "Story 3, 12 min. Heard by Ivy"), titled "Season 3". Back returns to the seasons,
+   Back again to the tabs. Tap a story: it plays and Now Playing opens. Back from Now Playing
+   lands on the tabs. Open a different collection: the old lists are replaced, never stacked
+   (the stack is the tabs, seasons and stories at most).
+5a. **Single season.** Tap a collection with one season (Tales): its stories open directly,
+   titled with the collection. There is no seasons list.
+5b. **Playing indicator.** While a story of Legends season 2 plays, the Season 2 row in the seasons
+   list shows the playing indicator, and the story's own row does in the stories list. Changing
+   story moves it; pausing clears it.
+5c. **Live updates.** With a seasons or stories list open, finish a story on the phone (or change
+   who is listening): the heard counts and "Heard by" update in place without the list
+   re-opening.
 6. **Tap the playing story again:** Now Playing opens, playback isn't interrupted. Pause in Now
    Playing, then tap the story: it resumes.
 7. **Disconnect.** While a story plays, close the CarPlay display (or unplug). Playback pauses,
@@ -45,8 +58,14 @@ DevContent: `make app-devfixture` or `make app-devcontent`). Then open the CarPl
    plays.
 9. **Casting.** While a story plays on a Cast speaker, connect and then disconnect CarPlay. The
    speaker keeps playing (the car isn't the speaker's audio route).
-10. **Long lists.** On a head unit with a small item limit, a collection that doesn't fit starts
-    at the continue story's season.
+10. **Long lists.** On a head unit with a small item limit, a season that doesn't fit starts at the
+    continue story (if it is in that season), else at its first story; a collection with more
+    seasons than the limit shows the first ones.
+11. **Template depth.** The audio-app limit is 5 templates (root included); the deepest this app
+    builds is 3 (tabs, seasons, stories). If the car ever refuses the push, the stories take the
+    place of the seasons in the open list (Back leaves the collection). Check the stack with
+    Stories → Legends → Season 1 → a story → Now Playing → Back → Back: no crash, no blank
+    screen.
 
 ## Known limitation
 

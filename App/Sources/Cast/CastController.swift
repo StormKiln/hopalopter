@@ -7,6 +7,7 @@ import MWPKit
 /// the current session's media client. Thin by design: the decisions are in `CastSessionModel`.
 @MainActor final class CastController: NSObject {
   private let model: CastSessionModel
+  private let volume: CastVolumeModel
   private let bridge: GoogleCastBridge
 
   /// Once, from `application(_:didFinishLaunchingWithOptions:)`: the Default Media Receiver,
@@ -22,23 +23,37 @@ import MWPKit
     // Keep the session while the app is in the background (the speaker keeps playing). Any
     // suspension leaves playback alone; only the SDK's final end brings the story back here.
     options.suspendSessionsWhenBackgrounded = false
+    // The phone's volume buttons change the speaker's volume while a session is connected and
+    // the app is in front (the SDK's default is NO: the buttons only change the phone's). The
+    // system only delivers the buttons to the SDK while the app's audio session is active,
+    // which `AudioSessionController.setVolumeWatch` takes care of; the app draws its own
+    // popup (`CastVolumeHUD`), as the system's would show the phone's volume.
+    options.physicalVolumeButtonsWillControlDeviceVolume = true
     GCKCastContext.setSharedInstanceWith(options)
     GCKCastContext.sharedInstance().useDefaultExpandedMediaControls = false
   }
 
   /// Nil when the Cast context wasn't set up (it must be, at launch).
-  init?(model: CastSessionModel, bridge: GoogleCastBridge) {
+  init?(model: CastSessionModel, volume: CastVolumeModel, bridge: GoogleCastBridge) {
     guard GCKCastContext.isSharedInstanceInitialized() else { return nil }
     self.model = model
+    self.volume = volume
     self.bridge = bridge
     super.init()
     let context = GCKCastContext.sharedInstance()
     let sessions = context.sessionManager
+    volume.hooks.setVolume = { [weak sessions] level in
+      _ = sessions?.currentCastSession?.setDeviceVolume(level)
+    }
+    volume.hooks.setMuted = { [weak sessions] muted in
+      _ = sessions?.currentCastSession?.setDeviceMuted(muted)
+    }
     bridge.onUnclaimedMedia = { [weak model] media in _ = model?.send(.receiverReported(media)) }
     sessions.add(self)
     // A session the SDK already holds at launch (resumed after a relaunch).
     if let session = sessions.currentCastSession, sessions.hasConnectedCastSession() {
       started(session.remoteMediaClient, deviceName: session.device.friendlyName, resumed: true)
+      volumeStarted(session)
     }
   }
 
@@ -65,6 +80,19 @@ import MWPKit
   private func ended() {
     model.send(.ended)
     bridge.attach(nil)
+    volume.sessionEnded()
+  }
+
+  /// The speaker's volume and what its volume control can do, as the session reports them.
+  private func volumeStarted(_ session: GCKCastSession) {
+    let traits = session.traits.map {
+      CastVolumeTraits(
+        minimum: $0.minimumVolume, maximum: $0.maximumVolume, increment: $0.volumeIncrement,
+        supportsMuting: $0.supportsMuting)
+    }
+    volume.sessionStarted(
+      volume: session.currentDeviceVolume, muted: session.currentDeviceMuted,
+      traits: traits ?? CastVolumeTraits())
   }
 
   private static func displayName(_ friendlyName: String?) -> String {
@@ -85,7 +113,11 @@ extension CastController: GCKSessionManagerListener {
   nonisolated func sessionManager(_ manager: GCKSessionManager, didStart session: GCKCastSession) {
     nonisolated(unsafe) let client = session.remoteMediaClient
     let name = session.device.friendlyName
-    MainActor.assumeIsolated { started(client, deviceName: name, resumed: false) }
+    nonisolated(unsafe) let session = session
+    MainActor.assumeIsolated {
+      started(client, deviceName: name, resumed: false)
+      volumeStarted(session)
+    }
   }
 
   @objc(sessionManager:didFailToStartCastSession:withError:)
@@ -108,7 +140,11 @@ extension CastController: GCKSessionManagerListener {
   ) {
     nonisolated(unsafe) let client = session.remoteMediaClient
     let name = session.device.friendlyName
-    MainActor.assumeIsolated { started(client, deviceName: name, resumed: true) }
+    nonisolated(unsafe) let session = session
+    MainActor.assumeIsolated {
+      started(client, deviceName: name, resumed: true)
+      volumeStarted(session)
+    }
   }
 
   @objc(sessionManager:willEndCastSession:)
@@ -129,6 +165,19 @@ extension CastController: GCKSessionManagerListener {
     with reason: GCKConnectionSuspendReason
   ) {
     // Whatever the reason, nothing moves until the SDK resumes or ends the session.
-    MainActor.assumeIsolated { _ = model.send(.suspended) }
+    MainActor.assumeIsolated {
+      _ = model.send(.suspended)
+      volume.sessionEnded()  // the speaker can't be reached: no slider, buttons back to the phone
+    }
+  }
+
+  /// Any change of the speaker's volume or mute: from the buttons (the SDK sends the step and the
+  /// receiver reports the new volume), the slider, another phone or the speaker itself.
+  @objc(sessionManager:castSession:didReceiveDeviceVolume:muted:)
+  nonisolated func sessionManager(
+    _ manager: GCKSessionManager, castSession session: GCKCastSession,
+    didReceiveDeviceVolume volume: Float, muted: Bool
+  ) {
+    MainActor.assumeIsolated { self.volume.received(volume: volume, muted: muted) }
   }
 }

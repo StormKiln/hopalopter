@@ -106,6 +106,11 @@ struct NowPlayingView: View {
           TransportControls()
             .padding(.top, 12)
 
+          if app.castVolume.isAvailable {
+            CastVolumeSlider()
+              .padding(.top, 8)
+          }
+
           Spacer(minLength: 12)
 
           ExtrasRow()
@@ -212,6 +217,81 @@ private struct Scrubber: View {
       .accessibilityLabel("Elapsed \(np.elapsed)")
       .accessibilityAddTraits(.isStaticText)
       .accessibilityIdentifier("nowplaying.elapsed")
+    }
+  }
+}
+
+// MARK: - Cast volume
+
+/// The speaker's volume while casting: the same capsule and thumb as the scrubber, with the
+/// speaker icon (tap to mute) and a loud icon at the ends. It follows changes made anywhere
+/// (the phone's volume buttons, another phone, the speaker) and sends the finger's.
+private struct CastVolumeSlider: View {
+  @Environment(AppContainer.self) private var app
+  @Environment(\.palette) private var palette
+  @Environment(\.nowPlayingSecondary) private var secondary
+  /// True while a finger is down. A gesture state, so it resets when the system cancels the
+  /// drag (a call, a sheet, the scene going inactive) as well as when the finger lifts.
+  @GestureState private var dragging = false
+
+  var body: some View {
+    let volume = app.castVolume
+    let device = app.cast.deviceName ?? "speaker"
+    HStack(spacing: 4) {
+      Button {
+        volume.toggleMuted()
+      } label: {
+        Image(systemName: volume.isMuted ? "speaker.slash.fill" : "speaker.fill")
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(secondary ?? palette.inkSoft)
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(SquishButtonStyle(scale: 0.9))
+      .disabled(!volume.traits.supportsMuting)
+      .accessibilityLabel(volume.isMuted ? "Unmute" : "Mute")
+      .accessibilityIdentifier("nowplaying.mute")
+
+      GeometryReader { geo in
+        let w = geo.size.width
+        let shown = CGFloat(volume.sliderValue)
+        ZStack(alignment: .leading) {
+          Capsule().fill(palette.line).frame(height: 8)
+          Capsule().fill(palette.ink).frame(width: max(8, w * shown), height: 8)
+          Circle()
+            .fill(palette.surface)
+            .overlay(Circle().strokeBorder(palette.ink, lineWidth: 3))
+            .frame(width: 22, height: 22)
+            .scaleEffect(volume.isAdjusting ? 1.25 : 1)
+            .offset(x: w * shown - 11)
+        }
+        .frame(height: 44)
+        .contentShape(Rectangle())
+        .gesture(
+          DragGesture(minimumDistance: 0)
+            .updating($dragging) { _, state, _ in state = true }
+            .onChanged { v in
+              volume.setLevel(Float(min(1, max(0, v.location.x / w))))
+            }
+        )
+        .onChange(of: dragging) { _, down in volume.setAdjusting(down) }
+        .onDisappear { volume.setAdjusting(false) }
+        .animation(.spring(response: 0.25), value: volume.isAdjusting)
+      }
+      .frame(height: 44)
+      .accessibilityElement()
+      .accessibilityLabel("Volume on \(device)")
+      .accessibilityValue(volume.accessibilityValue)
+      .accessibilityAdjustableAction { direction in
+        volume.step(up: direction == .increment)
+      }
+      .accessibilityIdentifier("nowplaying.volume")
+
+      Image(systemName: "speaker.wave.3.fill")
+        .font(.system(size: 16, weight: .semibold))
+        .foregroundStyle(secondary ?? palette.inkSoft)
+        .frame(width: 32, height: 44)
+        .accessibilityHidden(true)
     }
   }
 }

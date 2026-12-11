@@ -114,6 +114,46 @@ this manual run on real hardware before each release that touches Cast or playba
     session and keeps playing on the phone. The unit tests cover that case.)
 11. **Pairing guard.** Start pairing (Family → Connect) and, while it runs, try Play from the
     mini player. Nothing plays until pairing has finished.
+12. **Volume buttons and slider.** With the app in front, Cast to the speaker and play.
+    - Press the phone's volume up and down. The speaker's volume changes by one step each press
+      (about 5%), and a pill at the top shows the speaker's volume ("Speaker volume", the level
+      bar and a number) for about two seconds. The system's own volume bar does not appear, and
+      the phone's own volume does not move (check Control Centre's slider before and after).
+    - Press up to the top and down to the bottom: it stops at 100 and 0, with the pill still
+      showing. Mute and unmute on the speaker or Home app: the pill shows the muted icon.
+    - Now Playing shows a volume slider under the transport buttons, with a speaker button on the
+      left (tap to mute) and a loud icon on the right. Drag it: the speaker follows within about
+      a second, the thumb doesn't jump back while the finger is down, and no pill shows. Change
+      the volume with the buttons, from another phone and on the speaker: the slider follows.
+    - VoiceOver: the slider reads "Volume on <speaker>, 40 percent" and swipe up and down
+      changes it by one step; pressing the buttons announces the new volume.
+    - Play another app's music (Spotify) on the phone first, then Cast and press the buttons: the
+      other app is neither ducked nor stopped by this app, and the buttons change the speaker.
+    - Lock the phone, or switch to another app: the buttons change the phone's volume again (the
+      speaker is not touched), and the other app's audio isn't stopped. Come back: the buttons
+      change the speaker again, with no new Cast tap. Cast → Stop casting: the buttons change the
+      phone's volume and the slider is gone.
+    - **Second cast.** Cast, tap Cast → Stop casting, cast again (the same speaker, then
+      another), and press the buttons: the speaker's volume changes and the pill shows, as on
+      the first cast. Repeat after a call or Siri while casting, and after unplugging the
+      headphones or the car's Bluetooth. (A watch that failed to start after the first cast
+      shows as buttons that change the phone's volume.)
+    - Drag the slider quickly end to end: the speaker follows without stuttering, the thumb
+      stays under the finger, and after you let go it stays where you left it (it doesn't jump
+      back to an earlier value or show the pill). Swipe the slider up or down rapidly with
+      VoiceOver: the same.
+    - A speaker with fixed volume (a TV or soundbar that sets it itself): no slider, and the
+      buttons stay on the phone.
+    - A call or Siri while casting, then back to the app: the buttons change the speaker again.
+    Record the speaker model. **Buttons that change the phone's volume while the app is in front
+    and casting, a system volume bar showing, or a stopped or ducked other app, fail this step.**
+
+    **Outside the app (not supported).** Neither iOS nor the Cast SDK offers a way to take the
+    volume buttons from the lock screen or the background. The SDK's buttons only work while the
+    app's audio session is active and the app is in front, and `MPRemoteCommandCenter` has no
+    volume command. Holding a silent playback session to catch them in the background would make
+    this app the system's Now Playing app, stop other apps' audio and cost battery, so it isn't
+    done (see `AudioSessionController.setVolumeWatch`).
 
 Write down the device model, iOS version, receiver model and firmware, and the result of each
 step in the release notes or PR.
