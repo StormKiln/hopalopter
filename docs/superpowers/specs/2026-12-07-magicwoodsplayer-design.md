@@ -164,7 +164,7 @@ Light: warm parchment/cream. Dark: deep forest night. Follows system.
 - **Collection:** immersive header (art + blurred backdrop), season chips, episode rows with
   number, title, duration, progress bar, per-listener listen badges (small avatar dots), download state.
 - **Now Playing:** full-screen; large artwork; background tinted from artwork colours; big
-  play/pause, ±15 s, scrubber, speed, **sleep timer** (end of episode / 15 / 30 / 45 min), Cast +
+  play/pause, ±15 s, scrubber, speed, **sleep timer** (end of episode / 15 / 30 / 45 min / after N stories, 2 to 9, with a volume fade over the last minute: see `docs/testing/bedtime.md`), Cast +
   AirPlay, description, listener avatars. Persistent mini player.
 - **Accessibility:** primary controls ≥ 56 pt, Dynamic Type, VoiceOver labels, Reduce Motion honoured.
 - **Kid lock [call, may slip to v1.1]:** hides delete/download/settings/family behind a parent gesture.

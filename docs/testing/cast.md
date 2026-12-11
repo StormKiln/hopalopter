@@ -108,6 +108,13 @@ this manual run on real hardware before each release that touches Cast or playba
       then switch the timer off again: the speaker carries on through the stories after the
       current one (it may re-buffer for a moment when the timer changes).
       **A speaker that plays on past the timer blocks the build.**
+      **After 2 stories.** Cast story 1, set **After 2 stories** near its end (the tile shows
+      "Story 1 of 2"), and lock the phone. Story 2 starts on the speaker by itself and plays to
+      its end, then the speaker stops: story 3 must not play (the phone shows story 3 paused at
+      0:00 once unlocked, the timer is off, and stories 1 and 2 have one listen each). Repeat
+      with the phone unlocked: the tile moves to "Story 2 of 2" when story 2 starts, and
+      Play afterwards plays story 3 on the speaker. See also [bedtime.md](bedtime.md).
+      **A speaker that plays on past story 2 blocks the build.**
    7. **Mid-story lock.** Cast, play story 1 and lock the phone at about 50% of it (not near
       the end, so the phone never ticks past 90%). Leave it locked until the speaker is two
       stories on (story 3 playing), then unlock. Stories 1 and 2 each have exactly one listen
@@ -133,6 +140,22 @@ this manual run on real hardware before each release that touches Cast or playba
    back. It must not take over the second sender's story: it doesn't adopt it, credits no
    listens for it, and puts its own story back on the speaker (or shows the session as
    ended); it never follows the foreign queue.
+   **Relaunch mid-run.** Cast with **After 2 stories**, let the speaker go on to story 2 (the tile
+   reads "Story 2 of 2"), force-quit the app and reopen it. Now Playing shows "Playing on …" with
+   story 2 playing at the speaker's place and the tile "Story 2 of 2" (the timer was Off until
+   the session resumed). The speaker doesn't
+   re-buffer, switch story or jump (the app took over the queue it already had). Let story 2
+   end with the phone locked: the speaker stops on story 3 paused. A speaker that plays on past
+   story 2 after a relaunch blocks the build. Repeat with another phone casting the same stories
+   to the speaker while this app is closed: this app must replace that queue with its own, still
+   stopping after story 2.
+   **Catch-up after an After 2 stories stop.** Cast story 1 near its end with the timer on
+   **After 2 stories**, lock the phone and let the speaker play story 2 and stop paused on
+   story 3. Unlock and open Now Playing: it shows story 3 paused at 0:00, the timer off, and one
+   listen each for stories 1 and 2. Then repeat with **After 3 stories** and unlock while story 2
+   is still playing: Now Playing shows story 2 playing at the speaker's place, the tile shows
+   "Story 2 of 3", and the speaker doesn't pause, reload or jump back. It still stops after
+   story 3.
    **Catch-up after an End of story stop.** Cast story 1 near its end with the sleep timer on
    **End of story**, lock the phone, and let the speaker stop on story 2. Still without the
    phone, start story 2 from the speaker's own controls (or the Google Home app) and let it play

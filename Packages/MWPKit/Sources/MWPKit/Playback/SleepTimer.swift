@@ -1,13 +1,20 @@
 import Foundation
 import Observation
 
-public enum SleepTimerMode: Sendable, Equatable {
+public enum SleepTimerMode: Sendable, Hashable {
   case off
   case endOfStory
   case minutes(Int)
+  /// Stop when the Nth story of this run reaches its natural end. The story playing when the
+  /// timer is set is story 1; see `SleepTimer.storiesStarted` for how the run is counted.
+  case stories(Int)
 
   /// The minute values the timer offers.
   public static let minuteOptions = [15, 30, 45]
+  /// The story counts `.stories(n)` accepts; anything else is rejected by `SleepTimer.set`.
+  public static let storyRange = 1...9
+  /// The story counts the UI offers (1 is "End of story").
+  public static let storyChoices = Array(2...9)
 }
 
 /// Cancels one scheduled sleep-timer firing.
@@ -41,10 +48,97 @@ public struct TaskSleepScheduler: SleepScheduling {
   }
 }
 
-/// Bedtime timer: `.minutes` fires through the scheduler; `.endOfStory` is read by the
-/// engine when a story ends. Either way the timer turns itself off once it has acted.
+/// A `.stories(n)` run as kept across an app relaunch (the app can be killed while a bedtime
+/// plays on a speaker, or on the phone). Contains no story titles or listener names.
+public struct SavedBedtimeRun: Codable, Equatable, Sendable {
+  public var stories: Int
+  public var storiesStarted: Int
+  /// The story `storiesStarted` counts.
+  public var storyId: String?
+  /// The tag of the queue last sent to a speaker (`RemoteQueueAttaching.queueNonce`): a resumed
+  /// session whose item carries it still has our queue, flags and all.
+  public var queueNonce: String?
+  public var savedAt: Date
+
+  public init(
+    stories: Int, storiesStarted: Int, storyId: String?, queueNonce: String?, savedAt: Date
+  ) {
+    self.stories = stories
+    self.storiesStarted = storiesStarted
+    self.storyId = storyId
+    self.queueNonce = queueNonce
+    self.savedAt = savedAt
+  }
+}
+
+/// Where the run is kept between launches.
+@MainActor public protocol BedtimeRunStoring {
+  func load() -> SavedBedtimeRun?
+  /// nil forgets the run.
+  func save(_ run: SavedBedtimeRun?)
+}
+
+/// `BedtimeRunStoring` in UserDefaults (device-local: never synced).
+@MainActor public struct UserDefaultsBedtimeRunStore: BedtimeRunStoring {
+  public static let defaultsKey = "mwp.bedtimeRun"
+  private let defaults: UserDefaults
+
+  public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+  public func load() -> SavedBedtimeRun? {
+    defaults.data(forKey: Self.defaultsKey).flatMap {
+      try? JSONDecoder().decode(SavedBedtimeRun.self, from: $0)
+    }
+  }
+
+  public func save(_ run: SavedBedtimeRun?) {
+    if let run, let data = try? JSONEncoder().encode(run) {
+      defaults.set(data, forKey: Self.defaultsKey)
+    } else {
+      defaults.removeObject(forKey: Self.defaultsKey)
+    }
+  }
+}
+
+/// Bedtime timer: `.minutes` fires through the scheduler; `.endOfStory` and `.stories` are read
+/// by the engine when a story ends. Either way the timer turns itself off once it has acted.
+///
+/// `.stories(n)` counts the stories its run has started. The story playing when the timer is set
+/// is number 1, whether it is paused or half way (resuming or choosing it again adds nothing).
+/// Every later story that starts adds one: Next, the auto-advance, a story the listener picks.
+/// Previous, to the same story or an earlier one, adds nothing, so going back never lengthens
+/// the run. The engine stops the run when the story whose number has reached n plays to its
+/// natural end.
+///
+/// Choosing the same `.stories(n)` again changes nothing. Changing n during a run keeps the
+/// count (2 to 3 during story 2 reads "Story 2 of 3"); if the new n is at or below the count,
+/// the story playing is the last one.
+///
+/// A run on a speaker is kept across relaunches, but only as a *pending* run: the timer stays
+/// off after launch, and the engine takes the run up (`applyPendingRun`) only if the Cast
+/// session resumes onto the run's own queue. Any local story, any timer choice, or
+/// `pendingRunGrace` without a resumed session forgets it, so an hour-old bedtime never stops
+/// an unrelated listen. A run that was only on the phone isn't kept: its audio died with the
+/// app.
 @MainActor @Observable public final class SleepTimer {
   public private(set) var mode: SleepTimerMode = .off
+  /// The number of the story a `.stories(n)` run is on: 0 until one has started, then 1 and up
+  /// (it can pass n when Next is used in the last story). Always 0 in any other mode.
+  public private(set) var storiesStarted = 0
+  /// The story `storiesStarted` counts: starting it again adds nothing.
+  @ObservationIgnored private(set) var runStoryId: String?
+  /// The tag of the queue last sent to a speaker for this run (see `SavedBedtimeRun`).
+  @ObservationIgnored private(set) var queueNonce: String?
+  /// A saved run older than this isn't kept (a parent opening the app the next morning must not
+  /// find last night's count waiting).
+  public static let savedRunLifetime: TimeInterval = 6 * 3600
+  /// How long after launch a pending run waits for the Cast session to resume onto its queue.
+  public static let pendingRunGrace: TimeInterval = 120
+  /// The run saved by the previous launch, waiting for a resumed Cast session (see above).
+  @ObservationIgnored private(set) var pendingRun: SavedBedtimeRun?
+  @ObservationIgnored private var pendingGrace: SleepTimerCancellation?
+  @ObservationIgnored private let store: (any BedtimeRunStoring)?
+  @ObservationIgnored private let now: @MainActor () -> Date
 
   @ObservationIgnored private let scheduler: any SleepScheduling
   @ObservationIgnored private var pending: SleepTimerCancellation?
@@ -54,16 +148,75 @@ public struct TaskSleepScheduler: SleepScheduling {
   /// was told to play after the current story.
   @ObservationIgnored var onChange: (@MainActor () -> Void)?
 
-  public init(scheduler: any SleepScheduling = TaskSleepScheduler()) {
+  /// With a `store`, a saved speaker run younger than `savedRunLifetime` becomes the pending
+  /// run (the app was relaunched mid-run); anything else saved is forgotten.
+  public init(
+    scheduler: any SleepScheduling = TaskSleepScheduler(), store: (any BedtimeRunStoring)? = nil,
+    now: @escaping @MainActor () -> Date = { Date() }
+  ) {
     self.scheduler = scheduler
+    self.store = store
+    self.now = now
+    guard let store, let run = store.load() else { return }
+    if now().timeIntervalSince(run.savedAt) < Self.savedRunLifetime,
+      SleepTimerMode.storyRange.contains(run.stories), run.storiesStarted >= 0,
+      run.queueNonce != nil
+    {
+      pendingRun = run
+      pendingGrace = scheduler.schedule(after: Self.pendingRunGrace) { [weak self] in
+        self?.discardPendingRun()
+      }
+    } else {
+      store.save(nil)
+    }
   }
 
-  /// Returns false (and changes nothing) for a minute value not in `minuteOptions`.
+  /// The resumed Cast session is on the pending run's queue: the run is on again, as it was.
+  func applyPendingRun() {
+    guard let run = pendingRun else { return }
+    forgetPending()
+    mode = .stories(run.stories)
+    storiesStarted = run.storiesStarted
+    runStoryId = run.storyId
+    queueNonce = run.queueNonce
+    persist()
+    onChange?()
+  }
+
+  /// Nothing resumed onto the pending run's queue (a local story started, a timer was chosen, or
+  /// the grace passed): it is forgotten, here and in the store.
+  func discardPendingRun() {
+    guard pendingRun != nil else { return }
+    forgetPending()
+    store?.save(nil)
+  }
+
+  private func forgetPending() {
+    pendingRun = nil
+    pendingGrace?.cancel()
+    pendingGrace = nil
+  }
+
+  /// Returns false (and changes nothing) for a minute value not in `minuteOptions` or a story
+  /// count outside `storyRange`. Any accepted change starts a new run (the count goes back to 0),
+  /// except choosing the `.stories` mode already set (nothing happens) and changing its n (the
+  /// count carries on).
   @discardableResult public func set(_ newMode: SleepTimerMode) -> Bool {
     if case .minutes(let m) = newMode, !SleepTimerMode.minuteOptions.contains(m) { return false }
+    if case .stories(let n) = newMode, !SleepTimerMode.storyRange.contains(n) { return false }
+    if case .stories = newMode, newMode == mode { return true }
+    discardPendingRun()
     pending?.cancel()
     pending = nil
+    var carriesOn = false
+    if case .stories = newMode, case .stories = mode { carriesOn = true }
     mode = newMode
+    if !carriesOn {
+      storiesStarted = 0
+      runStoryId = nil
+      queueNonce = nil
+    }
+    persist()
     if case .minutes(let m) = newMode {
       pending = scheduler.schedule(after: TimeInterval(m * 60)) { [weak self] in
         await self?.fire()
@@ -73,9 +226,52 @@ public struct TaskSleepScheduler: SleepScheduling {
     return true
   }
 
+  /// The number `storiesStarted` would have once `episodeId` starts, `steps` stories on from the
+  /// one the run is on: 1 for a story that follows (Next, advance, a pick), 0 for Previous. The
+  /// story the run is already on adds nothing, and the first story of a run is always number 1.
+  func storyNumber(afterStarting episodeId: String, steps: Int = 1) -> Int {
+    guard case .stories = mode else { return 0 }
+    if storiesStarted == 0 { return 1 }
+    return episodeId == runStoryId ? storiesStarted : storiesStarted + steps
+  }
+
+  /// `episodeId` started (or became the one the speaker is on): see `storyNumber`.
+  func storyStarted(_ episodeId: String, steps: Int = 1) {
+    guard case .stories = mode else { return }
+    storiesStarted = storyNumber(afterStarting: episodeId, steps: steps)
+    runStoryId = episodeId
+    persist()
+  }
+
+  /// The queue now on the speaker carries `nonce` (nil: none, e.g. playing here).
+  func queueSent(nonce: String?) {
+    guard case .stories = mode, nonce != queueNonce else { return }
+    queueNonce = nonce
+    persist()
+  }
+
+  private func persist() {
+    guard let store else { return }
+    if case .stories(let n) = mode {
+      store.save(
+        SavedBedtimeRun(
+          stories: n, storiesStarted: storiesStarted, storyId: runStoryId,
+          queueNonce: queueNonce, savedAt: now()))
+    } else {
+      store.save(nil)
+    }
+  }
+
+  /// The story the run is on has number n or more: it is the last of the run.
+  var isOnLastStory: Bool {
+    guard case .stories(let n) = mode else { return false }
+    return storiesStarted >= n
+  }
+
   private func fire() async {
     pending = nil
     mode = .off
+    persist()
     // Pause first: what a receiver is told to play afterwards is then loaded paused.
     await onFire?()
     onChange?()

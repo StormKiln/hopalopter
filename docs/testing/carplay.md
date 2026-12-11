@@ -79,6 +79,11 @@ DevContent: `make app-devfixture` or `make app-devcontent`). Then open the CarPl
     stack is the tabs and two lists, the same depth as the drill-down.
 13. **Album/artist button after a disconnect.** Close the CarPlay display and open it again: the
     button still works (the observer is added on connect and removed on disconnect).
+14. **Sleep timer: After N stories.** Set **After 2 stories** on the phone and play in the car. The
+    second story follows by itself and, at its end, playback stops with Now Playing showing that
+    story paused (not playing); the next story does not start. Play in the car plays it again.
+    CarPlay has no sleep-timer control and shows no fade; the checks are in
+    [bedtime.md](bedtime.md).
 
 ## Search and Siri (iOS 27)
 

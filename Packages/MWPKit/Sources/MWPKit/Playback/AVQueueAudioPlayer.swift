@@ -29,6 +29,11 @@ import Foundation
     }
   }
 
+  public var volume: Float {
+    get { player.volume }
+    set { player.volume = min(1, max(0, newValue)) }
+  }
+
   public var currentTime: Double {
     if let start = pendingStart ?? seekingTo { return start }
     let t = player.currentTime().seconds

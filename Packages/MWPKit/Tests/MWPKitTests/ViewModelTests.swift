@@ -1103,6 +1103,34 @@ private func addJeromeLibrary(_ h: VMHarness) async throws {
     #expect(m.sleepLabel == "Sleep")
   }
 
+  @Test func sleepLabelForStoriesShowsWhereTheRunIs() async throws {
+    let h = try await VMHarness()
+    let m = h.nowPlaying()
+    h.engine.sleepTimer.set(.stories(1))
+    #expect(m.sleepLabel == "1 story" && m.sleepIsActive)
+    h.engine.sleepTimer.set(.stories(2))
+    #expect(m.sleepLabel == "2 stories")  // nothing is playing yet
+    await h.engine.play(episodeId: "l1-11", listeners: [ivy], reason: .userSelected)
+    #expect(m.sleepLabel == "Story 1 of 2")
+    await h.engine.next()
+    #expect(m.sleepLabel == "Story 2 of 2")
+    await h.engine.next()  // past the count: never "3 of 2"
+    #expect(m.sleepLabel == "Story 2 of 2")
+    h.engine.sleepTimer.set(.stories(4))  // changed during a run: the count carries on
+    #expect(m.sleepLabel == "Story 3 of 4")
+    h.engine.sleepTimer.set(.stories(1))  // below the count: this story is the last
+    #expect(m.sleepLabel == "Story 1 of 1")
+    h.engine.sleepTimer.set(.off)
+    #expect(m.sleepLabel == "Sleep" && !m.sleepIsActive)
+  }
+
+  @Test func sleepChoicesNameTheStoryCounts() {
+    #expect(StoryText.sleepStories(2) == "After 2 stories")
+    #expect(StoryText.sleepStories(1) == "After 1 story")
+    #expect(SleepTimerMode.storyChoices == [2, 3, 4, 5, 6, 7, 8, 9])
+    #expect(SleepTimerMode.storyChoices.allSatisfy { SleepTimerMode.storyRange.contains($0) })
+  }
+
   @Test func overAnHourUsesHoursAndEmptyRemainingIsZero() async throws {
     let h = try await VMHarness()
     #expect(StoryText.clock(3723) == "1:02:03")

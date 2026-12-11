@@ -127,6 +127,9 @@ public struct AudioItemMetadata: Sendable, Equatable, CustomStringConvertible,
   var currentTime: Double { get }
   /// Rate used whenever playback runs; setting it while paused does not start playback.
   var rate: Float { get set }
+  /// Output volume, 0 (silent) to 1 (full): the bedtime fade lowers it. Remote receivers keep
+  /// their own volume and ignore it.
+  var volume: Float { get set }
 }
 
 /// A remote player that can change what it plays after the current item without touching the
@@ -135,6 +138,20 @@ public struct AudioItemMetadata: Sendable, Equatable, CustomStringConvertible,
   /// Replaces the items after the current one, if `episodeId` is still the current item (the
   /// receiver may have moved on since the caller looked); does nothing otherwise.
   func updateUpcoming(_ upcoming: [AudioQueueItem], after episodeId: String)
+}
+
+/// A remote player whose queue is tagged, so a queue found on the receiver after an app
+/// relaunch can be told from another sender's, and taken over as it is.
+@MainActor public protocol RemoteQueueAttaching: AudioPlayer {
+  /// The tag of the queue last sent to the receiver (nil before the first load).
+  var queueNonce: String? { get }
+  /// Takes over the queue already on the receiver (`nonce`'s) as `queue`, whose first item is
+  /// the one it is on, at `startAt` and `playing` as the receiver reported, without sending
+  /// anything. Like an adopted session, whatever the receiver did while the app was away counts
+  /// as played until a live status confirms the item. Statuses follow through `onEvent`.
+  func attach(
+    queue: [AudioQueueItem], nonce: String, startAt: Double, playing: Bool,
+    onEvent: @escaping AudioEventSink)
 }
 
 /// Where the engine's player sends audio: this device, or a remote receiver (Cast).

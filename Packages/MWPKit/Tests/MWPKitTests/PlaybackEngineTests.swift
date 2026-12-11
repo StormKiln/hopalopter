@@ -25,6 +25,17 @@ import Testing
   private(set) var playingAtUpdates: [Bool] = []
   var currentTime: Double = 0
   var rate: Float = 1
+  /// Every volume the engine set, in order (a fade shows as a series of values).
+  private(set) var volumes: [Float] = []
+  /// How many times the player had been paused when each volume was set (a fade must end
+  /// after the old story is paused, never before).
+  private(set) var pausesAtVolume: [Int] = []
+  var volume: Float = 1 {
+    didSet {
+      volumes.append(volume)
+      pausesAtVolume.append(pauseCount)
+    }
+  }
   var loadError: (any Error)?
   /// Runs inside `load` (i.e. inside an engine command).
   var onLoad: (() -> Void)?
@@ -154,6 +165,23 @@ final class GatedStore: FamilyStore {
   }
 }
 
+/// A `BedtimeRunStoring` in memory, shared between "launches" to carry a run across them.
+@MainActor final class FakeBedtimeStore: BedtimeRunStoring {
+  var run: SavedBedtimeRun?
+  private(set) var saves = 0
+  func load() -> SavedBedtimeRun? { run }
+  func save(_ run: SavedBedtimeRun?) {
+    saves += 1
+    self.run = run
+  }
+}
+
+/// A clock tests move by hand.
+@MainActor final class HandClock {
+  var date = Date(timeIntervalSince1970: 1_800_000_000)
+  func advance(hours: Double) { date += hours * 3600 }
+}
+
 /// A switchable network for `Harness(isOnline:)`.
 @MainActor final class Network {
   var online: Bool
@@ -228,9 +256,13 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     contentEndpoint: ContentEndpoint? = audioCDN, files: FakeFiles = FakeFiles(),
     endpointProvider: (any ContentEndpointProvider)? = nil,
     deviceId: @escaping @MainActor () -> String = { "dev" },
-    isOnline: @escaping @MainActor () -> Bool = { true }
+    isOnline: @escaping @MainActor () -> Bool = { true },
+    catalogDirectory: URL? = nil, bedtimeStore: (any BedtimeRunStoring)? = nil,
+    bedtimeNow: @escaping @MainActor () -> Date = { Date() }
   ) async throws {
-    let fixtureDir = try #require(Bundle.module.url(forResource: "catalog", withExtension: "json"))
+    let fixtureDir =
+      try catalogDirectory
+      ?? #require(Bundle.module.url(forResource: "catalog", withExtension: "json"))
       .deletingLastPathComponent()
     catalog = CatalogStore(
       provider: FixedProvider(endpoint: ContentEndpoint(cdnBase: fixtureDir, audioKey: "")),
@@ -246,7 +278,9 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
       player: player, catalog: catalog,
       endpoint: endpointProvider ?? FixedProvider(endpoint: contentEndpoint),
       files: files, prefetcher: prefetcher, store: store, outbox: outbox, deviceId: deviceId,
-      clock: TickingClock(), sleepTimer: SleepTimer(scheduler: scheduler), isOnline: isOnline)
+      clock: TickingClock(),
+      sleepTimer: SleepTimer(scheduler: scheduler, store: bedtimeStore, now: bedtimeNow),
+      isOnline: isOnline)
   }
 
   /// Emits events on the current item and waits until the engine has handled them.

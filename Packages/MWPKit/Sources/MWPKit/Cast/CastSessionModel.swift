@@ -360,7 +360,8 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     let listeners = hooks.listeners()
     guard !listeners.isEmpty else { return }
     await engine.adoptRemote(
-      episodeId: episode.id, listeners: listeners, position: place.position, playing: place.playing)
+      episodeId: episode.id, listeners: listeners, position: place.position,
+      playing: place.playing, queueNonce: receiver.item?.nonce)
   }
 
   private func stopWaitingForReceiver() {
@@ -431,8 +432,10 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     else { return }
     // The story and the stories after it, all under the new key.
     let items = RemoteQueue.items(
-      startingAt: episode, index: index, endpoint: current, sleepTimer: engine.sleepTimer.mode)
+      startingAt: episode, index: index, endpoint: current, sleepTimer: engine.sleepTimer.mode,
+      storyNumber: engine.sleepTimer.storiesStarted)
     castPlayer.reload(
       url: items[0].url, artworkURL: items[0].artworkURL, upcoming: Array(items.dropFirst()))
+    engine.noteRemoteQueueSent()
   }
 }
