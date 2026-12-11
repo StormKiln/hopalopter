@@ -141,7 +141,7 @@ public struct RemoteItem: Sendable, Equatable {
 /// `freeze()` (the Cast session is suspended) stops listening to the receiver: no polling, no
 /// statuses, `currentTime` stays the last known place. The next `load`, `reload` or `adopt`
 /// takes updates again.
-@MainActor public final class CastAudioPlayer: AudioPlayer {
+@MainActor public final class CastAudioPlayer: AudioPlayer, RemoteQueueAttaching {
   static let pollInterval: Duration = .seconds(1)
 
   public var rate: Float = 1
@@ -256,6 +256,37 @@ public struct RemoteItem: Sendable, Equatable {
     sendLoad(autoplay: false)
   }
 
+  /// The tag of the queue last sent to (or taken over from) the receiver.
+  public var queueNonce: String? { nonce }
+
+  /// Takes over the queue already on the receiver without loading it (the app was relaunched
+  /// and the receiver's queue is ours, by its nonce). `queue[0]` is the item it is on. Follow
+  /// with `adopt` for its status.
+  public func attach(
+    queue items: [AudioQueueItem], nonce: String, startAt: Double,
+    onEvent: @escaping AudioEventSink
+  ) {
+    sink = onEvent
+    queue = items
+    item = items.first
+    currentEpisodeId = items.first?.episodeId
+    self.nonce = nonce
+    wantsPlay = false
+    awaitedPlayState = nil
+    endedReported = false
+    stalledReported = false
+    failedReported = false
+    itemFinishedSeen = false
+    catchingUp = false
+    isFrozen = false
+    ticker.stop()
+    lastPosition = max(0, startAt)
+    pendingPosition = nil
+    remote.onStatus = { [weak self] token, status, item in
+      self?.handle(status, token: token, item: item, live: true)
+    }
+  }
+
   /// The audio key changed: reloads the queue under the new key, starting with the item the
   /// receiver is on at the current position, keeping its metadata and whether it was playing.
   /// `url` is that item's URL under the new key; `artworkURL` its artwork under it (nil keeps the
@@ -306,10 +337,17 @@ public struct RemoteItem: Sendable, Equatable {
   /// these items: a reload re-buffers the speaker and hides its statuses until it completes.
   public func updateUpcoming(_ upcoming: [AudioQueueItem], after episodeId: String) {
     guard let item, currentEpisodeId == episodeId else { return }
-    if let at = queue.firstIndex(where: { $0.episodeId == episodeId }),
-      Array(queue[(at + 1)...]) == upcoming
-    {
-      return
+    if let at = queue.firstIndex(where: { $0.episodeId == episodeId }) {
+      let ahead = Array(queue[(at + 1)...])
+      // A queue loaded at its cap runs out sooner than the same library from here (the cap
+      // counts from the first item): what it still holds being the start of `upcoming` is
+      // enough.
+      let capped = queue.count >= RemoteQueue.maxItems
+      if ahead == upcoming
+        || (capped && !ahead.isEmpty && ahead == Array(upcoming.prefix(ahead.count)))
+      {
+        return
+      }
     }
     reload(url: item.url, artworkURL: nil, upcoming: upcoming)
   }

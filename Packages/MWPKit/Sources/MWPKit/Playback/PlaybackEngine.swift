@@ -270,6 +270,7 @@ import os
       startingAt: episode, index: index, endpoint: endpoint, sleepTimer: sleepTimer.mode,
       storyNumber: sleepTimer.storiesStarted)
     updater.updateUpcoming(Array(items.dropFirst()), after: episode.id)
+    noteRemoteQueueSent()
   }
 
   /// The Cast session is about to end, or has: a story that ends on the speaker from here on
@@ -284,13 +285,29 @@ import os
   /// nothing loaded here): loads it on the active remote player at the receiver's `position`,
   /// paused unless `playing`, for `ids`, with its queue. Does nothing (returns false) unless the
   /// player is `.remote` with no story loaded, `ids` isn't empty and the story is in the catalog.
+  ///
+  /// The speaker's queue is loaded again, unless `queueNonce` (the tag its item carries) is the
+  /// one of the queue sent for the bedtime run kept across the relaunch: then it is ours, stop
+  /// flag and all, and is taken over as it is (the caller then adopts its status).
+  ///
+  /// A saved `.stories` run follows the speaker: it may have gone on since. If the speaker is on
+  /// the story the run stops at or past it, the stop already happened and the timer turns off.
   @discardableResult
   public func adoptRemote(
-    episodeId: String, listeners ids: [String], position: Double, playing: Bool
+    episodeId: String, listeners ids: [String], position: Double, playing: Bool,
+    queueNonce: String? = nil
   ) async -> Bool {
     await enqueue {
-      await self.doAdoptRemote(episodeId, ids, position: position, playing: playing)
+      await self.doAdoptRemote(
+        episodeId, ids, position: position, playing: playing, queueNonce: queueNonce)
     }.value
+  }
+
+  /// The speaker's queue was reloaded behind the engine's back (the audio key changed): a
+  /// bedtime run keeps the new queue's tag.
+  func noteRemoteQueueSent() {
+    guard activePlayerKind == .remote else { return }
+    sleepTimer.queueSent(nonce: (player as? any RemoteQueueAttaching)?.queueNonce)
   }
 
   /// The system's media services were reset: `fresh` replaces this device's dead player.
@@ -514,7 +531,7 @@ import os
   }
 
   private func doAdoptRemote(
-    _ episodeId: String, _ ids: [String], position: Double, playing: Bool
+    _ episodeId: String, _ ids: [String], position: Double, playing: Bool, queueNonce: String?
   ) async -> Bool {
     let ids = Self.unique(ids)
     guard activePlayerKind == .remote, !isLoaded, !ids.isEmpty, let index = catalog.index,
@@ -534,13 +551,34 @@ import os
         }
       }
     }
+    // A bedtime run kept across the relaunch: how far on the speaker is from the story it was on.
+    var steps = 1
+    if case .stories(let n) = sleepTimer.mode, let runId = sleepTimer.runStoryId,
+      let runEpisode = index.episode(runId)
+    {
+      if let at = RemoteQueue.episodes(startingAt: runEpisode, index: index)
+        .firstIndex(where: { $0.id == episode.id })
+      {
+        steps = at
+        // On the stop item or beyond: the speaker stopped there while the app was away.
+        if sleepTimer.storiesStarted + at > n { sleepTimer.set(.off) }
+      } else {
+        steps = 0  // behind the run's story, or unknown: going back adds nothing
+      }
+    }
+    var keepQueue: String?
+    if let queueNonce, queueNonce == sleepTimer.queueNonce, case .stories = sleepTimer.mode,
+      player is any RemoteQueueAttaching
+    {
+      keepQueue = queueNonce
+    }
     // `.startOver` saves the receiver's place right away (a paused story ticks no more).
     await start(
       episode, at: max(0, position), reason: .startOver, listeners: ids, index: index,
       alreadyCredited: credited, autoplay: playing,
       // The speaker's queue may have run on into a collection the user removed: adopting it
       // must not bring that collection back.
-      userChose: false)
+      userChose: false, runSteps: steps, attachNonce: keepQueue)
     return isLoaded
   }
 
@@ -593,6 +631,7 @@ import os
       return false
     }
     lastError = nil
+    noteRemoteQueueSent()
     if wasPlaying {
       newPlayer.rate = rate
       newPlayer.play()
@@ -652,7 +691,7 @@ import os
   private func start(
     _ episode: Episode, at startAt: Double, reason: StartReason, listeners ids: [String],
     index: CatalogIndex, alreadyCredited: Set<String> = [], autoplay: Bool = true,
-    userChose: Bool? = nil, runSteps: Int = 1
+    userChose: Bool? = nil, runSteps: Int = 1, attachNonce: String? = nil
   ) async {
     // Resolve first: if there's nothing to play, the current story is left exactly as it is.
     // Offline, a story that isn't downloaded can't be played: say so, rather than loading a
@@ -672,13 +711,14 @@ import os
     // Tear down the current item: its events are stale from here on; save its place.
     generation += 1
     let gen = generation
-    restoreVolume()
     let previous = recorder
     recorder = nil
     if current != nil, !itemEnded {
       player.pause()
       if let previous { await leave(previous, at: currentTime) }
     }
+    // Quiet first, then full volume: nothing is heard of the old story at the wrong level.
+    restoreVolume()
     isPlaying = false
 
     let fresh: PlaybackRecorder
@@ -686,9 +726,19 @@ import os
       fresh = try await makeRecorder(episode, ids, alreadyCredited: alreadyCredited)
       // Next/Start over overwrite the saved place right away, not on the first tick.
       if reason != .userSelected { try await fresh.flush(position: startAt) }
-      try await player.load(url, startAt: startAt, metadata: itemMetadata) { [weak self] event in
+      let sink: AudioEventSink = { [weak self] event in
         guard let self else { return Task {} }
         return self.enqueue(awaited: false) { await self.handle(event, generation: gen) }
+      }
+      if let attachNonce, let attacher = player as? any RemoteQueueAttaching {
+        let first = AudioQueueItem(
+          episodeId: itemMetadata.episodeId, url: url, title: itemMetadata.title,
+          subtitle: itemMetadata.subtitle, artworkURL: itemMetadata.artworkURL)
+        attacher.attach(
+          queue: [first] + itemMetadata.upcoming, nonce: attachNonce, startAt: startAt,
+          onEvent: sink)
+      } else {
+        try await player.load(url, startAt: startAt, metadata: itemMetadata, onEvent: sink)
       }
     } catch {
       log.error("starting story failed: \(error)")
@@ -710,10 +760,13 @@ import os
     itemEnded = false
     lastError = nil
     player.rate = rate
-    if autoplay {
+    if attachNonce != nil {
+      isPlaying = autoplay  // the speaker is already doing it: nothing is sent
+    } else if autoplay {
       player.play()
       isPlaying = true
     }
+    noteRemoteQueueSent()
 
     // Choosing a story always asks for its collection (it may have been removed since, and
     // choosing a story brings it back). Next / auto-advance only ask the first time, and never
@@ -874,6 +927,8 @@ import os
       if let old = recorder { await leave(old, at: position) }
       recorder = nil
       await moveToItem(target, steps: 0)  // going back adds no story to a bedtime run
+      // The story is now the run's last, or no longer: the speaker's stop has to follow.
+      if case .stories = sleepTimer.mode { await doRefreshRemoteQueue() }
       return
     }
     let heldByTimer: Bool
@@ -970,9 +1025,10 @@ import os
   }
 
   private func performSeek(to seconds: Double) async {
-    restoreVolume()
     await player.seek(to: seconds)
     position = seconds
+    // Back to full volume, unless the new place is itself inside a bedtime's last minute.
+    applyFade(at: seconds)
     if let recorder {
       do { try await recorder.tick(position: seconds) } catch {
         log.error("tick after seek failed: \(error)")

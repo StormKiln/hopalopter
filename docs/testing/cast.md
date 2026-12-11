@@ -140,6 +140,14 @@ this manual run on real hardware before each release that touches Cast or playba
    back. It must not take over the second sender's story: it doesn't adopt it, credits no
    listens for it, and puts its own story back on the speaker (or shows the session as
    ended); it never follows the foreign queue.
+   **Relaunch mid-run.** Cast with **After 2 stories**, let the speaker go on to story 2 (the tile
+   reads "Story 2 of 2"), force-quit the app and reopen it. Now Playing shows "Playing on …" with
+   story 2 playing at the speaker's place and the tile "Story 2 of 2". The speaker doesn't
+   re-buffer, switch story or jump (the app took over the queue it already had). Let story 2
+   end with the phone locked: the speaker stops on story 3 paused. A speaker that plays on past
+   story 2 after a relaunch blocks the build. Repeat with another phone casting the same stories
+   to the speaker while this app is closed: this app must replace that queue with its own, still
+   stopping after story 2.
    **Catch-up after an After 2 stories stop.** Cast story 1 near its end with the timer on
    **After 2 stories**, lock the phone and let the speaker play story 2 and stop paused on
    story 3. Unlock and open Now Playing: it shows story 3 paused at 0:00, the timer off, and one

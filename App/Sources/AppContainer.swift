@@ -222,6 +222,7 @@ import os
     engine = PlaybackEngine(
       player: localPlayer, catalog: catalog, endpoint: provider, files: files,
       prefetcher: downloads, store: store, outbox: outbox, deviceId: deviceId, clock: clock,
+      sleepTimer: SleepTimer(store: UserDefaultsBedtimeRunStore(defaults: defaults)),
       isOnline: { reachability.isOnline })
     audio = AppAudio(engine: engine, catalog: catalog)
     profiles = ProfileService(store: store, outbox: outbox, deviceId: deviceId, clock: clock)

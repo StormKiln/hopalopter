@@ -225,4 +225,235 @@ import Testing
     #expect(rig.h.engine.sleepTimer.storiesStarted == 1)
     #expect(rig.h.engine.current?.id == e01)
   }
+
+  // MARK: Changing the count and going back on the speaker
+
+  @Test func changingTheCountWhileCastingMovesTheStopInTheSpeakersQueue() async throws {
+    let rig = try await castingWithStories(3)
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, true, true, false])
+    rig.h.engine.sleepTimer.set(.stories(2))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 1)
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, true, false, true])
+    // Reselecting the same count sends the speaker nothing.
+    let queues = rig.remote.queues.count
+    rig.h.engine.sleepTimer.set(.stories(2))
+    await rig.h.engine.flush()
+    #expect(rig.remote.queues.count == queues)
+  }
+
+  /// The speaker's own "previous" in a run: the count stays where it was, so the story it went
+  /// back to is the run's last one, and the speaker's queue must stop after it.
+  @Test func theSpeakerGoingBackGetsTheStopMovedToFollowTheEngine() async throws {
+    let rig = try await castingWithStories(3)
+    await rig.report(.itemFinished, item: rig.own(e01, 1))
+    await rig.report(.playing(0), item: rig.own(e02, 2))
+    await rig.report(.itemFinished, item: rig.own(e02, 2))
+    await rig.report(.playing(0), item: rig.own(s2e01, 3))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 3)
+    let queues = rig.remote.queues.count
+
+    await rig.report(.playing(0), item: rig.own(e02, 2))  // back to story 2
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 3)  // going back adds nothing
+    #expect(rig.remote.queues.count == queues + 1)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [e02, s2e01, t01])
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
+  }
+
+  // MARK: The app relaunched mid-run
+
+  /// What the receiver reports after a relaunch, for an item of the queue the first launch sent.
+  func resumed(
+    _ rig: Rig, _ id: String, _ itemId: Int, _ status: RemoteStatus, nonce: String?,
+    url: URL
+  ) -> CastSessionModel.Event {
+    let item = RemoteItem(episodeId: id, itemId: itemId, nonce: nonce)
+    return .started(
+      deviceName: "Living Room", receiver: ReceiverMedia(url: url, status: status, item: item),
+      resumed: true)
+  }
+
+  /// The first launch: casting with `.stories(n)`, the speaker gone on to story 2, then killed.
+  func firstLaunch(
+    _ n: Int, store: FakeBedtimeStore, clock: HandClock
+  ) async throws -> (nonce: String, rig: Rig) {
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.playLocally(at: 300)
+    await rig.send(.started(deviceName: "Living Room"))
+    await rig.report(.playing(880), item: rig.own(e01, 1))
+    rig.h.engine.sleepTimer.set(.stories(n))
+    await rig.h.engine.flush()
+    await rig.report(.itemFinished, item: rig.own(e01, 1))
+    await rig.report(.playing(0), item: rig.own(e02, 2))
+    let nonce = try #require(rig.remote.nonces.last)
+    #expect(store.run?.queueNonce == nonce)
+    #expect(store.run?.storiesStarted == 2)
+    return (nonce, rig)
+  }
+
+  @Test func relaunchingMidRunTakesOverTheSpeakersQueueWithoutReloadingIt() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let (nonce, _) = try await firstLaunch(2, store: store, clock: clock)
+
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    await rig.send(
+      resumed(rig, e02, 2, .playing(120), nonce: nonce, url: e02CDN))
+    await rig.h.engine.flush()
+
+    // The speaker keeps the queue it has, with its stop; nothing is sent to it.
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.remote.playCount == 0)
+    #expect(rig.remote.adoptions.count == 1)
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.position == 120)
+    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+    #expect(store.run?.queueNonce == nonce)
+
+    // And the phone follows it to the stop, as if it had never gone away.
+    await rig.report(.itemFinished, item: RemoteItem(episodeId: e02, itemId: 2, nonce: nonce))
+    await rig.report(.paused(0), item: RemoteItem(episodeId: s2e01, itemId: 3, nonce: nonce))
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(store.run == nil)
+    #expect(rig.h.engine.current?.id == s2e01)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.remote.loads.last?.url == s2e01CDN)
+    #expect(rig.remote.loads.last?.autoplay == false)
+    #expect(try await rig.h.listens(a, e02) == 1)
+  }
+
+  @Test func relaunchingMidRunPausedOnTheSpeakerAdoptsItPausedWithoutReloading() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let (nonce, _) = try await firstLaunch(2, store: store, clock: clock)
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, e02, 2, .paused(300), nonce: nonce, url: e02CDN))
+    await rig.h.engine.flush()
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+    // Play plays it on the speaker, with nothing loaded.
+    await rig.h.engine.togglePlayPause()
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.remote.queues.isEmpty)
+  }
+
+  /// Another sender's queue of the same stories isn't ours to take over: ours goes on the
+  /// speaker, and it still carries the run's stop.
+  @Test func relaunchingOntoAnotherSendersQueueLoadsOursWithTheRunsStop() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    _ = try await firstLaunch(2, store: store, clock: clock)
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, e02, 2, .playing(120), nonce: "someone-else", url: e02CDN))
+    await rig.h.engine.flush()
+    #expect(rig.remote.queues.count == 1)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [e02, s2e01, t01])
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
+    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+  }
+
+  /// Reloading (no nonce to match, e.g. a run saved without one) still keeps the stop: the
+  /// restored count builds the queue.
+  @Test func relaunchingWithoutAMatchingNonceStillSendsTheStop() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    _ = try await firstLaunch(2, store: store, clock: clock)
+    store.run?.queueNonce = nil
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, e02, 2, .playing(120), nonce: nil, url: e02CDN))
+    await rig.h.engine.flush()
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
+  }
+
+  /// The phone was dead through the run's end: the speaker is on the stop item, paused. The
+  /// stop already happened, so the timer turns off and the story is adopted as it is.
+  @Test func relaunchingAfterTheSpeakerStoppedAtTheStopItemEndsTheRun() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let (nonce, _) = try await firstLaunch(2, store: store, clock: clock)
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, s2e01, 3, .paused(0), nonce: nonce, url: s2e01CDN))
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(store.run == nil)
+    #expect(rig.h.engine.current?.id == s2e01)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.remote.queues.last?.map(\.autoplay).allSatisfy { $0 } == true)
+    #expect(rig.remote.loads.last?.autoplay == false)
+  }
+
+  /// Still inside a longer run: the speaker went on to story 3 of 4 while the app was away.
+  @Test func relaunchingFurtherOnInsideTheRunCountsTheStoriesTheSpeakerPlayed() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let (nonce, _) = try await firstLaunch(4, store: store, clock: clock)
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await rig.send(resumed(rig, s2e01, 3, .playing(10), nonce: nonce, url: s2e01CDN))
+    await rig.h.engine.flush()
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.h.engine.sleepTimer.mode == .stories(4))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 3)
+  }
+
+  @Test func relaunchingAfterTheRunExpiredLoadsAPlainQueue() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let (nonce, _) = try await firstLaunch(2, store: store, clock: clock)
+    clock.advance(hours: SleepTimer.savedRunLifetime / 3600 + 1)
+    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    await rig.send(resumed(rig, e02, 2, .playing(120), nonce: nonce, url: e02CDN))
+    await rig.h.engine.flush()
+    #expect(rig.remote.queues.last?.map(\.autoplay).allSatisfy { $0 } == true)
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+  }
+
+  // MARK: A long library keeps the speaker's queue
+
+  static func item(_ n: Int, autoplay: Bool = true) -> AudioQueueItem {
+    var item = CastQueuePlayerTests.item(n)
+    item.autoplay = autoplay
+    return item
+  }
+
+  /// A queue loaded at the 50-item cap runs out before the same library does from a later
+  /// story: the sleep timer changing must not reload the speaker for that alone.
+  @Test func aCappedQueueMovingOnIsNotReloadedForItsShorterTail() async throws {
+    let remote = FakeRemoteMedia()
+    let player = CastAudioPlayer(remote: remote, ticker: ManualTicker())
+    let log = EventLog()
+    let meta = AudioItemMetadata(
+      title: "T", subtitle: "S", episodeId: "e1", upcoming: (2...50).map { Self.item($0) })
+    try await player.load(Self.item(1).url, startAt: 0, metadata: meta, onEvent: log.sink)
+    player.play()
+    remote.report(.playing(5), item: RemoteItem(episodeId: "e1", itemId: 1))
+    for n in 2...4 {
+      remote.report(.playing(0), item: RemoteItem(episodeId: "e\(n)", itemId: n))
+    }
+    #expect(remote.queues.count == 1)
+    // From e4 the library holds 49 more (e5 to e53); the speaker has e5 to e50.
+    player.updateUpcoming((5...53).map { Self.item($0) }, after: "e4")
+    #expect(remote.queues.count == 1)
+    // A change in what is ahead does reload.
+    player.updateUpcoming(
+      (5...53).map { Self.item($0, autoplay: $0 != 6) }, after: "e4")
+    #expect(remote.queues.count == 2)
+  }
+
+  @Test func anUncappedShorterQueueIsStillReloadedWhenTheTimerLetsItRunOn() async throws {
+    let remote = FakeRemoteMedia()
+    let player = CastAudioPlayer(remote: remote, ticker: ManualTicker())
+    let log = EventLog()
+    let meta = AudioItemMetadata(title: "T", subtitle: "S", episodeId: "e1", upcoming: [])
+    try await player.load(Self.item(1).url, startAt: 0, metadata: meta, onEvent: log.sink)
+    player.updateUpcoming([Self.item(2), Self.item(3)], after: "e1")
+    #expect(remote.queues.count == 2)
+  }
 }

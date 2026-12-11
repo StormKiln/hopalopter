@@ -286,6 +286,167 @@ import Testing
     #expect(rig.sink.double(MPNowPlayingInfoPropertyElapsedPlaybackTime) == 840.5)
   }
 
+  // MARK: Re-choosing and changing the count
+
+  @Test func choosingTheCountAlreadySetChangesNothing() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    h.engine.sleepTimer.set(.stories(2))
+    await h.send(.ended)
+    #expect(h.engine.sleepTimer.storiesStarted == 2)
+    #expect(h.engine.sleepTimer.set(.stories(2)))
+    await h.engine.flush()
+    #expect(h.engine.sleepTimer.mode == .stories(2))
+    #expect(h.engine.sleepTimer.storiesStarted == 2)  // not back to 1
+    await h.send(.ended)
+    #expect(!h.engine.isPlaying)  // still stops after story 2
+    #expect(h.player.loads.count == 2)
+  }
+
+  @Test func changingTheCountMidRunKeepsTheStoriesAlreadyStarted() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    h.engine.sleepTimer.set(.stories(2))
+    await h.send(.ended)
+    h.engine.sleepTimer.set(.stories(3))  // during story 2
+    await h.engine.flush()
+    #expect(h.engine.sleepTimer.mode == .stories(3))
+    #expect(h.engine.sleepTimer.storiesStarted == 2)
+    await h.send(.ended)  // story 3 follows
+    #expect(h.engine.current?.id == s2e01)
+    #expect(h.engine.isPlaying)
+    await h.send(.ended)
+    #expect(!h.engine.isPlaying)
+    #expect(h.engine.sleepTimer.mode == .off)
+    #expect(h.player.loads.count == 3)
+  }
+
+  @Test func aCountAtOrBelowTheStoriesStartedMakesTheCurrentStoryTheLast() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    h.engine.sleepTimer.set(.stories(3))
+    await h.send(.ended)  // story 2 plays
+    h.engine.sleepTimer.set(.stories(1))  // below what has started
+    await h.engine.flush()
+    #expect(h.engine.sleepTimer.storiesStarted == 2)
+    await h.send(.time(810))  // e02 is 840.5 s: 30.5 s left, so the fade is on
+    #expect(h.player.volume < 1)
+    await h.send(.ended)
+    #expect(h.engine.current?.id == e02)
+    #expect(!h.engine.isPlaying)
+    #expect(h.engine.sleepTimer.mode == .off)
+    #expect(h.player.volume == 1)
+  }
+
+  // MARK: Seeking inside the fade, and the order at a story change
+
+  @Test func seekingInsideTheLastMinuteFadesForTheNewPlaceAtOnce() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    h.engine.sleepTimer.set(.stories(1))
+    await h.send(.time(780))
+    await h.engine.seek(to: 880)  // 20 s left
+    #expect(abs(h.player.volume - 400.0 / 3600.0) < 1e-6)
+    await h.engine.skip(by: -10)  // 870: 30 s left
+    #expect(h.player.volume == 0.25)
+    await h.engine.seek(to: 100)  // out of the last minute: full again
+    #expect(h.player.volume == 1)
+  }
+
+  @Test func theVolumeComesBackOnlyAfterTheOldStoryIsPaused() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    h.engine.sleepTimer.set(.stories(1))
+    await h.send(.time(870))
+    let pauses = h.player.pauseCount
+    await h.engine.next()
+    #expect(h.player.pauseCount == pauses + 1)
+    #expect(h.player.volumes.last == 1)
+    #expect(h.player.pausesAtVolume.last == pauses + 1)  // paused before the volume went up
+  }
+
+  // MARK: Kept across a relaunch (playing here)
+
+  @Test func aRunSurvivesARelaunchAndCountsOn() async throws {
+    let store = FakeBedtimeStore()
+    let first = try await Harness(bedtimeStore: store)
+    await first.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    first.engine.sleepTimer.set(.stories(2))
+    await first.send(.ended)  // story 2 plays; the app is killed here
+    #expect(store.run?.stories == 2 && store.run?.storiesStarted == 2)
+    #expect(store.run?.storyId == e02)
+
+    let second = try await Harness(bedtimeStore: store)
+    #expect(second.engine.sleepTimer.mode == .stories(2))
+    #expect(second.engine.sleepTimer.storiesStarted == 2)
+    // Continuing the same story adds nothing: it is still the last one.
+    await second.engine.play(episodeId: e02, listeners: [a], reason: .userSelected)
+    #expect(second.engine.sleepTimer.storiesStarted == 2)
+    await second.send(.ended)
+    #expect(!second.engine.isPlaying)
+    #expect(second.player.loads.count == 1)
+    #expect(second.engine.sleepTimer.mode == .off)
+    #expect(store.run == nil)  // the stop forgets it
+  }
+
+  @Test func anotherStoryAfterARelaunchCountsLikeNext() async throws {
+    let store = FakeBedtimeStore()
+    let first = try await Harness(bedtimeStore: store)
+    await first.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    first.engine.sleepTimer.set(.stories(3))
+    let second = try await Harness(bedtimeStore: store)
+    #expect(second.engine.sleepTimer.storiesStarted == 1)
+    await second.engine.play(episodeId: s2e01, listeners: [a], reason: .userSelected)
+    #expect(second.engine.sleepTimer.storiesStarted == 2)
+    #expect(store.run?.storyId == s2e01)
+  }
+
+  @Test func aRunLeftForTooLongIsForgottenAtLaunch() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let first = try await Harness(bedtimeStore: store, bedtimeNow: { clock.date })
+    await first.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    first.engine.sleepTimer.set(.stories(2))
+    await first.engine.flush()
+    clock.advance(hours: SleepTimer.savedRunLifetime / 3600 - 0.1)
+    let soon = try await Harness(bedtimeStore: store, bedtimeNow: { clock.date })
+    #expect(soon.engine.sleepTimer.mode == .stories(2))
+    clock.advance(hours: 0.2)
+    let late = try await Harness(bedtimeStore: store, bedtimeNow: { clock.date })
+    #expect(late.engine.sleepTimer.mode == .off)
+    #expect(late.engine.sleepTimer.storiesStarted == 0)
+    #expect(store.run == nil)
+  }
+
+  @Test func otherModesAndOffForgetTheSavedRun() async throws {
+    let store = FakeBedtimeStore()
+    let h = try await Harness(bedtimeStore: store)
+    await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    for mode: SleepTimerMode in [.off, .endOfStory, .minutes(15)] {
+      h.engine.sleepTimer.set(.stories(2))
+      #expect(store.run != nil)
+      h.engine.sleepTimer.set(mode)
+      #expect(store.run == nil)
+    }
+  }
+
+  @Test func theSavedRunCarriesNoStoryNamesAndRoundTripsThroughDefaults() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = UserDefaultsBedtimeRunStore(defaults: defaults)
+    #expect(store.load() == nil)
+    let run = SavedBedtimeRun(
+      stories: 2, storiesStarted: 1, storyId: e01, queueNonce: "n",
+      savedAt: Date(timeIntervalSince1970: 1_800_000_000))
+    store.save(run)
+    #expect(store.load() == run)
+    store.save(nil)
+    #expect(store.load() == nil)
+    defaults.set(Data("junk".utf8), forKey: UserDefaultsBedtimeRunStore.defaultsKey)
+    #expect(store.load() == nil)
+  }
+
   // MARK: Fade curve
 
   @Test func theFadeIsLinearOverTheLastSixtySecondsOfWallTime() {
@@ -295,13 +456,13 @@ import Testing
     #expect(v(0) == 1)
     #expect(v(839) == 1)
     #expect(v(840) == 1)  // 60 s left: about to fall
-    #expect(v(870) == 0.5)  // 30 s left
-    #expect(v(885) == 0.25)
+    #expect(v(870) == 0.25)  // 30 s left: (30 / 60)^2
+    #expect(v(885) == 0.0625)  // (15 / 60)^2
     #expect(v(900) == 0)  // the end
     #expect(v(950) == 0)  // never below 0
     // At 1.5x, 60 s of wall time is 90 s of story.
     #expect(v(810, rate: 1.5) == 1)
-    #expect(v(855, rate: 1.5) == 0.5)
+    #expect(v(855, rate: 1.5) == 0.25)
     #expect(v(900, rate: 1.5) == 0)
     #expect(BedtimeFade.seconds == 60)
   }
@@ -311,11 +472,11 @@ import Testing
       BedtimeFade.volume(position: position, duration: 40, rate: rate)
     }
     #expect(v(0) == 1)
-    #expect(v(10) == 0.75)
-    #expect(v(20) == 0.5)
+    #expect(v(10) == 0.5625)
+    #expect(v(20) == 0.25)
     #expect(v(40) == 0)
     // At 2x it is 20 s of wall time: the same shape against the wall.
-    #expect(BedtimeFade.volume(position: 20, duration: 40, rate: 2) == 0.5)
+    #expect(BedtimeFade.volume(position: 20, duration: 40, rate: 2) == 0.25)
   }
 
   @Test func aStoryWithNoKnownLengthNeverFades() {
@@ -333,7 +494,7 @@ import Testing
     await h.send(.time(840))  // 60 s left
     #expect(h.player.volume == 1)
     await h.send(.time(870))  // 30 s left
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     await h.send(.time(900))  // the end
     #expect(h.player.volume == 0)
 
@@ -395,7 +556,7 @@ import Testing
     await h.send(.time(810))  // 90 story seconds = 60 s of wall time left
     #expect(h.player.volume == 1)
     await h.send(.time(855))  // 45 story seconds = 30 s left
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     await h.send(.time(900))
     #expect(h.player.volume == 0)
   }
@@ -411,7 +572,7 @@ import Testing
     await h.send(.time(0))
     #expect(h.player.volume == 1)
     await h.send(.time(20))
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     await h.send(.time(40))
     #expect(h.player.volume == 0)
   }
@@ -421,7 +582,7 @@ import Testing
     await h.engine.play(episodeId: t01, listeners: [a], reason: .userSelected)
     h.engine.sleepTimer.set(.stories(5))
     await h.send(.time(270))  // 300 s story: 30 s left
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     await h.send(.ended)
     #expect(h.player.volume == 1)
     #expect(h.engine.sleepTimer.mode == .off)
@@ -432,14 +593,14 @@ import Testing
     await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
     h.engine.sleepTimer.set(.stories(1))
     await h.send(.time(870))
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     await h.engine.pause()
     #expect(h.player.volume == 1)
     await h.send(.time(880))  // a stray tick while paused changes nothing
     #expect(h.player.volume == 1)
     // Resuming inside the last minute starts at the volume for that place, not at full.
     await h.engine.resume()
-    #expect(h.player.volume == Float(20.0 / 60.0))  // the last tick heard was 880: 20 s left
+    #expect(abs(h.player.volume - 400.0 / 3600.0) < 1e-6)  // last tick 880: 20 s left
   }
 
   @Test func seekingSkippingAndPreviousRestoreFullVolumeAtOnce() async throws {
@@ -447,22 +608,22 @@ import Testing
     await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
     h.engine.sleepTimer.set(.stories(1))
     await h.send(.time(870))
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     await h.engine.seek(to: 100)
     #expect(h.player.volume == 1)
 
     await h.send(.time(870))
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     await h.engine.skip(by: -30)
     #expect(h.player.volume == 1)
 
     await h.send(.time(870))
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     await h.engine.previous()  // past 5 s: restarts the story
     #expect(h.player.volume == 1)
 
     await h.send(.time(870))
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     await h.engine.next()  // another story starts
     #expect(h.player.volume == 1)
   }
@@ -473,7 +634,7 @@ import Testing
       await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
       h.engine.sleepTimer.set(.stories(1))
       await h.send(.time(870))
-      #expect(h.player.volume == 0.5)
+      #expect(h.player.volume == 0.25)
       h.engine.sleepTimer.set(change)
       #expect(h.player.volume == 1)
       await h.send(.time(880))
@@ -486,7 +647,7 @@ import Testing
     await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
     h.engine.sleepTimer.set(.stories(1))
     await h.send(.time(870))
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     await h.engine.stop()
     #expect(h.player.volume == 1)
   }
@@ -496,7 +657,7 @@ import Testing
     await h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
     h.engine.sleepTimer.set(.stories(1))
     await h.send(.time(870))
-    #expect(h.player.volume == 0.5)
+    #expect(h.player.volume == 0.25)
     let remote = FakeAudioPlayer()
     await h.engine.switchPlayer(to: remote, kind: .remote)
     #expect(h.player.volume == 1)

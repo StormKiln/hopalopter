@@ -1109,6 +1109,10 @@ private func addJeromeLibrary(_ h: VMHarness) async throws {
     #expect(m.sleepLabel == "Story 2 of 2")
     await h.engine.next()  // past the count: never "3 of 2"
     #expect(m.sleepLabel == "Story 2 of 2")
+    h.engine.sleepTimer.set(.stories(4))  // changed during a run: the count carries on
+    #expect(m.sleepLabel == "Story 3 of 4")
+    h.engine.sleepTimer.set(.stories(1))  // below the count: this story is the last
+    #expect(m.sleepLabel == "Story 1 of 1")
     h.engine.sleepTimer.set(.off)
     #expect(m.sleepLabel == "Sleep" && !m.sleepIsActive)
   }

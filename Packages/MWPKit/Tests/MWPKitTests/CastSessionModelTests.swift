@@ -44,11 +44,14 @@ import Testing
     var startSessionResult = true
 
     init(
-      castPlayer custom: (any RemoteAudioPlayer)? = nil, receiverWait: Duration = .seconds(60)
+      castPlayer custom: (any RemoteAudioPlayer)? = nil, receiverWait: Duration = .seconds(60),
+      bedtimeStore: (any BedtimeRunStoring)? = nil,
+      bedtimeNow: @escaping @MainActor () -> Date = { Date() }
     ) async throws {
       let provider = SwitchableProvider(audioCDN)
       self.provider = provider
-      h = try await Harness(endpointProvider: provider)
+      h = try await Harness(
+        endpointProvider: provider, bedtimeStore: bedtimeStore, bedtimeNow: bedtimeNow)
       castPlayer = CastAudioPlayer(remote: remote, ticker: ticker)
       var hooks = CastSessionModel.Hooks()
       model = CastSessionModel(

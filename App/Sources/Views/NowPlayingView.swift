@@ -377,14 +377,9 @@ private struct ExtrasRow: View {
           ForEach(SleepTimerMode.minuteOptions, id: \.self) { m in
             Text("\(m) minutes").tag(SleepTimerMode.minutes(m))
           }
-          // The family's bedtime: this story and the next one, then it stops (and fades).
-          Text(StoryText.sleepStories(2)).tag(SleepTimerMode.stories(2))
-        }
-        Menu("After 3 or more stories") {
-          Picker("Stop after stories", selection: sleepBinding) {
-            ForEach(SleepTimerMode.storyChoices.dropFirst(), id: \.self) { n in
-              Text(StoryText.sleepStories(n)).tag(SleepTimerMode.stories(n))
-            }
+          // The family's bedtime: this story and the next, or more, then it stops (and fades).
+          ForEach(SleepTimerMode.storyChoices, id: \.self) { n in
+            Text(StoryText.sleepStories(n)).tag(SleepTimerMode.stories(n))
           }
         }
       } label: {

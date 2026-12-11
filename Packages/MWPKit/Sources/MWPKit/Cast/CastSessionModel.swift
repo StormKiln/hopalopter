@@ -359,8 +359,15 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     }
     let listeners = hooks.listeners()
     guard !listeners.isEmpty else { return }
-    await engine.adoptRemote(
-      episodeId: episode.id, listeners: listeners, position: place.position, playing: place.playing)
+    let adopted = await engine.adoptRemote(
+      episodeId: episode.id, listeners: listeners, position: place.position,
+      playing: place.playing, queueNonce: receiver.item?.nonce)
+    // The engine took over the queue on the speaker as it is (a bedtime run's, stop flag and
+    // all) instead of loading one: follow its state from here.
+    if adopted, castPlayer.owns(receiver.item) {
+      castPlayer.adopt(
+        status, item: RemoteItem(episodeId: episode.id, itemId: receiver.item?.itemId))
+    }
   }
 
   private func stopWaitingForReceiver() {
@@ -435,5 +442,6 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       storyNumber: engine.sleepTimer.storiesStarted)
     castPlayer.reload(
       url: items[0].url, artworkURL: items[0].artworkURL, upcoming: Array(items.dropFirst()))
+    engine.noteRemoteQueueSent()
   }
 }
