@@ -85,6 +85,23 @@ final class SmokeTests: XCTestCase {
         {
           return true
         }
+        // Now Playing, Dynamic Type, and the audit cannot hand back the element at all (nil, empty
+        // label). On the hosted CI simulator (Xcode 27.2, iOS 27.2) the audit raised exactly this on
+        // Now Playing in two runs of testAccessibilityAudits and one of
+        // testNowPlayingShowsTheStoryDescription, with the detail "User will not be able to change
+        // the font size of this SwiftUI.AccessibilityNode" and XCUI failing to re-find the node
+        // ("Find the Any (Descendant with identity binding to AX element ...)" retried, then
+        // dropped). Locally the same test passes. It is the nondeterminism the tiles note above
+        // describes, here with the node unresolvable, so nothing about it can be checked: only
+        // fixed-size SF Symbol icons (hidden from VoiceOver) are left on this screen, the texts
+        // all scale. Evidence: StormKiln/hopalopter Actions run 48857176055 (artifact
+        // app-test-xcresult). Only this case: a Dynamic Type issue with an element is still checked.
+        if type == .dynamicType, screen == "Now Playing", element == nil {
+          XCTContext.runActivity(
+            named: "[\(screen)] ignored: \(issue.compactDescription) (audit gave no element)"
+          ) { _ in }
+          return true
+        }
         // Name the screen and element in the test log; the audit then reports the failure.
         XCTContext.runActivity(
           named: "[\(screen)] \(issue.compactDescription): '\(label)'") { _ in }
@@ -188,15 +205,28 @@ final class SmokeTests: XCTestCase {
 
   /// Under the title, "Test Tales · Story 1 ›" names where the story lives; tapping it closes
   /// Now Playing and opens that collection, on the story's season, with the story in view.
-  func testNowPlayingSeasonLinkOpensTheCollection() {
+  func testNowPlayingSeasonLinkOpensTheCollection() throws {
     let app = launch()
     openNowPlaying(app)
+    // The fixture stories last 30 s and playback moves on to the next one. A slow runner can get
+    // here after story 1 ended (CI run 48857176055: story 2 was "Now playing" when the link was
+    // followed), so pause first, then check the link goes to whichever story that is.
+    let play = app.buttons["nowplaying.play"]
+    XCTAssertTrue(play.waitForExistence(timeout: 5))
+    if play.label == "Pause" { play.tap() }
+    let paused = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == 'Play'"), object: play)
+    XCTAssertEqual(XCTWaiter().wait(for: [paused], timeout: 10), .completed, "did not pause")
     let link = app.buttons["nowplaying.season"]
     XCTAssertTrue(link.waitForExistence(timeout: 5), "Now Playing has no season link")
     // One season: only the collection is named, and the story's number.
-    XCTAssertEqual(link.label, "Go to Test Tales, story 1 playing")
+    let prefix = "Go to Test Tales, story "
+    let suffix = " playing"
+    XCTAssertTrue(
+      link.label.hasPrefix(prefix) && link.label.hasSuffix(suffix), "link: \(link.label)")
+    let number = try XCTUnwrap(Int(link.label.dropFirst(prefix.count).dropLast(suffix.count)))
     link.tap()
-    assertShowsTheStoryInItsCollection(app)
+    assertShowsTheStoryInItsCollection(app, number: number)
     // The player is still there, in the mini player. (Not checked on iPad: its mini player
     // disappears under any pushed collection, with or without this link.)
     if app.tabBars.firstMatch.exists {
