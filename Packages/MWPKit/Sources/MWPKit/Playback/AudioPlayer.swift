@@ -22,7 +22,10 @@ public enum AudioPlayerEvent: Sendable, Equatable {
   /// story, on its own). Sent once per move, before that item's first `.time`. `finished` is
   /// true when the receiver said the item it left played to its end (or the app was away and
   /// can't tell), false when it just moved on (e.g. "next" on the speaker's own controls).
-  case itemChanged(episodeId: String, finished: Bool)
+  /// `catchingUp` is true when the move happened while the app was away (found on adopting the
+  /// receiver's state after a resume): the receiver may have done more since, e.g. been played
+  /// again from its own controls, so the move is history to credit, not a moment to act on.
+  case itemChanged(episodeId: String, finished: Bool, catchingUp: Bool = false)
 }
 
 /// Receives one item's events on the main actor, in order. Returns the engine's handling of

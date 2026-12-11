@@ -53,8 +53,11 @@ this manual run on real hardware before each release that touches Cast or playba
    story to". Tap B. Within about ten seconds: A goes quiet, B plays the same story from about the
    same place (a few seconds back at most), and Now Playing says "Playing on B" with Pause showing.
    Pause and Play on the phone act on B. Repeat with the story paused on A: it moves to B paused,
-   and Play starts it there. Then switch B off at the wall and move to it from A: A stops, and the
-   phone shows the story paused here (the move couldn't start), never playing on the phone.
+   and Play starts it there. Then switch B off at the wall and move to it from A: A stops, the
+   phone shows the story paused here, never playing on the phone, and a banner says "Couldn't
+   start B; the story is paused here." (VoiceOver reads it out). The app tries B once more about
+   a quarter of a second after A's session ends before it gives up, so a speaker that is only
+   slow to accept still gets the story.
    (The SDK's own dialog does nothing when another speaker is picked while casting: its
    `startSessionWithDevice:` refuses while a session exists. That was the bug: "it kept playing
    on the original device".)
@@ -130,6 +133,15 @@ this manual run on real hardware before each release that touches Cast or playba
    back. It must not take over the second sender's story: it doesn't adopt it, credits no
    listens for it, and puts its own story back on the speaker (or shows the session as
    ended); it never follows the foreign queue.
+   **Catch-up after an End of story stop.** Cast story 1 near its end with the sleep timer on
+   **End of story**, lock the phone, and let the speaker stop on story 2. Still without the
+   phone, start story 2 from the speaker's own controls (or the Google Home app) and let it play
+   a minute. Unlock and open Now Playing: it shows story 2 playing at the speaker's place with
+   Pause showing and the timer off. The speaker doesn't pause, reload or jump back to 0:00.
+   **Drop during a load.** Start a story on the speaker and turn the phone's Wi-Fi off within a
+   second of tapping it (before it starts). Turn it back on within 10 s: once the session
+   resumes the story plays (or sits paused) on the speaker; the phone doesn't show "Couldn't
+   play on the speaker." for the dropped load.
 10. **Speaker can't fetch the story.** Block the CDN for the speaker only (for example, with a
     router rule for the speaker's IP), then cast while a story plays. The phone shows
     "Couldn't play on the speaker.", and the story stops with its place saved. The session stays
@@ -169,6 +181,9 @@ this manual run on real hardware before each release that touches Cast or playba
     - A speaker with fixed volume (a TV or soundbar that sets it itself): no slider, and the
       buttons stay on the phone.
     - A call or Siri while casting, then back to the app: the buttons change the speaker again.
+    - Layout, on the smallest phone you have (an SE if possible) with the largest Dynamic Type
+      size too: "Playing on …" and **Stop casting** under the title, the volume slider under the
+      transport buttons, all visible or reachable by scrolling, nothing overlapping or clipped.
     Record the speaker model. **Buttons that change the phone's volume while the app is in front
     and casting, a system volume bar showing, or a stopped or ducked other app, fail this step.**
 

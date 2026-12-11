@@ -409,7 +409,7 @@ public struct RemoteItem: Sendable, Equatable {
       awaitedPlayState = nil
       pendingPosition = nil
       lastPosition = 0
-      emit(.itemChanged(episodeId: id, finished: finished))
+      emit(.itemChanged(episodeId: id, finished: finished, catchingUp: catchingUp))
     }
     // A live status that stays on the item adopted confirms it: no more catching up.
     if live, !changedNow { catchingUp = false }

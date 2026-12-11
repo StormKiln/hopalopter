@@ -52,11 +52,15 @@ import os
   /// A resumed session's receiver media hasn't been loaded, adopted or reported yet: its first
   /// playing or paused status is reported through `onUnclaimedMedia`.
   private var unclaimed = false
+  /// The session is suspended or ending: a load the SDK cancels now isn't a failure
+  /// (`RemoteStatusMapping.loadAborted`).
+  private var sessionInterrupted = false
 
   /// Follows the current Cast session's media client (nil when there is none). A new session
   /// knows nothing of earlier loads; a `resumed` one (the SDK's new client for the session we
   /// had) keeps the queue the gate knows, since the receiver may report only part of it.
   func attach(_ newClient: GCKRemoteMediaClient?, resumed: Bool = false) {
+    sessionInterrupted = false
     guard newClient !== client else { return }
     client?.remove(self)
     client = newClient
@@ -68,6 +72,9 @@ import os
     lastPlayerState = .unknown
     unclaimed = false
   }
+
+  /// The session was suspended or is ending (until the next `attach`).
+  func sessionWasInterrupted() { sessionInterrupted = true }
 
   /// A resumed session: whatever the receiver reports next is ours to adopt (`onUnclaimedMedia`)
   /// until something is loaded or adopted. Stays armed through buffering and idle statuses.
@@ -320,14 +327,24 @@ import os
     }
   }
 
-  /// Only an abort of the current load, for a reason other than being replaced, is a failure;
-  /// aborts of earlier requests never report.
-  fileprivate func loadAborted(_ request: ObjectIdentifier, replaced: Bool) {
-    guard !replaced, let loadRequest, ObjectIdentifier(loadRequest) == request else { return }
+  /// Only an abort of the current load, for a reason other than being replaced, settles it;
+  /// aborts of earlier requests never report. Whether it is a failure is
+  /// `RemoteStatusMapping.loadAborted`'s rule.
+  fileprivate func loadAborted(_ request: ObjectIdentifier, reason: LoadAbortReason) {
+    guard reason != .replaced, let loadRequest, ObjectIdentifier(loadRequest) == request else {
+      return
+    }
     self.loadRequest = nil
     gate.onLoadFailed()
+    guard
+      let failure = RemoteStatusMapping.loadAborted(
+        reason, sessionInterrupted: sessionInterrupted)
+    else {
+      log.info("the speaker load was cancelled while the session was interrupted")
+      return
+    }
     log.error("the speaker load was aborted")
-    report(.failed("The speaker couldn't play this story."), token: token)
+    report(failure, token: token)
   }
 
   /// Delivered on the next main-actor turn, never from inside the caller's command.
@@ -390,7 +407,7 @@ extension GoogleCastBridge: GCKRequestDelegate {
   @objc(request:didAbortWithReason:)
   nonisolated func request(_ request: GCKRequest, didAbortWith abortReason: GCKRequestAbortReason) {
     let id = ObjectIdentifier(request)
-    let replaced = abortReason == .replaced
-    MainActor.assumeIsolated { loadAborted(id, replaced: replaced) }
+    let reason: LoadAbortReason = abortReason == .replaced ? .replaced : .cancelled
+    MainActor.assumeIsolated { loadAborted(id, reason: reason) }
   }
 }

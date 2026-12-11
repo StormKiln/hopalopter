@@ -28,6 +28,15 @@ struct CastSpeaker: Identifiable, Equatable {
     refresh()
   }
 
+  /// Stops following the list. Discovery stays on, even when `start` turned it on:
+  /// - the move asked for in the sheet looks its speaker up by id
+  ///   (`CastController.startSession(deviceID:)`) only after the old session has ended, by which
+  ///   time the sheet is gone;
+  /// - the SDK runs discovery itself whenever the app is in the foreground once it has been
+  ///   started, and pauses it in the background ("It is generally not necessary for the
+  ///   application to call GCKDiscoveryManager::startDiscovery and
+  ///   GCKDiscoveryManager::stopDiscovery, except as an optimization measure"), as after
+  ///   `CastChooser`.
   func stop() {
     guard observing else { return }
     observing = false

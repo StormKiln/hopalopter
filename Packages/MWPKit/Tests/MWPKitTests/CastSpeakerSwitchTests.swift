@@ -36,7 +36,7 @@ import Testing
 
   @Test func movingToAnotherSpeakerCarriesTheStoryOnThereStillPlaying() async throws {
     let rig = try await castingToTheLivingRoom()
-    await rig.send(.moveRequested(deviceID: "kitchen"))
+    await rig.send(.moveRequested(deviceID: "kitchen", name: "Kitchen"))
     // The old session is ended, stopping the old speaker; nothing is started while it exists
     // (the SDK would refuse).
     #expect(rig.stopCastingCalls == 1)
@@ -64,7 +64,7 @@ import Testing
   @Test func movingWhilePausedLeavesItPausedOnTheNewSpeaker() async throws {
     let rig = try await castingToTheLivingRoom(playing: false)
     let plays = rig.remote.playCount
-    await rig.send(.moveRequested(deviceID: "kitchen"))
+    await rig.send(.moveRequested(deviceID: "kitchen", name: "Kitchen"))
     await sdkSwitches(rig, to: "Kitchen")
     #expect(rig.model.state == .connected(deviceName: "Kitchen"))
     #expect(rig.remote.loads.last?.startAt == 400)
@@ -72,29 +72,69 @@ import Testing
     #expect(rig.remote.playCount == plays)
   }
 
-  @Test func aSpeakerThatCannotBeStartedLeavesTheStoryPausedHere() async throws {
+  static let kitchenFailed = "Couldn't start Kitchen; the story is paused here."
+
+  @Test func aSpeakerThatCannotBeStartedLeavesTheStoryPausedHereAndSaysSo() async throws {
     let rig = try await castingToTheLivingRoom()
     rig.startSessionResult = false  // e.g. the speaker went off the network meanwhile
-    await rig.send(.moveRequested(deviceID: "kitchen"))
+    await rig.send(.moveRequested(deviceID: "kitchen", name: "Kitchen"))
     await rig.send(.ending)
     await rig.send(.ended)
     #expect(rig.sessionStarts == ["kitchen"])
+    #expect(rig.h.engine.lastError == nil)  // it is tried once more first
+    await rig.send(.moveRetryElapsed)
+    #expect(rig.sessionStarts == ["kitchen", "kitchen"])
+    #expect(rig.h.engine.lastError == Self.kitchenFailed)
     #expect(rig.model.state == .idle)
     #expect(rig.h.engine.activePlayerKind == .local)
     #expect(!rig.h.engine.isPlaying)
     #expect(rig.h.engine.current?.id == e01)
     #expect(try await rig.h.saved(a, e01) == 400)
+    // Nothing more is tried.
+    await rig.send(.moveRetryElapsed)
+    #expect(rig.sessionStarts.count == 2)
+  }
+
+  /// Just after the old session ended the SDK may still refuse a new one: one retry, a moment
+  /// later, carries the move on.
+  @Test func aStartRefusedRightAfterTheEndIsTriedOnceMore() async throws {
+    let rig = try await castingToTheLivingRoom()
+    rig.startSessionResult = false
+    await rig.send(.moveRequested(deviceID: "kitchen", name: "Kitchen"))
+    await rig.send(.ending)
+    await rig.send(.ended)
+    rig.startSessionResult = true
+    await rig.send(.moveRetryElapsed)
+    #expect(rig.sessionStarts == ["kitchen", "kitchen"])
+    await rig.send(.starting)
+    await rig.send(.started(deviceName: "Kitchen"))
+    #expect(rig.model.state == .connected(deviceName: "Kitchen"))
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.lastError == nil)
+  }
+
+  @Test func stoppingWhileTheRetryIsDueForgetsTheMove() async throws {
+    let rig = try await castingToTheLivingRoom()
+    rig.startSessionResult = false
+    await rig.send(.moveRequested(deviceID: "kitchen", name: "Kitchen"))
+    await rig.send(.ending)
+    await rig.send(.ended)
+    await rig.send(.stopRequested)
+    await rig.send(.moveRetryElapsed)
+    #expect(rig.sessionStarts == ["kitchen"])
+    #expect(rig.h.engine.lastError == nil)
   }
 
   @Test func aFailedStartForgetsTheMoveSoALaterSessionStartsPaused() async throws {
     let rig = try await castingToTheLivingRoom()
-    await rig.send(.moveRequested(deviceID: "kitchen"))
+    await rig.send(.moveRequested(deviceID: "kitchen", name: "Kitchen"))
     await rig.send(.ending)
     await rig.send(.ended)
     await rig.send(.starting)
     await rig.send(.startFailed)
     #expect(rig.model.state == .idle)
     #expect(!rig.h.engine.isPlaying)
+    #expect(rig.h.engine.lastError == Self.kitchenFailed)
 
     // Later the parent casts to a speaker themselves, with the story paused: it stays paused.
     await rig.send(.starting)
@@ -105,7 +145,7 @@ import Testing
 
   @Test func stoppingInsteadOfMovingForgetsTheMove() async throws {
     let rig = try await castingToTheLivingRoom()
-    await rig.send(.moveRequested(deviceID: "kitchen"))
+    await rig.send(.moveRequested(deviceID: "kitchen", name: "Kitchen"))
     await rig.send(.stopRequested)
     await rig.send(.ending)
     await rig.send(.ended)
@@ -116,7 +156,7 @@ import Testing
   @Test func aMoveIsOnlyAskedForWhileConnected() async throws {
     let rig = try await Rig()
     await rig.playLocally(at: 300)
-    await rig.send(.moveRequested(deviceID: "kitchen"))
+    await rig.send(.moveRequested(deviceID: "kitchen", name: "Kitchen"))
     #expect(rig.stopCastingCalls == 0)
     await rig.send(.ending)
     await rig.send(.ended)
@@ -127,7 +167,7 @@ import Testing
   /// A session the SDK resumed (not the one asked for) doesn't take the move's play state.
   @Test func theMoveAppliesOnlyToTheNextStartedSession() async throws {
     let rig = try await castingToTheLivingRoom()
-    await rig.send(.moveRequested(deviceID: "kitchen"))
+    await rig.send(.moveRequested(deviceID: "kitchen", name: "Kitchen"))
     await sdkSwitches(rig, to: "Kitchen")
     #expect(rig.h.engine.isPlaying)
     await rig.h.engine.pause()

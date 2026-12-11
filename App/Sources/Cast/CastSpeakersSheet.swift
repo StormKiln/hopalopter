@@ -35,7 +35,7 @@ struct CastSpeakersSheet: View {
             }
             ForEach(list.speakers) { speaker in
               Button {
-                app.cast.send(.moveRequested(deviceID: speaker.id))
+                app.cast.send(.moveRequested(deviceID: speaker.id, name: speaker.name))
                 dismiss()
               } label: {
                 PillLabel(title: speaker.name, systemImage: "hifispeaker", kind: .secondary)

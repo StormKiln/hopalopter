@@ -52,7 +52,8 @@ import Testing
       var hooks = CastSessionModel.Hooks()
       model = CastSessionModel(
         engine: h.engine, castPlayer: custom ?? castPlayer,
-        endpoint: provider, catalog: h.catalog, receiverWait: receiverWait)
+        endpoint: provider, catalog: h.catalog, receiverWait: receiverWait,
+        moveRetryDelay: .seconds(60))  // tests send `.moveRetryElapsed` themselves
       hooks.endSession = { [unowned self] in self.endSessionCalls += 1 }
       hooks.deactivateLocalAudio = { [unowned self] in self.deactivations += 1 }
       hooks.savePoint = { [unowned self] in self.savePoints += 1 }

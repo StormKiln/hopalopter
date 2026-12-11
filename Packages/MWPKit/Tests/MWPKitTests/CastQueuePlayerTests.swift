@@ -109,7 +109,8 @@ import Testing
     remote.report(.playing(30), item: RemoteItem(episodeId: "e1", itemId: 1))
     log.events.removeAll()
     player.adopt(.playing(120), item: RemoteItem(episodeId: "e3", itemId: 3))
-    #expect(log.events == [.itemChanged(episodeId: "e3", finished: true), .time(120)])
+    #expect(
+      log.events == [.itemChanged(episodeId: "e3", finished: true, catchingUp: true), .time(120)])
     #expect(player.currentTime == 120)
     #expect(remote.adoptions.count == 1)
   }
@@ -288,8 +289,8 @@ import Testing
     let changes = log.events.filter { if case .itemChanged = $0 { true } else { false } }
     #expect(
       changes == [
-        .itemChanged(episodeId: "e2", finished: true),
-        .itemChanged(episodeId: "e3", finished: true),
+        .itemChanged(episodeId: "e2", finished: true, catchingUp: true),
+        .itemChanged(episodeId: "e3", finished: true, catchingUp: true),
       ])
   }
 

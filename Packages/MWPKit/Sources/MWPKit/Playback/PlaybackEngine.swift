@@ -735,8 +735,8 @@ import os
       fail(activePlayerKind == .remote ? Self.castPlayFailedMessage : Self.playbackFailedMessage)
     case .stalled:
       await doFlush()
-    case .itemChanged(let id, let finished):
-      await receiverMoved(to: id, finished: finished)
+    case .itemChanged(let id, let finished, let catchingUp):
+      await receiverMoved(to: id, finished: finished, catchingUp: catchingUp)
     case .playState(let playing):
       // The player already did it; only the engine's state follows. A pause saves the place.
       guard current != nil, !itemEnded, playing != isPlaying else { return }
@@ -786,7 +786,7 @@ import os
 
   /// The end-of-story timer stopped playback at the end of a story; the timer turns itself off.
   ///
-  /// Here, the story that ended stays loaded (Play starts it again). On a speaker, `next` (the
+  /// Here, the story that ended stays current (Play starts it again). On a speaker, `next` (the
   /// story the speaker moves on to) is loaded there paused at 0:00: the speaker's queue goes on
   /// without us, and whether it stopped by itself at the next item (the queue's autoplay-off
   /// item) or played on (it didn't honour the flag, or the phone's pause reached it mid-load) is
@@ -818,7 +818,12 @@ import os
   /// behaves like Next in the app (`leave`). Stories wholly skipped over, though, always count
   /// as finished: we can't tell otherwise, and a receiver only goes through a queue by itself
   /// at a natural end (this happens when the app was suspended and catches up).
-  private func receiverMoved(to id: String, finished: Bool) async {
+  ///
+  /// With the end-of-story timer set, a move seen live is the stop (`stopAfterStory`). A move
+  /// found while `catchingUp` already happened on the speaker, which stopped there by itself or
+  /// has since been played again from its own controls: the timer has done its work and only
+  /// turns off, and the phone follows whatever the speaker does now (no pause, no reload).
+  private func receiverMoved(to id: String, finished: Bool, catchingUp: Bool) async {
     guard let episode = current, !itemEnded, id != episode.id, let index = catalog.index,
       let target = index.episode(id)
     else { return }
@@ -830,7 +835,9 @@ import os
       await moveToItem(target)
       return
     }
-    if sleepTimer.mode == .endOfStory {
+    if sleepTimer.mode == .endOfStory, catchingUp {
+      sleepTimer.set(.off)
+    } else if sleepTimer.mode == .endOfStory {
       // Stops where the story ended, on the story the speaker moved to (`stopAfterStory`).
       await endCurrentItem()
       for skipped in ahead[1..<at] { await creditSkipped(skipped) }
@@ -925,6 +932,10 @@ import os
   }
 
   // MARK: - Helpers
+
+  /// Tells the user about a problem outside the engine's own commands (e.g. a Cast move that
+  /// couldn't start), on the same surface as the engine's errors.
+  func report(_ message: String) { fail(message) }
 
   private func fail(_ message: String) {
     lastError = message

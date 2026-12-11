@@ -126,6 +126,38 @@ import Testing
     #expect(rig.remote.queues.last?.map(\.autoplay).allSatisfy { $0 } == true)
   }
 
+  /// The phone was locked through the end of the story: the speaker stopped on e02 by itself,
+  /// then someone played e02 from the speaker's own controls. When the app comes back it
+  /// catches up with the speaker as it is: e02 playing at 10:00. The end-of-story stop already
+  /// happened there, so the timer just turns off; nothing pauses the speaker or reloads e02 at
+  /// 0:00 (which would lose the place).
+  @Test func catchingUpAfterTheTimerStoppedTheSpeakerKeepsWhatItPlaysNow() async throws {
+    let rig = try await castingWithEndOfStory()
+    await rig.send(.suspended)
+    let loads = rig.remote.loads.count
+    let pauses = rig.remote.pauseCount
+    let now = ReceiverMedia(
+      url: e02CDN, status: .playing(600), item: rig.own(e02, 2))
+    await rig.send(.started(deviceName: "Living Room", receiver: now, resumed: true))
+    await rig.h.engine.flush()
+
+    #expect(rig.remote.loads.count == loads)
+    #expect(rig.remote.pauseCount == pauses)
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.position == 600)
+    #expect(try await rig.h.listens(a, e01) == 1)
+    #expect(try await rig.h.saved(a, e02) != 0)
+
+    // The phone follows the speaker from here: Pause pauses it there.
+    await rig.report(.playing(605), item: rig.own(e02, 2))
+    await rig.h.engine.togglePlayPause()
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.remote.pauseCount == pauses + 1)
+    #expect(rig.remote.loads.count == loads)
+  }
+
   // MARK: Relaunch (the app was killed while the speaker played)
 
   /// After a relaunch the app adopts what the speaker plays (Pause shows), and Pause, Play and

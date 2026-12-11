@@ -73,7 +73,10 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
 ///   established"), so its own device dialog can't switch speakers. The model ends the session,
 ///   stopping the old speaker; once the SDK says it ended (the story is back here, paused at the
 ///   speaker's place), it starts a session with the new speaker, and the handover to it resumes
-///   playing if the story was playing when the move was asked for.
+///   playing if the story was playing when the move was asked for. A start the SDK refuses is
+///   tried once more a moment later (`moveRetryDelay`); if the new speaker still can't be
+///   started, or its session fails to start, the story stays here paused and the app says so
+///   (`PlaybackEngine.lastError`).
 ///
 /// Events are handled one at a time, in the order they were sent.
 @MainActor @Observable public final class CastSessionModel {
@@ -107,8 +110,11 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     case receiverWaitElapsed
     /// The user asked to stop casting.
     case stopRequested
-    /// The user asked to move the story to another speaker (`deviceID` is the app's id for it).
-    case moveRequested(deviceID: String)
+    /// The user asked to move the story to another speaker (`deviceID` is the app's id for it,
+    /// `name` what the user saw).
+    case moveRequested(deviceID: String, name: String)
+    /// A move's refused start is due to be tried again.
+    case moveRetryElapsed
   }
 
   /// What the model asks of the app.
@@ -164,16 +170,22 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   @ObservationIgnored private var awaitingReceiver = false
   @ObservationIgnored private var receiverWaitTask: Task<Void, Never>?
   /// The speaker the user is moving the story to, and whether it was playing when they asked:
-  /// started once the current session has ended.
-  @ObservationIgnored private var pendingMove: (deviceID: String, playing: Bool)?
+  /// started once the current session has ended. `retried`: its start was refused once.
+  @ObservationIgnored private var pendingMove:
+    (deviceID: String, name: String, playing: Bool, retried: Bool)?
+  /// How long after a refused start a move tries again.
+  @ObservationIgnored private let moveRetryDelay: Duration
+  @ObservationIgnored private var moveRetryTask: Task<Void, Never>?
   @ObservationIgnored private let log = Logger(subsystem: "MWPKit", category: "cast")
 
   public init(
     engine: PlaybackEngine, castPlayer: any RemoteAudioPlayer,
     endpoint: any ContentEndpointProvider,
-    catalog: CatalogStore, receiverWait: Duration = .seconds(3)
+    catalog: CatalogStore, receiverWait: Duration = .seconds(3),
+    moveRetryDelay: Duration = .milliseconds(250)
   ) {
     self.receiverWait = receiverWait
+    self.moveRetryDelay = moveRetryDelay
     self.engine = engine
     self.castPlayer = castPlayer
     self.endpoint = endpoint
@@ -206,7 +218,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       await connected(name, receiver: receiver, resumed: resumed)
     case .startFailed:
       stopWaitingForReceiver()
-      pendingMove = nil
+      if pendingMove != nil { moveFailed() }
       state = .idle
     case .ending:
       if state != .idle { state = .ending }
@@ -216,10 +228,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       await moveBackHere()
       state = .idle
       // The SDK has let the old session go (it refuses a new one before), so the move can go on.
-      if let move = pendingMove, !hooks.startSession(move.deviceID) {
-        log.error("couldn't start a session with the speaker moved to; the story stays here")
-        pendingMove = nil
-      }
+      startMove()
     case .suspended:
       stopWaitingForReceiver()
       if case .connected(let name) = state {
@@ -241,23 +250,62 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       stopWaitingForReceiver()
       await reloadOnSpeaker()
     case .stopRequested:
-      pendingMove = nil
+      forgetMove()
       switch state {
       case .connected, .suspended: hooks.stopCasting()
       case .idle, .connecting, .ending: break
       }
-    case .moveRequested(let deviceID):
+    case .moveRequested(let deviceID, let name):
       guard case .connected = state else { return }
-      pendingMove = (deviceID, engine.isPlaying)
+      forgetMove()
+      pendingMove = (deviceID, name, engine.isPlaying, false)
       hooks.stopCasting()
+    case .moveRetryElapsed:
+      // Only while the move is still wanted and no session has come up meanwhile.
+      guard pendingMove?.retried == true, state == .idle else { return }
+      startMove()
     }
+  }
+
+  /// Starts the session for the pending move. The SDK may still refuse just after the old
+  /// session ended: one retry after `moveRetryDelay`, then the move is given up.
+  private func startMove() {
+    guard let move = pendingMove, !hooks.startSession(move.deviceID) else { return }
+    guard move.retried else {
+      pendingMove?.retried = true
+      moveRetryTask = Task { [weak self, moveRetryDelay] in
+        try? await Task.sleep(for: moveRetryDelay)
+        guard !Task.isCancelled else { return }
+        self?.send(.moveRetryElapsed)
+      }
+      return
+    }
+    moveFailed()
+  }
+
+  /// The new speaker couldn't be started: the story stays here, paused, and the user is told.
+  private func moveFailed() {
+    guard let move = pendingMove else { return }
+    log.error("couldn't start a session with the speaker moved to; the story stays here")
+    forgetMove()
+    engine.report(Self.moveFailedMessage(move.name))
+  }
+
+  private func forgetMove() {
+    pendingMove = nil
+    moveRetryTask?.cancel()
+    moveRetryTask = nil
+  }
+
+  static func moveFailedMessage(_ name: String) -> String {
+    "Couldn't start \(name); the story is paused here."
   }
 
   private func connected(_ name: String, receiver: ReceiverMedia?, resumed: Bool) async {
     resumedSession = resumed
     // Whatever session this is, a move asked for earlier is settled by it.
     let move = pendingMove
-    pendingMove = nil
+    forgetMove()
     // Resumed after a suspension: the story is still meant to be on the speaker.
     if engine.activePlayerKind == .remote {
       state = .connected(deviceName: name)
