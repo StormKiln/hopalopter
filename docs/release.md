@@ -213,3 +213,29 @@ real car or CarPlay head unit.
 
 Until then a TestFlight build installs and plays normally on the phone. It just doesn't appear
 in CarPlay.
+
+## Siri (play a story by voice)
+
+"Hey Siri, play Whisker on the Lam on Magic Woods" plays the story, by voice in the car or at home
+(`App/Sources/Siri`: `INPlayMediaIntent`, handled in the app, no Intents extension).
+
+- **Entitlement:** `com.apple.developer.siri` in `App/Config/App.entitlements`. The App ID needs the
+  **SiriKit** capability. `make app-archive` with `-allowProvisioningUpdates` and the App Store
+  Connect key enables it and regenerates the profile by itself (the first archive with it did). If
+  signing instead fails with "doesn't include the com.apple.developer.siri entitlement": developer
+  portal, Certificates, Identifiers & Profiles, Identifiers, the app's bundle id, **Capabilities**
+  tab, tick **SiriKit**, save, and archive again. `app-archive` also checks the signed app carries both
+  `com.apple.developer.carplay-audio` and `com.apple.developer.siri`.
+- **Info.plist** (set in `project.yml`, checked by `make app-build`, `app-build-release` and
+  `app-archive`): `NSSiriUsageDescription`, `INIntentsSupported` (`INPlayMediaIntent`) and
+  `INSupportedMediaCategories` (`INMediaCategoryGeneral`: stories fit no music category). The
+  media category is what opts the app in to Siri media control.
+- **Scenes:** `UIApplicationSupportsMultipleScenes` is `true` because UIKit asks the app delegate
+  for an in-app intent handler (`application(_:handlerFor:)`) only in apps that support multiple
+  scenes (Apple's docs for that method and for dispatching intents). On iPad that allows a second
+  window, so `SingleWindow` closes the newer one and shows "Magic Woods is already open in another
+  window" until it is gone. `make app-build`, `app-build-release` and `app-archive` check the key.
+- **Listeners:** nobody selected means nothing plays: Siri answers with a failure, and CarPlay
+  switches to the Listeners tab (the phone shows Who's listening?), the same as tapping a story.
+- **First use:** Siri may ask the person once to allow it for the app (Settings, Siri, the app).
+  Check the manual run in [testing/carplay.md](testing/carplay.md) in a car.

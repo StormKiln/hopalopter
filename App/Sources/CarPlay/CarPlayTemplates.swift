@@ -8,12 +8,12 @@ import UIKit
 /// `CarPlayModel` (which makes the decisions; this file only maps it to templates).
 ///
 /// Depth is at most root + 2: Stories → a collection's seasons → a season's stories (a
-/// collection with one season skips the seasons list), and Now Playing is pushed from the root
-/// (anything already pushed is popped first), so it is never deeper than root + 1.
-/// `CarPlayModel.maxTemplateDepth` is the audio limit (5, root included); a push that would
-/// pass it, or that CarPlay refuses, shows the stories in place of the list it was tapped in.
-/// Lists follow the model through observation and are updated in place, never re-pushed; a
-/// change that only moves the playing indicator touches just that flag.
+/// collection with one season skips the seasons list), or Search → its results list, and Now
+/// Playing is pushed from the root (anything already pushed is popped first), so it is never
+/// deeper than root + 1. `CarPlayModel.maxTemplateDepth` is the audio limit (5, root included);
+/// a push that would pass it, or that CarPlay refuses, shows the stories in place of the list it
+/// was tapped in. Lists follow the model through observation and are updated in place, never
+/// re-pushed; a change that only moves the playing indicator touches just that flag.
 ///
 /// The Listeners tab is a listener chooser (like the phone's "Who's listening?"): while it is
 /// shown, toggles wait and are applied once when it is left, so picking never stops the story.
@@ -35,6 +35,11 @@ import UIKit
   private var connected = false
   /// The Listeners tab holds the car's listener-choosing token.
   private var choosingListeners = false
+  /// "Search" in Stories: the keyboard, when the car is parked (CarPlaySearch.swift).
+  private lazy var search = CarPlaySearchController(
+    container: container, interface: interface,
+    onPick: { [weak self] id in await self?.storyTapped(id) },
+    willOpen: { [weak self] in _ = self?.beginNavigation() })
 
   /// What each list last showed (playing flags cleared), to update in place when only the
   /// playing indicator moved.
@@ -62,6 +67,9 @@ import UIKit
     listenersList = Self.list(
       tab: "Listeners", symbol: "person.2", empty: CarPlayModel.listenersEmpty)
     tabBar = CPTabBarTemplate(templates: [continueList, storiesList, listenersList])
+    // Siri's row ("Ask Siri to play a story") while the car limits the keyboard (driving).
+    storiesList.assistantCellConfiguration = CPAssistantCellConfiguration(
+      position: .top, visibility: .whileLimitedUIActive, assistantAction: .playMedia)
     super.init()
     tabBar.delegate = self
     interface.delegate = self
@@ -94,6 +102,13 @@ import UIKit
     model.limits = CarPlayLimits(
       maxItems: CPListTemplate.maximumItemCount, maxSections: CPListTemplate.maximumSectionCount)
     interface.setRootTemplate(tabBar, animated: false, completion: nil)
+    // What Siri's requests may ask of these screens (see SiriPlayback).
+    container.carPlayActions = AppContainer.CarPlayActions(
+      showListeners: { [weak self] in
+        await self?.popToRoot()
+        self?.selectListenersTab()
+      },
+      showNowPlaying: { [weak self] in await self?.showNowPlaying() })
     observe()
     Task {
       // Launched by the car with no phone window: the usual launch work runs here instead
@@ -106,6 +121,7 @@ import UIKit
 
   func disconnect() {
     connected = false
+    container.carPlayActions = nil
     openLists = []
     setChoosingListeners(false)
   }
@@ -172,10 +188,14 @@ import UIKit
   }
 
   private func renderCollections() {
-    let sections = model.collectionSections
+    // One item and one section are the Search row's.
+    let sections = CarPlaySearch.leavingRoomForSearchRow(
+      model.collectionSections, limits: model.limits)
     guard sections != shownCollections else { return }
     shownCollections = sections
-    storiesList.updateSections(sections.map { drillDownSection($0, in: storiesList) })
+    storiesList.updateSections(
+      (sections.isEmpty ? [] : [search.section])
+        + sections.map { drillDownSection($0, in: storiesList) })
   }
 
   private func renderListeners() {

@@ -6,5 +6,9 @@
 	     (Additional Capabilities) or signing fails. See docs/release.md. -->
 	<key>com.apple.developer.carplay-audio</key>
 	<true/>
+	<!-- Siri: "play <story> on Magic Woods" (INPlayMediaIntent in the app). The App ID needs the
+	     SiriKit capability enabled (Capabilities tab) or signing fails. See docs/release.md. -->
+	<key>com.apple.developer.siri</key>
+	<true/>
 </dict>
 </plist>

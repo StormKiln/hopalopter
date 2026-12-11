@@ -1,3 +1,4 @@
+import Intents
 import MWPKit
 import SwiftUI
 import UIKit
@@ -10,8 +11,11 @@ struct MagicWoodsPlayerApp: App {
     WindowGroup {
       Group {
         if let container = delegate.host.container {
-          RootView().environment(container)
+          // Pairing links go to the container whichever window gets them (a second window that
+          // is closing included), and the existing window takes them.
+          SingleWindow { RootView().environment(container) }
             .onOpenURL { container.openPairingURL($0) }
+            .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         } else {
           StoreErrorView { delegate.host.open() }
         }
@@ -38,6 +42,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
       CastController.setUpContext()
     }
     return true
+  }
+
+  /// Siri's media requests are handled here, in the app (no Intents extension). UIKit asks for
+  /// the handler only in apps that support multiple scenes (Info.plist), which is why
+  /// `UIApplicationSupportsMultipleScenes` is on (and `SingleWindow` keeps it to one window).
+  func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
+    guard intent is INPlayMediaIntent else { return nil }
+    return MainActor.assumeIsolated { SiriPlayMediaHandler(host: host) }
   }
 
   func application(

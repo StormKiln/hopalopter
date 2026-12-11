@@ -35,11 +35,15 @@ app-build: app-generate
 	xcodebuild build -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING)
 	@$(MAKE) --no-print-directory app-check-plist
 
-VOICE_PLIST_KEYS := NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription
+# Siri ("play <story> on Magic Woods", App/Sources/Siri): the usage string, the intent and its media
+# category (KEY=TEXT: the value must contain TEXT), and multiple scenes, without which UIKit never
+# asks the app for its intent handler. Without these Siri never reaches the app.
+VOICE_PLIST_KEYS := NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSSiriUsageDescription INIntentsSupported=INPlayMediaIntent INSupportedMediaCategories=INMediaCategoryGeneral UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes=true
 
 # The built Debug Info.plist must carry the pinned API hosts (pairing refuses everything without),
 # ATS NSAllowsLocalNetworking (the local harness is plain http on 127.0.0.1), and the microphone
-# and speech recognition usage strings (voice search would crash at the first tap without them).
+# and speech recognition usage strings (voice search would crash at the first tap without them),
+# the Siri keys and multiple scenes.
 app-check-plist:
 	@scripts/check-plist-keys.sh "$(APP_DERIVED)/Build/Products/Debug-iphonesimulator/MagicWoodsPlayer.app/Info.plist" $(VOICE_PLIST_KEYS)
 	@v=$$(/usr/libexec/PlistBuddy -c 'Print :MWPAllowedAPIHosts' "$(APP_DERIVED)/Build/Products/Debug-iphonesimulator/MagicWoodsPlayer.app/Info.plist" 2>&1) || { echo "MWPAllowedAPIHosts missing from built Debug Info.plist: $$v" >&2; exit 1; }; \
@@ -339,6 +343,8 @@ app-archive: config-pull app-generate
 	found=$$(find "$$app" -name DevContent -o -name UITestContent); \
 	if [ -n "$$found" ]; then echo "Archive bundles dev content: $$found" >&2; exit 1; fi; \
 	scripts/check-release-hosts.sh "$$app/Info.plist" || exit 1; \
+	scripts/check-plist-keys.sh "$$app/Info.plist" $(VOICE_PLIST_KEYS) || exit 1; \
+	scripts/check-entitlements.sh "$$app" com.apple.developer.carplay-audio com.apple.developer.siri || exit 1; \
 	v=$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$$app/Info.plist"); \
 	[ "$$v" = "$(BUILD_NUMBER)" ] || { echo "Archive CFBundleVersion is '$$v', expected $(BUILD_NUMBER)" >&2; exit 1; }
 	@echo "Archived $(MARKETING_VERSION) ($(BUILD_NUMBER)) to $(ARCHIVE_PATH)"

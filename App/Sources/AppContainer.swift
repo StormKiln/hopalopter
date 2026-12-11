@@ -59,6 +59,13 @@ import os
   let voice: VoiceSearchModel
   /// CarPlay is showing the app: the phone must not record then (voice search is off).
   var isCarPlayConnected = false
+  /// What the CarPlay screens can be asked to show, set while CarPlay is connected (voice
+  /// requests from Siri use it: Listeners when nobody is selected, Now Playing once it plays).
+  struct CarPlayActions {
+    var showListeners: @MainActor () async -> Void
+    var showNowPlaying: @MainActor () async -> Void
+  }
+  @ObservationIgnored var carPlayActions: CarPlayActions?
   let nowPlaying: NowPlayingModel
   /// The CarPlay lists (Continue, Stories, Listeners); `CarPlayTemplates` shows them.
   let carPlay: CarPlayModel
@@ -313,6 +320,7 @@ import os
   /// and retry downloads that failed under the old one.
   private func contentEndpointChanged() async {
     await catalog.reloadEndpoint()
+    updateSiriVocabulary()
     if let index = catalog.index { await resumer.resume(index: index) }
     await refreshModels()
   }
@@ -413,6 +421,7 @@ import os
     guard !started else { return }
     started = true
     await catalog.load()
+    updateSiriVocabulary()
     do {
       try await who.refresh()
     } catch {
@@ -432,6 +441,29 @@ import os
     #if DEBUG
       await DebugLaunch.applyStartScreen(to: self)
     #endif
+  }
+
+  /// Home's pull to refresh: loads the catalog again, and tells Siri if its titles changed.
+  func reloadCatalog() async {
+    await catalog.load()
+    updateSiriVocabulary()
+  }
+
+  /// After every catalog load: Siri hears the stories' names (see `SiriVocabulary`).
+  private func updateSiriVocabulary() {
+    if let index = catalog.index { SiriVocabulary.update(from: index) }
+  }
+
+  /// Siri can ask for a story before any screen has shown (the app is launched in the background
+  /// for it): runs the launch work if nobody has, and waits for it. False when it doesn't finish
+  /// in time.
+  func readyForVoice(timeout: Duration = .seconds(10)) async -> Bool {
+    await start()
+    let deadline = ContinuousClock.now + timeout
+    while !isReady, ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    return isReady
   }
 
   /// Re-attaches to background downloads that kept running while the app was closed and
