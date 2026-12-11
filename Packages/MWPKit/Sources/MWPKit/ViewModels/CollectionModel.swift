@@ -149,10 +149,11 @@ struct StoryProgress: Sendable, Equatable {
 
   public func screenDidDisappear() {
     screensOnShow = max(0, screensOnShow - 1)
-    guard screensOnShow == 0, reveal != nil else { return }
+    guard screensOnShow == 0, let pending = reveal else { return }
     Task { @MainActor [weak self, grace = revealGrace] in
       try? await Task.sleep(for: grace)
-      if let self, self.screensOnShow == 0 { self.reveal = nil }
+      // Only the request that was waiting: a newer one (another Go to Season) is still wanted.
+      if let self, self.screensOnShow == 0, self.reveal == pending { self.reveal = nil }
     }
   }
 
