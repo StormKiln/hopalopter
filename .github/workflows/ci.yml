@@ -5,7 +5,17 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+# A newer push to the same PR supersedes the running one: hosted macOS capacity is scarce.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # MWPCore and MWPKit: tests and `swift format lint`. Toolchain: the macos-latest default Xcode
+  # (not the app's Xcode 27: SwiftPM only needs the packages to build and test on macOS).
   core:
     runs-on: macos-latest
     timeout-minutes: 20
@@ -17,6 +27,48 @@ jobs:
       - run: make core-test
       - run: make core-lint
       - run: make kit-test kit-lint
+
+  # The app itself, on the Xcode 27 image (the `xcode-27` runner label: Xcode 27.x, iOS 27
+  # simulators; macos-latest has Xcode 26.6 only and cannot build the iOS 27 deployment target).
+  # One job, in sequence, so the macOS capacity is acquired once: Debug build (+ Info.plist
+  # checks), Release build (dev content / DEBUG hooks must be absent), then the UI tests.
+  # Needs no secrets or variables: the Release host check is off (RELEASE_REQUIRE_HOSTS=0) and the
+  # simulator builds are ad hoc signed. TestFlight stays a local, signed step (docs/release.md).
+  app:
+    runs-on: xcode-27
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: "27.2"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      # Package sources only (the Google Cast SDK is a binary xcframework SwiftPM downloads from
+      # github.com/googlecast). Compiled products (DerivedData) are not cached: checkout resets
+      # mtimes, so they would be rebuilt anyway, and a stale cache can mask a broken build.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            build/DerivedData/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('App/Package.resolved', 'project.yml', 'Packages/*/Package.swift') }}
+          restore-keys: spm-${{ runner.os }}-
+      - run: xcodebuild -version && xcrun simctl list runtimes
+      - run: make ci-app-tools
+        timeout-minutes: 10
+      - run: make app-build
+        timeout-minutes: 25
+      - run: make app-build-release
+        timeout-minutes: 20
+      - run: make app-test-ci
+        timeout-minutes: 40
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: app-test-xcresult
+          path: build/app-test.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
 
   backend:
     runs-on: ubuntu-latest
