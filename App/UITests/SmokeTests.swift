@@ -660,6 +660,8 @@ final class SmokeTests: XCTestCase {
     }
 
     scrollToDownloadsAndBack("locked")
+    XCTAssertFalse(
+      app.staticTexts["Changes unlocked"].exists, "a swipe that began on the card unlocked changes")
 
     card.press(forDuration: 2.5)
     XCTAssertTrue(

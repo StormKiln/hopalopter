@@ -5,8 +5,9 @@ import SwiftUI
 /// and bedtime control locking next). Each guarded thing owns its own `GrownUpGate` (the rules,
 /// in MWPKit), so unlocking one never unlocks another.
 ///
-/// `.grownUpHold($gate, copy:, onUnlocked:)` goes on the screen's content and is the whole
-/// check, so every use gets all of it:
+/// `.grownUpHold($gate, copy:, onUnlocked:)` goes on the screen's content and carries the check;
+/// the hold itself also needs a target inside it (`GrownUpCard`, or a view with
+/// `grownUpHoldTarget()`), or the screen gets only the VoiceOver action:
 /// - A press held for the gate's `holdDuration` on the card (or lock corner) unlocks. Only that
 ///   view takes the press, never the page: a press-and-hold gesture on a scroll view's content
 ///   stopped Family scrolling. The modifier itself attaches no gesture.
@@ -132,7 +133,7 @@ private struct GrownUpHold: ViewModifier {
           requestUnlock: { confirming = true },
           setPressing: { pressing in
             if pressing {
-              if pressStart == nil { pressStart = Date() }
+              pressStart = Date()  // a fresh start each press, never a stale one
             } else {
               pressStart = nil
             }

@@ -11,8 +11,8 @@ Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid
 
 ## Starting
 
-1. Family tab: **Start kid mode** is not there while it is locked. Hold the page for 2 s: it
-   appears under Listeners. Tap it, pick a listener.
+1. Family tab: **Start kid mode** is not there while it is locked. Hold the **For grown-ups** card for 2 s:
+   it appears under Listeners. Tap it, pick a listener.
 2. The tabs, mini player and Family are gone: one arched picture, a very large play, the story's
    title, up to four tiles of the next stories, and a small **Grown-ups** lock at the top right.
    Family is locked again behind you.
