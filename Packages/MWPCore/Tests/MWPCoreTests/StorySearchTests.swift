@@ -434,11 +434,18 @@ import Testing
       "The \(words[i % 8].capitalized) and the \(words[(i / 8) % 8].capitalized) \(i)"
     }
     let search = makeSearch(titles: titles)
-    let start = ContinuousClock.now
-    for query in ["pumkin", "elefant moon", "lantren meadw", "zzzzzz", "pumkin lantren castel"] {
-      _ = search.results(for: query)
+    // Best of five rounds: on a shared CI runner, one round can stall behind other suites
+    // running in parallel. A slow algorithm is slow in every round, so the fastest still
+    // catches a real regression.
+    let queries = ["pumkin", "elefant moon", "lantren meadw", "zzzzzz", "pumkin lantren castel"]
+    let rounds = (0..<5).map { _ in
+      ContinuousClock().measure {
+        for query in queries {
+          _ = search.results(for: query)
+        }
+      }
     }
-    #expect(ContinuousClock.now - start < .milliseconds(500))
+    #expect(rounds.min()! < .milliseconds(500), "rounds: \(rounds)")
     #expect(!search.results(for: "pumkin").isEmpty)
     #expect(search.results(for: "zzzzzz").isEmpty)
   }
