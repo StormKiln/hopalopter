@@ -162,7 +162,9 @@
     private static func seedKinds(_ app: AppContainer, _ spec: String) async {
       for (n, entry) in spec.split(separator: ",").enumerated() {
         let parts = entry.split(separator: "=").map(String.init)
-        guard parts.count == 2, let kind = ListenerKind(rawValue: parts[1]) else {
+        guard parts.count == 2,
+          let kind = ListenerKind.offered.first(where: { $0.rawValue == parts[1] })
+        else {
           print("-SeedKinds: expected Name=kid or Name=grownUp, got \(entry)")
           continue
         }

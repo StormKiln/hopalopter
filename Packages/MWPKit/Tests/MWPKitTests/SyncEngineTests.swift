@@ -240,8 +240,34 @@ private func waitUntil(_ cond: @MainActor () -> Bool) async {
     let d = Device(server)
     await d.engine.syncNow()
     #expect(try await d.store.profiles().map(\.name) == ["Old", "New"])
-    #expect(try await d.store.profiles().map(\.kind) == [.kid, .kid])
+    // A kind this build does not know is kept as written, and is not a grown-up.
+    #expect(try await d.store.profiles().map(\.kind.rawValue) == ["kid", "teen"])
+    #expect(try await d.store.profiles().map(\.kind.isGrownUp) == [false, false])
     #expect(d.engine.skippedChanges == 0)
+  }
+
+  /// A device that read a profile on the old build stored it without its kind and went past the
+  /// op. On the first launch after the upgrade it reads the family's changes again, and the same
+  /// write, now carrying its kind, restores it.
+  @Test func theOneTimeRereadRestoresAKindTheOldBuildDropped() async throws {
+    let server = FakeSyncServer()
+    let a = Device(server)
+    try await a.write(profile("mum", "Mum", device: a.deviceId, kind: .grownUp))
+    await a.engine.syncNow()
+    let b = Device(server)
+    // B on the old build: the profile without its kind, and the cursor past the op.
+    try await b.store.apply(profile("mum", "Mum", device: a.deviceId))
+    var past = try #require(b.creds.current)
+    past.cursor = try #require(a.creds.current).cursor
+    try b.creds.save(past)
+    await b.engine.syncNow()
+    #expect(try await b.store.profiles().map(\.kind) == [.kid])  // never read again
+
+    let defaults = UserDefaults(suiteName: "mwp.test.\(UUID().uuidString)")!
+    #expect(RereadForListenerKinds.runOnce(defaults: defaults, credentials: b.creds))
+    #expect(b.creds.current?.cursor == 0)
+    await b.engine.syncNow()
+    #expect(try await b.store.profiles().map(\.kind) == [.grownUp])
   }
 
   @Test func killedBeforeCursorSaveReappliesIdempotently() async throws {

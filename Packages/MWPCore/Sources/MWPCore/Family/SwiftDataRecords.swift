@@ -11,8 +11,9 @@ import SwiftData
   var updatedAt: Date = Date(timeIntervalSince1970: 0)
   var deviceId: String = ""
   var deleted: Bool = false
-  /// `ListenerKind.rawValue`. Added after the first release: stores from before it open with
-  /// the default, a kid (`SwiftDataMigrationTests`).
+  /// `ListenerKind.rawValue`, whatever was written (an unknown kind is kept). Added after the
+  /// first release: stores from before it open with the default, a kid
+  /// (`SwiftDataMigrationTests`).
   var kind: String = ListenerKind.kid.rawValue
 
   init(_ p: Profile) {
@@ -35,7 +36,7 @@ import SwiftData
     Profile(
       id: id, name: name, avatar: Avatar(symbol: avatarSymbol, colorHex: avatarColorHex),
       sortOrder: sortOrder, updatedAt: updatedAt, deviceId: deviceId, deleted: deleted,
-      kind: ListenerKind(rawValue: kind) ?? .kid)
+      kind: ListenerKind(rawValue: kind.isEmpty ? ListenerKind.kid.rawValue : kind))
   }
 }
 

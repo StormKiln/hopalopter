@@ -182,6 +182,40 @@ private func profile(
     #expect(try await s.profiles().map(\.kind) == [.grownUp])
   }
 
+  /// A store that read a profile written before kinds holds it as a kid. The same write, replayed
+  /// with its kind (equal stamp), fills the kind in; it never turns a grown-up back into a kid,
+  /// and a different stamp merges as always.
+  @Test(arguments: storeFactories)
+  func aReplayedProfileWithTheSameStampFillsInTheKind(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(profile("p1", name: "Ada", at: t(5), dev: "a"))  // read without a kind
+    try await s.apply(.profile(profile("p1", name: "Ada", at: t(5), dev: "a", kind: .grownUp)))
+    #expect(try await s.profiles().map(\.kind) == [.grownUp])
+    // Not downwards: the same stamp arriving as the default (a backend that dropped the kind).
+    try await s.apply(.profile(profile("p1", name: "Ada", at: t(5), dev: "a")))
+    #expect(try await s.profiles().map(\.kind) == [.grownUp])
+    // Only the kind is filled in, and only for the same write.
+    try await s.upsert(profile("p2", name: "Bee", sort: 1, at: t(5), dev: "a"))
+    try await s.apply(
+      .profile(profile("p2", name: "Other", sort: 1, at: t(5), dev: "b", kind: .grownUp)))
+    try await s.apply(
+      .profile(profile("p2", name: "Other", sort: 1, at: t(4), dev: "a", kind: .grownUp)))
+    #expect(try await s.profiles().map(\.kind) == [.grownUp, .grownUp])  // dev "b" is a later write
+    #expect(try await s.profiles().map(\.name) == ["Ada", "Other"])
+    let unknown = ListenerKind(rawValue: "teen")
+    try await s.upsert(profile("p3", sort: 2, at: t(5), dev: "a"))
+    try await s.apply(.profile(profile("p3", sort: 2, at: t(5), dev: "a", kind: unknown)))
+    #expect(try await s.profiles().last?.kind == unknown)
+  }
+
+  @Test(arguments: storeFactories)
+  func anUnknownKindIsKept(make: StoreFactory) async throws {
+    let s = try make()
+    let unknown = ListenerKind(rawValue: "teen")
+    try await s.upsert(profile("p1", kind: unknown))
+    #expect(try await s.profiles().first?.kind == unknown)
+  }
+
   @Test(arguments: storeFactories)
   func profileTieBreaksByDeviceId(make: StoreFactory) async throws {
     let s = try make()

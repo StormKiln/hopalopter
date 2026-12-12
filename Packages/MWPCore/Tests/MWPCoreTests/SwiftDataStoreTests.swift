@@ -258,6 +258,9 @@ import Testing
     let pair = try SwiftDataStack.make(url: url)
     let opened = try await pair.store.profiles()
     #expect(opened.map(\.name) == ["Ada", "Bo"])
+    // The default really was written to the migrated rows (not just read as a kid when empty).
+    let rows = try ModelContext(pair.store.modelContainer).fetch(FetchDescriptor<ProfileRecord>())
+    #expect(rows.map(\.kind).sorted() == ["kid", "kid"])
     #expect(opened.map(\.kind) == [.kid, .kid])
     #expect(try await pair.store.progress(profileId: "p1", episodeId: "e1")?.positionSec == 42)
     #expect(try await pair.store.favourites(profileId: "p1").map(\.episodeId) == ["e1"])
@@ -267,5 +270,33 @@ import Testing
     try await pair.store.upsert(bo)
     let reopened = try SwiftDataStack.make(url: url)
     #expect(try await reopened.store.profiles().map(\.kind) == [.kid, .grownUp])
+  }
+
+  /// A device that synced a profile on the old build stored it without its kind and read past
+  /// the op. After the upgrade the same op, replayed (the app reads the family's changes again
+  /// once), has the same stamp as the stored profile: it fills the kind in.
+  @Test func aReplayOfTheSameWriteRestoresTheKindAfterTheUpgrade() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("mwp.store")
+    do {
+      let old = try ModelContainer(
+        for: PreListenerKindSchema.schema, configurations: ModelConfiguration(url: url))
+      let ctx = ModelContext(old)
+      let mum = PreListenerKindSchema.ProfileRecord(
+        id: "p1", name: "Mum", symbol: "owl", colorHex: "#3366CC", updatedAt: t(7))
+      mum.deviceId = "dev-a"
+      ctx.insert(mum)
+      try ctx.save()
+    }
+    let pair = try SwiftDataStack.make(url: url)
+    #expect(try await pair.store.profiles().map(\.kind) == [.kid])  // what the upgrade leaves
+    let replay = Profile(
+      id: "p1", name: "Mum", avatar: Avatar(symbol: "owl", colorHex: "#3366CC"), sortOrder: 0,
+      updatedAt: t(7), deviceId: "dev-a", deleted: false, kind: .grownUp)
+    try await pair.store.apply(.profile(replay))
+    #expect(try await pair.store.profiles().map(\.kind) == [.grownUp])
+    #expect(try await SwiftDataStack.make(url: url).store.profiles().map(\.kind) == [.grownUp])
   }
 }

@@ -182,8 +182,9 @@ struct ProfileEditorView: View {
   }
 
   @ViewBuilder private var kindButtons: some View {
-    ForEach(ListenerKind.allCases, id: \.self) { option in
-      let selected = option == kind
+    ForEach(ListenerKind.offered, id: \.self) { option in
+      // A kind this build does not know counts as a kid, and stays as it is unless one is tapped.
+      let selected = option.isGrownUp == kind.isGrownUp
       Button {
         kind = option
       } label: {
@@ -213,17 +214,11 @@ struct ProfileEditorView: View {
   }
 
   static func kindTitle(_ kind: ListenerKind) -> String {
-    switch kind {
-    case .kid: "Kid"
-    case .grownUp: "Grown-up"
-    }
+    kind.isGrownUp ? "Grown-up" : "Kid"
   }
 
   static func kindHint(_ kind: ListenerKind) -> String {
-    switch kind {
-    case .kid: "Kid mode can be started for them"
-    case .grownUp: "Kid mode will not offer them"
-    }
+    kind.isGrownUp ? "Kid mode will not offer them" : "Kid mode can be started for them"
   }
 
   private func picker<C: View>(title: String, @ViewBuilder _ items: () -> C) -> some View {

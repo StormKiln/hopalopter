@@ -579,12 +579,13 @@ final class SmokeTests: XCTestCase {
         }
         if type == .dynamicType, element?.identifier == "who.listen" { return true }
         // The listener editor sheet's Cancel is the system's own navigation bar button (a plain
-        // `Button("Cancel")`, no app font or colour), unchanged by the kind control. The audit
-        // reports it for Dynamic Type or contrast, varying between runs (both seen locally), and
-        // finds nothing else on the editor, whose own controls pass. Matched by being in the
-        // navigation bar, and only for those two issue types.
+        // `Button("Cancel")`, no app font or colour), unchanged by the kind control. On iPhone
+        // the audit reports it for Dynamic Type or contrast, varying between runs (both seen),
+        // and nothing else on the editor. Skipped only when the flagged element's frame is that
+        // button's, and only for those two issue types.
         if type == .dynamicType || type == .contrast, screen == "Listener editor",
-          label == "Cancel", app.navigationBars.buttons["Cancel"].exists
+          label == "Cancel", let frame = element?.frame,
+          app.navigationBars.buttons["Cancel"].frame.insetBy(dx: -1, dy: -1).contains(frame)
         {
           return true
         }

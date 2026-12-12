@@ -55,6 +55,13 @@ import Testing
     #expect(start == .one(profile("theo", .kid)))
   }
 
+  /// A kind from a newer build is not a grown-up, so the listener is offered like a kid.
+  @Test func anUnknownKindIsOffered() {
+    var teen = profile("teen", .kid)
+    teen.kind = ListenerKind(rawValue: "teen")
+    #expect(KidModeStart(profiles: [teen, profile("mum", .grownUp)]) == .one(teen))
+  }
+
   @Test func twoOrMoreKidsNeedAChoice() {
     let start = KidModeStart(profiles: [profile("ivy", .kid), profile("theo", .kid)])
     #expect(start.canStart)

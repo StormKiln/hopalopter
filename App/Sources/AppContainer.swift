@@ -497,6 +497,9 @@ import os
     await listenersChanged()
     isReady = true
     adoptDownloads()
+    // Once, after listeners got a kind: read the family's changes again for the kinds an older
+    // build dropped (`RereadForListenerKinds`).
+    RereadForListenerKinds.runOnce(defaults: defaults, credentials: credentials)
     sync.requestSync(reason: .launch)
     let triggers = SyncTriggers(engine: engine) { [weak self] in self?.requestSync($0) }
     triggers.start()

@@ -12,17 +12,40 @@ public struct Avatar: Codable, Sendable, Equatable {
 
 /// Whether a listener is a child or a grown-up. Kid mode only offers kids.
 ///
-/// A listener with no kind (a profile saved or synced by a build from before kinds, or any value
-/// this build does not know) is a kid, so kid mode never suddenly lists nobody.
-public enum ListenerKind: String, Codable, Sendable, Equatable, CaseIterable {
-  case kid
-  case grownUp
+/// The value is kept as the string that was written, so a kind this build does not know (from a
+/// newer build) survives a round trip and an edit that does not change it sends it back as it
+/// was. Anything that is not `grownUp` counts as a kid (`isGrownUp`): a listener with no kind (a
+/// profile saved or synced by a build from before kinds), an unknown one or a malformed one is a
+/// kid, so kid mode never suddenly lists nobody.
+public struct ListenerKind: RawRepresentable, Codable, Sendable, Hashable {
+  /// Longest kind the sync backend accepts (code points).
+  static let maxLength = 32
 
-  /// Decoding never fails: a value that is not one of the cases is a kid, so one odd profile
-  /// from a newer build cannot make a sync change undecodable.
+  public let rawValue: String
+
+  public static let kid = ListenerKind(rawValue: "kid")
+  public static let grownUp = ListenerKind(rawValue: "grownUp")
+  /// The two kinds the app offers.
+  public static let offered: [ListenerKind] = [.kid, .grownUp]
+
+  public init(rawValue: String) { self.rawValue = rawValue }
+
+  public var isGrownUp: Bool { self == .grownUp }
+
+  /// Decoding never fails: a value that is not a usable string (a number, empty, longer than the
+  /// backend takes) is a kid, so one odd profile cannot make a sync change undecodable.
   public init(from decoder: any Decoder) throws {
     let raw = try? decoder.singleValueContainer().decode(String.self)
-    self = raw.flatMap(ListenerKind.init(rawValue:)) ?? .kid
+    if let raw, !raw.isEmpty, raw.unicodeScalars.count <= Self.maxLength {
+      rawValue = raw
+    } else {
+      rawValue = Self.kid.rawValue
+    }
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.singleValueContainer()
+    try c.encode(rawValue)
   }
 }
 

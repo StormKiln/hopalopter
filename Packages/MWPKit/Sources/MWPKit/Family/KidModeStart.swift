@@ -2,7 +2,7 @@ import Foundation
 import MWPCore
 
 /// What "Start kid mode" on Family does with the listeners there are. Only kids are offered
-/// (`ListenerKind`): none explains why kid mode cannot start, exactly one starts at once (the
+/// (anyone who is not a grown-up, `ListenerKind.isGrownUp`): none explains why kid mode cannot start, exactly one starts at once (the
 /// grown-up check on Family has already been passed), and several are chosen from.
 public enum KidModeStart: Equatable, Sendable {
   /// No kid among the listeners: the row is disabled and says `noKidsMessage`.
@@ -17,7 +17,7 @@ public enum KidModeStart: Equatable, Sendable {
 
   /// `profiles` in display order; deleted ones and grown-ups are left out.
   public init(profiles: [Profile]) {
-    let kids = profiles.filter { !$0.deleted && $0.kind == .kid }
+    let kids = profiles.filter { !$0.deleted && !$0.kind.isGrownUp }
     switch kids.count {
     case 0: self = .noKids
     case 1: self = .one(kids[0])

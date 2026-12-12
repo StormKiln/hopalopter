@@ -172,6 +172,23 @@ private func makeService(clock: StepClock = StepClock()) -> (
     }
   }
 
+  /// A kind from a newer build is kept as it was: an edit that does not touch it sends it back.
+  @Test func renamingKeepsAnUnknownKindAsWritten() async throws {
+    let (svc, store, outbox, _) = makeService()
+    var p = try await svc.create(name: "Sam", symbol: "🦉", colorHex: "#F6D6E1")
+    p.kind = ListenerKind(rawValue: "teen")
+    try await svc.update(p)
+    var renamed = try #require(svc.profiles.first)
+    renamed.name = "Samuel"
+    try await svc.update(renamed)
+    #expect(try await store.profiles().first?.kind.rawValue == "teen")
+    if case .profile(let x) = try await outbox.pending(limit: 10).last?.op {
+      #expect(x.kind.rawValue == "teen")
+    } else {
+      Issue.record("no profile op")
+    }
+  }
+
   @Test func renamingKeepsTheKind() async throws {
     let (svc, _, _, _) = makeService()
     var p = try await svc.create(name: "Sam", symbol: "🦉", colorHex: "#F6D6E1", kind: .grownUp)

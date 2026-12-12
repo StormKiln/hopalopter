@@ -42,7 +42,7 @@ import Testing
     #expect(String(decoding: grownUp, as: UTF8.self).contains(#""kind":"grownUp""#))
   }
 
-  @Test(arguments: ListenerKind.allCases)
+  @Test(arguments: [ListenerKind.kid, .grownUp, ListenerKind(rawValue: "teen")])
   func theKindRoundTrips(kind: ListenerKind) throws {
     let op = SyncOp.profile(profile(kind: kind))
     let data = try SyncOp.encoder.encode(op)
@@ -58,11 +58,29 @@ import Testing
     #expect(try decode(legacy + #","kind":"kid"}"#).kind == .kid)
   }
 
-  /// A value from a newer build, or a malformed one, never fails the decode (that would drop
-  /// the whole profile): it is a kid, like no value.
-  @Test(arguments: [#""teen""#, #""""#, "null", "7", "true", "[]", #"{"a":1}"#])
-  func anUnknownOrOddKindIsAKid(value: String) throws {
+  /// A kind from a newer build is kept as it was written and still counts as a kid, so an edit
+  /// that does not change it sends the same value back.
+  @Test func anUnknownKindIsKeptAndIsNotAGrownUp() throws {
+    let p = try decode(legacy + #","kind":"teen"}"#)
+    #expect(p.kind.rawValue == "teen")
+    #expect(!p.kind.isGrownUp)
+    let again = try SyncOp.encoder.encode(SyncOp.profile(p))
+    #expect(String(decoding: again, as: UTF8.self).contains(##""kind":"teen""##))
+  }
+
+  /// A value that is not a usable string never fails the decode (that would drop the whole
+  /// profile): it is a kid, like no value.
+  @Test(arguments: [
+    #""""#, "null", "7", "true", "[]", #"{"a":1}"#, #""\#(String(repeating: "k", count: 33))""#,
+  ])
+  func anOddKindIsAKid(value: String) throws {
     #expect(try decode(legacy + #","kind":\#(value)}"#).kind == .kid)
+  }
+
+  @Test func onlyGrownUpIsAGrownUp() {
+    #expect(ListenerKind.grownUp.isGrownUp)
+    #expect(!ListenerKind.kid.isGrownUp)
+    #expect(!ListenerKind(rawValue: "GrownUp").isGrownUp)
   }
 
   /// The backend decodes and re-encodes `docs/sync-wire-fixtures/profile.json` too

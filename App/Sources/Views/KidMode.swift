@@ -396,6 +396,11 @@ struct StartKidModeSection: View {
         .buttonStyle(RowButtonStyle())
         .disabled(app.isPairing || !start.canStart)
         .accessibilityIdentifier("family.kidMode.start")
+        // The listeners can change under an open chooser (a sync): when it has nothing to choose
+        // from any more (one kid or none left), close it.
+        .onChange(of: start) {
+          if case .choose = start {} else { choosing = false }
+        }
         .confirmationDialog("Kid mode for", isPresented: $choosing, titleVisibility: .visible) {
           if case .choose(let kids) = start {
             ForEach(kids) { kid in
