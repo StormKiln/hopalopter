@@ -139,25 +139,33 @@ final class SmokeTests: XCTestCase {
   }
 
   /// Waits until `element` has finished arriving: it exists, its frame is real (not the
-  /// `{inf, inf}` of an element mid-transition, nor empty), it is hittable unless `hittable` is
-  /// false, and the frame has not moved for three polls. `waitForExistence` alone returns while a
-  /// zoom or push transition is still running, and a tap or a coordinate computed from the frame
-  /// then lands where the element no longer is (CI run 48899289212: the heart's frame was
-  /// `{{inf, inf}, {0, 0}}` when tapped; "More did not expand" tapped a frame still moving).
+  /// `{inf, inf}` of an element mid-transition, nor empty) and has not moved (by more than a
+  /// point) for three polls. `waitForExistence` alone returns while a zoom or push transition is
+  /// still running, and a tap or a coordinate computed from the frame then lands where the element
+  /// no longer is (CI run 48899289212: the heart's frame was `{{inf, inf}, {0, 0}}` when tapped).
+  /// Not `isHittable`: on CI the mini player's title, whose frame was constant, never passed three
+  /// polls in a row of it (run 48921430490), and a tap goes to the frame regardless. The last
+  /// frames are in the failure.
   @discardableResult
   private func waitUntilSettled(
-    _ element: XCUIElement, hittable: Bool = true, timeout: TimeInterval = 10,
+    _ element: XCUIElement, timeout: TimeInterval = 10,
     file: StaticString = #filePath, line: UInt = #line
   ) -> CGRect {
+    func near(_ a: CGRect, _ b: CGRect) -> Bool {
+      abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.width - b.width) <= 1
+        && abs(a.height - b.height) <= 1
+    }
     let deadline = Date().addingTimeInterval(timeout)
     var last: CGRect?
+    var seen: [String] = []
     var steady = 0
     while Date() < deadline {
       if element.exists {
         let frame = element.frame
         let real = !frame.isNull && !frame.isInfinite && !frame.isEmpty
-        if real, !hittable || element.isHittable {
-          steady = (frame == last) ? steady + 1 : 0
+        seen.append("\(frame)")
+        if real {
+          steady = last.map { near($0, frame) } == true ? steady + 1 : 0
           last = frame
           if steady >= 3 { return frame }
         } else {
@@ -165,13 +173,14 @@ final class SmokeTests: XCTestCase {
           last = nil
         }
       } else {
+        seen.append("(absent)")
         steady = 0
         last = nil
       }
       RunLoop.current.run(until: Date().addingTimeInterval(0.15))
     }
     XCTFail(
-      "\(element) did not settle within \(timeout) s (last frame \(String(describing: last)))",
+      "\(element) did not settle within \(timeout) s; last frames: \(seen.suffix(6))",
       file: file, line: line)
     return element.frame
   }
@@ -433,12 +442,15 @@ final class SmokeTests: XCTestCase {
   func testNowPlayingShowsTheStoryDescription() throws {
     let app = launch()
     openNowPlaying(app)
+    // The story is 30 s and the audit alone takes ~20 s on CI: by the time it was over the next
+    // story (one line of description, no More) was playing (run 48921430490, both attempts).
+    pauseNowPlaying(app)
     let text = element(app, "nowplaying.description.text")
     XCTAssertTrue(text.waitForExistence(timeout: 5), "no description on Now Playing")
     XCTAssertTrue(text.label.contains("glowing lantern"), text.label)
     try audit(app, "Now Playing")
 
-    let collapsed = waitUntilSettled(text, hittable: false).height
+    let collapsed = waitUntilSettled(text).height
     tapMoreLess(app, under: text, centered: true)
     let expanded = XCTNSPredicateExpectation(
       predicate: NSPredicate(block: { _, _ in text.frame.height > collapsed + 4 }), object: nil)
@@ -484,6 +496,9 @@ final class SmokeTests: XCTestCase {
     chooseListeners(app)
     XCTAssertFalse(element(app, "home.favourites.header").exists, "Favourites shows with no hearts")
     startFirstStory(app)
+    // Stories are 30 s: a slow runner got to the second open of Now Playing after the first story
+    // had ended, and hearted the next one (run 48921430490: "the heart did not clear").
+    pauseFromMiniPlayer(app)
     presentNowPlaying(app)
     let heart = app.buttons["nowplaying.heart"]
     XCTAssertTrue(heart.waitForExistence(timeout: 5), "Now Playing has no heart")
@@ -731,7 +746,7 @@ final class SmokeTests: XCTestCase {
   ) {
     // The text may still be arriving (a push or zoom transition, a layout pass after the audit):
     // a position taken from a moving frame misses the control.
-    let frame = waitUntilSettled(text, hittable: false)
+    let frame = waitUntilSettled(text)
     app.coordinate(withNormalizedOffset: .zero)
       .withOffset(CGVector(dx: centered ? frame.midX : frame.minX + 16, dy: frame.maxY + 14)).tap()
   }
@@ -751,7 +766,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(text.label.contains("Jerome the bat"), text.label)
     XCTAssertFalse(element(app, "search.result.tests-s1-e02").exists)
 
-    let collapsed = waitUntilSettled(text, hittable: false).height
+    let collapsed = waitUntilSettled(text).height
     tapMoreLess(app, under: text)
     let expanded = XCTNSPredicateExpectation(
       predicate: NSPredicate(block: { _, _ in text.frame.height > collapsed + 4 }), object: nil)
@@ -785,7 +800,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(element(app, "story.description.tests-s1-e02.text").exists)
     XCTAssertFalse(element(app, "story.description.tests-s1-e03.text").exists, "no description")
 
-    let collapsed = waitUntilSettled(long, hittable: false).height
+    let collapsed = waitUntilSettled(long).height
     tapMoreLess(app, under: long)
     let expanded = XCTNSPredicateExpectation(
       predicate: NSPredicate(block: { _, _ in long.frame.height > collapsed + 4 }), object: nil)
