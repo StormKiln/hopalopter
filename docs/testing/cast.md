@@ -149,6 +149,10 @@ this manual run on real hardware before each release that touches Cast or playba
    story 2 after a relaunch blocks the build. Repeat with another phone casting the same stories
    to the speaker while this app is closed: this app must replace that queue with its own, still
    stopping after story 2.
+   **Relaunch mid-list, no timer.** Cast a list (step 13) with the timer Off, force-quit the
+   app and reopen it: the list comes back the same way a bedtime run does (see "Relaunch
+   mid-list" in step 13). A list needs no timer to be kept; End of story is kept with it, a
+   15-minute timer is not.
    **Catch-up after an After 2 stories stop.** Cast story 1 near its end with the timer on
    **After 2 stories**, lock the phone and let the speaker play story 2 and stop paused on
    story 3. Unlock and open Now Playing: it shows story 3 paused at 0:00, the timer off, and one
@@ -238,30 +242,48 @@ this manual run on real hardware before each release that touches Cast or playba
     apps' audio and cost battery, so it isn't done (see `AudioSessionController.setVolumeWatch`,
     which keeps only a quiet `.ambient` session, and only while the app is in front and casting).
 
-13. **A play list on the speaker.** Start a list on the phone with Play favourites (see
-    [play-favourites.md](play-favourites.md); the button is hidden while a session exists, so tap
-    it first) with three or four favourites that are not in library order (for example the last
-    story of a collection first, then two from the start) and cast it to the speaker at the first
-    story. The speaker plays the list's stories in the list's order, from the first story's saved
+13. **A play list on the speaker.** Start a list with Play favourites (see
+    [play-favourites.md](play-favourites.md)) with three or four favourites that are not in
+    library order (for example the last story of a collection first, then two from the start),
+    either on the phone and then cast it at the first story, or with the speaker already
+    connected (the button stays while casting). The speaker plays the list's stories in the list's order, from the first story's saved
     place (0:00 for a story that is new or finished) and then each next one from 0:00, and stops
     after the last; it never goes on into the library. Lock the phone through the first two stories
     and unlock: Now Playing shows the speaker's story, and each story that finished has exactly one
     listen. Set **After 2 stories** while the list plays: the speaker stops on the third story
     paused. Tap Next on the last story of the list: nothing happens. Pick a story outside the
     list on the phone: it plays on the speaker followed by library order.
-    **Relaunch mid-list.** With **After 3 stories** set, force-quit the app while the speaker is on
-    the list's first story and reopen it. The app adopts the speaker on that story with the
-    list's order back (the speaker doesn't re-buffer or switch story, and the tile reads "Story 1
-    of 3"). Let it go on by itself, with the phone locked or not: each story that finishes has
-    exactly one listen, a story that is next in the library but not in the list gets none, the
+    **Relaunch mid-list, no timer.** With the timer Off, force-quit the app while the speaker is
+    on the list's first story and reopen it. The app adopts the speaker on that story with the
+    list's order back: the speaker doesn't re-buffer or switch story, and nothing is sent to it.
+    Let it go on by itself, with the phone locked or not: each story that finishes has exactly
+    one listen, a story that is next in the library but not in the list gets none, and the
+    speaker stops after the list's last story (it never goes on into the library). Also relaunch
+    after the list ended and after you chose a story outside the list: the app has no list then
+    and puts library order on the speaker. A list is kept for 6 hours; a relaunch later than
+    that, or with the speaker on someone else's queue, also puts library order on the speaker
+    (and nothing is credited for the stories of the old list).
+    **Relaunch mid-list with End of story.** Set **End of story** while the list plays, force-quit
+    and reopen the app on the same story. The list is back, the timer reads End of story again,
+    and nothing is sent to the speaker (it keeps its queue, stop included). Let the story end
+    with the phone locked: the speaker stops on the list's next story, paused, with the timer
+    off and one listen for the story that ended. If the speaker stopped while the app was closed,
+    the app shows the next story with the timer off (it doesn't stop a second time) and doesn't
+    reload the speaker: one that was played again keeps playing without re-buffering. If another
+    phone cast to the speaker while the app was closed, the app puts its own list queue back,
+    with the End of story stop in it, as it does for After N stories. A
+    **15-minute timer** is not restored after a relaunch: the list is, and it plays on past where
+    the timer would have stopped it.
+    **Relaunch mid-list with a timer.** With **After 3 stories** set, force-quit the app while
+    the speaker is on the list's first story and reopen it. The app adopts the speaker as above,
+    and the tile reads "Story 1 of 3". Each story that finishes has exactly one listen, the
     tile counts the list's stories, and the speaker stops on the item after the third and Now
-    Playing shows it paused. Only a run with **After N stories** brings the list back: without
-    one, a list is not kept across a force-quit (Continue offers the story that was playing).
-    If a story of the list has since left the catalog, the list is not restored: the app goes on
-    in library order from the story the speaker is on, still counting stories by the list's saved
-    order (a speaker one list story ahead reads "Story 2 of 3"), and loads the queue again with
-    the stop after the Nth story. No story that did not play gets a listen, and the timer is not
-    switched off early.
+    Playing shows it paused.
+    **A story of the list has left the catalog** (with or without a timer). The list is not
+    restored: the app goes on in library order from the story the speaker is on and loads the
+    queue again. With **After N stories** it still counts stories by the list's saved order (a
+    speaker one list story ahead reads "Story 2 of 3") and puts the stop after the Nth story. No
+    story that did not play gets a listen, and the timer is not switched off early.
     See also [play-list.md](play-list.md). **A speaker that plays a story that isn't in the
     list, or the list in another order, a story credited without having played, or a timer that
     stays armed after the speaker stopped, blocks the build.**

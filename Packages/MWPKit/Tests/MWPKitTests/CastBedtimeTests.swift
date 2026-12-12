@@ -503,7 +503,9 @@ import Testing
     await rig.report(.itemFinished, item: ours(e02, 2, nonce))
     await rig.report(.paused(0), item: ours(e01, 3, nonce))
     #expect(rig.h.engine.sleepTimer.mode == .off)
-    #expect(store.run == nil)
+    // The run is over, but the list is still the speaker's queue (e01 waits paused at its end).
+    #expect(store.run?.stories == nil)
+    #expect(store.run?.listIds == [t01, e02, e01])
     #expect(rig.h.engine.current?.id == e01)
     #expect(!rig.h.engine.isPlaying)
     #expect(rig.remote.loads.last?.url == e01CDN)

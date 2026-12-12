@@ -58,7 +58,7 @@ public struct PlayFavouritesButton: Sendable, Equatable {
 public enum PlayFavouritesOutcome: Sendable, Equatable {
   /// The list was handed to the player.
   case started
-  /// The button isn't shown (no favourites, or a Cast session), so nothing was done.
+  /// The button isn't shown (no favourites), so nothing was done.
   case hidden
   /// Nobody is selected: nothing was started; the app asks who's listening, as for a story.
   case needsListeners
@@ -92,9 +92,6 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
   /// The shuffle toggle next to "Play favourites": off (in order) until the person turns it on,
   /// and kept on this device. Change it with `setShuffleFavourites(_:)`.
   public private(set) var shuffleFavourites: Bool
-  /// Whether a Cast session exists (the app wires it to `CastSessionModel.state`). The favourites
-  /// list can't yet be followed on a speaker after a relaunch (#59), so the button is hidden then.
-  @ObservationIgnored public var isCasting: @MainActor () -> Bool = { false }
 
   @ObservationIgnored private let catalog: CatalogStore
   @ObservationIgnored private let engine: PlaybackEngine
@@ -189,11 +186,9 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
   // MARK: Play favourites
 
   /// The "Play favourites" button on the Favourites row and "See all"; nil when it isn't shown:
-  /// no favourites (which includes nobody selected, as for the row itself), or a Cast session.
+  /// no favourites (which includes nobody selected, as for the row itself).
   public var playFavouritesButton: PlayFavouritesButton? {
-    guard !isCasting(), let index = catalog.index, !favouriteEpisodes(index).isEmpty else {
-      return nil
-    }
+    guard let index = catalog.index, !favouriteEpisodes(index).isEmpty else { return nil }
     return PlayFavouritesButton(
       isShuffled: shuffleFavourites,
       label: shuffleFavourites ? "Play favourites, shuffled" : "Play favourites, in order")
@@ -215,7 +210,7 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
   public func playFavourites(
     using start: @MainActor (_ ids: [String], _ shuffled: Bool, _ listeners: [String]) async -> Void
   ) async -> PlayFavouritesOutcome {
-    guard !isCasting(), let index = catalog.index else { return .hidden }
+    guard let index = catalog.index else { return .hidden }
     // Nobody selected is checked first: a tap on a button that was showing when the last
     // listener was taken off must say so, not look like there are no favourites.
     let listeners = selection.selectedIds

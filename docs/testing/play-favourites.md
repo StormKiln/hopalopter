@@ -20,10 +20,9 @@ Run it on a real iPhone before a TestFlight build that touches favourites or pla
 ## What to expect
 
 - The button and the **Shuffle** toggle sit under the "Favourites" heading on Home and under the
-  title on "See all". They are not there when the selected listeners have no favourites, and not
-  while a Cast session exists (connected, reconnecting or ending). That is a stopgap until #59
-  keeps a list across a relaunch with no sleep-timer run. Casting a list that was started on the
-  phone still works (step 13 of [cast.md](cast.md)); only the button is hidden.
+  title on "See all". They are not there when the selected listeners have no favourites. They
+  stay while a Cast session exists: Play favourites then plays the list on the speaker, and the
+  list survives an app relaunch (step 13 of [cast.md](cast.md)).
 - Shuffle is **off** (in order) on first use and is remembered on this device, also after a
   relaunch. Each tap on Play favourites with it on shuffles again; the order then holds for that
   run (Previous goes back through the stories as they were played).
@@ -53,9 +52,10 @@ Run it on a real iPhone before a TestFlight build that touches favourites or pla
    the title and behave the same.
 5. **Hidden.** Clear every heart: the row and the button go. Select a listener with no hearts: the
    same.
-6. **Casting.** Connect a speaker: the button and Shuffle disappear from Home and See all; on
-   disconnecting they come back. Start Play favourites on the phone, *then* cast: the list plays
-   on the speaker (step 13 of [cast.md](cast.md)).
+6. **Casting.** Connect a speaker: the button and Shuffle stay on Home and See all. Tap Play
+   favourites: the favourites play on the speaker in the list's order, and stop after the last
+   (step 13 of [cast.md](cast.md)). Force-quit and reopen the app: the list carries on (no timer
+   needed). Also start Play favourites on the phone, *then* cast: the list moves to the speaker.
 7. **Double tap.** Double-tap Play favourites: one run starts (the first story plays once, from
    one start; the listen count and place are not touched twice).
 8. **VoiceOver.** The button is read "Play favourites, in order" or "Play favourites, shuffled"

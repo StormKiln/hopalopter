@@ -471,6 +471,27 @@ import Testing
     }
   }
 
+  /// A queue sent after launch is the speaker's now: what was saved is not, even if a session
+  /// then resumes onto its old tag.
+  @Test func sendingAQueueForgetsTheSavedRunAndTheOldTagNoLongerApplies() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    store.run = SavedBedtimeRun(
+      stories: nil, storiesStarted: 0, storyId: nil, queueNonce: "old-tag", listIds: [e01, e02],
+      savedAt: clock.date)
+    let timer = SleepTimer(
+      scheduler: ManualSleepScheduler(), store: store, now: { clock.date })
+    #expect(timer.pendingRun != nil)
+
+    timer.queueSent(nonce: "new-tag", listIds: [t01])
+    #expect(timer.pendingRun == nil)
+    timer.applyPendingRun()  // an old-tag resume: nothing to apply
+    #expect(timer.queueNonce == "new-tag")
+    #expect(timer.queueListIds == [t01])
+    #expect(store.run?.queueNonce == "new-tag")
+    #expect(store.run?.listIds == [t01])
+  }
+
   @Test func theSavedRunCarriesNoStoryNamesAndRoundTripsThroughDefaults() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
