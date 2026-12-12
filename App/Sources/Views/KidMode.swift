@@ -4,8 +4,8 @@ import SwiftUI
 /// Kid mode: one full screen in place of the tabs. The child's Continue story as big arched art,
 /// a very large play and pause, and the next few stories as large art tiles. No tab bar, mini
 /// player, search, Cast or AirPlay, sleep timer or Family: nothing a child could open by mistake.
-/// A small lock corner is the only way out, and only for a press held for the gate's full time
-/// (`app.kidGate`, kid mode's own grown-up check).
+/// A small lock corner is the only way out, and only for two fingers held on it for the gate's
+/// full time (`app.kidGate`, kid mode's own grown-up check).
 ///
 /// Everything plays through the app's ordinary commands (`playOrToggle`, `play`), so the place
 /// is saved to the child's profile, Cast holds and rejoins, and entering or leaving never touches
@@ -61,7 +61,7 @@ struct KidModeView: View {
   private static func leaveCopy(_ gate: GrownUpGate) -> GrownUpCopy {
     GrownUpCopy(
       lockedTitle: "Grown-ups only", unlockedTitle: "Leaving kid mode",
-      lockedHint: "Press and hold for \(GrownUpGate.spoken(gate.holdDuration)) to leave kid mode.",
+      lockedHint: gate.holdGesture(fingers: GrownUpHoldGesture.kidModeExitFingers).spokenHint,
       unlockedHint: "", actionName: "Leave kid mode", confirmTitle: "Leave kid mode?",
       confirmMessage: "Only a grown-up should do this.", confirmButton: "Leave",
       unlockedAnnouncement: "Leaving kid mode", lockedAnnouncement: "")
@@ -273,16 +273,28 @@ private struct KidEmptyView: View {
 
 // MARK: - The lock corner
 
-/// The way out: a small lock, at least 56 pt, that fills along its foot while it is held. It is
-/// the content of `.grownUpHold`, so the hold (2 seconds), the VoiceOver "Leave kid mode" action
-/// that asks to confirm, and the announcements are the shared check's. A quick tap does nothing.
+/// The way out: a small lock, at least 132 x 64 pt so two fingers fit, that fills along its foot
+/// while two fingers hold it. It is the content of `.grownUpHold`, so the hold (2 seconds), the
+/// VoiceOver "Leave kid mode" action that asks to confirm, and the announcements are the shared
+/// check's. A tap, one finger held for any time, or two lifted early do nothing.
 private struct KidLockCorner: View {
   @Environment(\.grownUpHold) private var hold
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
   @Environment(\.dynamicTypeSize) private var typeSize
-  @ScaledMetric(relativeTo: .body) private var minHeight: CGFloat = 56
+  @ScaledMetric(relativeTo: .body) private var minHeight: CGFloat = 64
+  @ScaledMetric(relativeTo: .body) private var minWidth: CGFloat = 132
   @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 18
+
+  /// Two fingers. (DEBUG `-KidModeOneFingerHold`: one, so a UI test, which cannot press with two,
+  /// can run the real recognizer and its hooks.)
+  private var exitFingers: Int {
+    #if DEBUG
+      DebugLaunch.kidModeExitFingers
+    #else
+      GrownUpHoldGesture.kidModeExitFingers
+    #endif
+  }
 
   var body: some View {
     // At accessibility text sizes the word goes: the icon alone, so the corner stays a corner.
@@ -296,7 +308,7 @@ private struct KidLockCorner: View {
     }
     .foregroundStyle(palette.ink)
     .padding(.horizontal, 16)
-    .frame(minWidth: min(minHeight, 88), minHeight: min(minHeight, 88))
+    .frame(minWidth: min(minWidth, 176), minHeight: min(minHeight, 88))
     .background(Capsule().fill(palette.surface))
     .overlay {
       if let start = hold?.pressStart {
@@ -304,7 +316,7 @@ private struct KidLockCorner: View {
       }
     }
     .contentShape(Capsule())
-    .grownUpHoldTarget()
+    .grownUpHoldTarget(fingers: exitFingers)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(hold?.copy.lockedTitle ?? "Grown-ups only")
     .accessibilityHint(hold?.copy.lockedHint ?? "")
@@ -351,7 +363,7 @@ struct StartKidModeSection: View {
               Text("Start kid mode")
                 .font(.sans(17, .semibold))
                 .foregroundStyle(palette.ink)
-              Text("One big screen for one listener. Hold the lock corner to leave.")
+              Text("One big screen for one listener. Hold the lock corner with two fingers to leave.")
                 .font(.sans(13, .regular, .footnote))
                 .foregroundStyle(palette.inkSoft)
                 .fixedSize(horizontal: false, vertical: true)
@@ -376,7 +388,7 @@ struct StartKidModeSection: View {
           }
           Button("Cancel", role: .cancel) {}
         } message: {
-          Text("They will only see their own stories. Hold the lock corner to leave.")
+          Text("They will only see their own stories. Hold the lock corner with two fingers to leave.")
         }
       }
     }

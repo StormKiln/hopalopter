@@ -4,8 +4,10 @@ Logic is unit tested in MWPKit (`KidModeStateTests`: the gate on enter and exit,
 place and its sync op; `KidModeFlowTests`: a paused or playing story on entering and leaving,
 with the saved places and queued sync ops checked per profile; `KidScreenModelTests`: the big
 story, the next tiles, the empty library). The UI tests in `SmokeTests` (`testKidMode...`) drive the screen, the
-hold and the Dynamic Type case on a simulator. This run checks what they can't: real hands, real
-audio, VoiceOver and a speaker.
+hold and the Dynamic Type case on a simulator. XCUITest cannot hold two fingers, so they check
+that ONE finger does not leave (a real press) and run the same recognizer with one finger under
+the DEBUG `-KidModeOneFingerHold` for the leave. This run checks what they can't: real hands (the
+two-finger hold itself), real audio, VoiceOver and a speaker.
 
 Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid mode.
 
@@ -14,7 +16,8 @@ Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid
 1. Family tab: **Start kid mode** is not there while it is locked. Hold the **For grown-ups** card for 2 s:
    it appears under Listeners. Tap it, pick a listener.
 2. The tabs, mini player and Family are gone: one arched picture, a very large play, the story's
-   title, up to four tiles of the next stories, and a small **Grown-ups** lock at the top right.
+   title, up to four tiles of the next stories, and a small **Grown-ups** lock at the top right
+   (at least 132 x 64 pt: room for two fingers).
    Family is locked again behind you.
 3. A story that was **playing** keeps playing across the change (no gap, no restart), with the
    child as its listener from then on.
@@ -37,14 +40,19 @@ Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid
   at the top, the play and the tiles are whole and the page scrolls to them.
 - Reduce Motion on: no springing; presses fade.
 - VoiceOver: the play reads "Play <title>" / "Pause <title>"; a tile reads "Play <title>"; the
-  lock reads "Grown-ups only" with its hint, and its action "Leave kid mode" (rotor, Actions) asks
-  to confirm. (UI tests cannot perform a custom action: check this one by hand.)
+  lock reads "Grown-ups only" with its hint "Hold with two fingers for 2 seconds", and its action
+  "Leave kid mode" (rotor, Actions) asks to confirm. VoiceOver users leave with that action, not
+  the hold. (UI tests cannot perform a custom action: check this one by hand.)
 
 ## Leaving
 
-1. A tap on the lock does nothing. A press shorter than 2 s does nothing. A line fills along the
-   lock's foot while it is held.
-2. Hold it for 2 s: the normal app returns on Home. The grown-ups' earlier listeners are back.
+1. A tap on the lock does nothing. **One finger** held on it, for 2 s or 10 s, does nothing and
+   shows no line. Two fingers held for less than 2 s do nothing. A line fills along the lock's
+   foot while **two fingers** are held.
+2. Lay two fingers on the lock and hold for 2 s: the normal app returns on Home. The grown-ups'
+   earlier listeners are back. Lifting either finger before 2 s, or dragging them well away
+   (about 20 pt), cancels: the line disappears and kid mode stays on. A child gripping the
+   phone with a thumb on the lock does not leave.
 3. A story that is **playing** keeps playing with the child still its listener, whoever the
    grown-ups had chosen (or nobody): "Who's listening?" does not open. This covers **that story
    only**: when it ends and the next one starts, or on Next or Previous (Now Playing, lock
@@ -58,16 +66,17 @@ Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid
 4. A story that was only **paused** is put away first: the child's place is kept as it is (also
    past 90%), nothing is written to the grown-ups, a sleep timer set for it is turned off, and
    with nobody chosen "Who's listening?" asks, as at launch.
-5. Hold the lock again later: it works every time (the gate is locked again after each exit).
+5. Hold the lock with two fingers again later: it works every time (the gate is locked again after each exit).
 
 ## The removal notice
 
 1. Delete the kid-mode listener from another device (or from Family before leaving kid mode on a
    second device) so that kid mode turns itself off.
 2. "Who's listening?" opens with "The listener for kid mode was removed" in a card. Tap it, close
-   the screen, relaunch: it stays. Hold the card for 2 s: it goes.
+   the screen, relaunch: it stays. Hold the card for 2 s (one finger, as on Family): it goes.
 
 ## Launch arguments (DEBUG)
 
 `-KidMode Ivy` starts in kid mode for the listener of that name (with `-UITestFixture` or
-`-SeedProfiles`).
+`-SeedProfiles`). `-KidModeOneFingerHold` makes the lock corner's hold take one finger (the same
+recognizer and hooks), for UI tests only.

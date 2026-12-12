@@ -88,7 +88,14 @@ final class SmokeTests: XCTestCase {
       element(app, "kid.lock").waitForExistence(timeout: 10), "the kid screen did not show")
   }
 
-  /// A tap and a short press on the lock corner leave kid mode on; holding it for 2 s ends it.
+  /// Launch argument for tests that leave kid mode. Leaving takes TWO fingers held for 2 s and
+  /// XCUITest has no public multi-finger press (`twoFingerTap` and `pinch` are quick gestures),
+  /// so under this DEBUG argument the real recognizer, hooks and gate take ONE finger instead.
+  /// `testKidModeOneFingerHoldDoesNotLeave` covers the shipped setting with a real press.
+  private let oneFingerExit = "-KidModeOneFingerHold"
+
+  /// A tap and a short press on the lock corner leave kid mode on; holding it for 2 s ends it
+  /// (with `oneFingerExit`: the shipped hold is two fingers, see there).
   private func leaveKidMode(_ app: XCUIApplication) {
     let lock = element(app, "kid.lock")
     waitUntilSettled(lock)
@@ -138,7 +145,7 @@ final class SmokeTests: XCTestCase {
   /// Family → Start kid mode (through the grown-up hold) → the kid screen: big art, a big play,
   /// the next stories, no grown-up controls; play and pause work; leaving needs the 2 s hold.
   func testKidModeStartsFromFamilyAndLeavesOnlyWithTheHold() {
-    let app = launch(["-StartScreen", "family"])
+    let app = launch(["-StartScreen", "family", oneFingerExit])
     chooseListeners(app)
     XCTAssertFalse(
       app.buttons["family.kidMode.start"].exists, "Start kid mode is there before unlocking")
@@ -205,7 +212,7 @@ final class SmokeTests: XCTestCase {
   /// A story playing when kid mode starts carries on (the kid screen's button says Pause), and
   /// carries on when a grown-up leaves.
   func testKidModeKeepsAPlayingStoryGoingWhenItStartsAndEnds() {
-    let app = launch()
+    let app = launch([oneFingerExit])
     chooseListeners(app)
     startFirstStory(app)
     selectSection(app, "Family")
@@ -225,7 +232,7 @@ final class SmokeTests: XCTestCase {
   /// Leaving with a story playing keeps the child as its listener, but only for that story: Next
   /// starts the next one for the grown-ups' choice (Ivy and Theo).
   func testTheChildStaysTheListenerOfTheStoryOnlyUntilNext() {
-    let app = launch()
+    let app = launch([oneFingerExit])
     chooseListeners(app)
     startFirstStory(app)
     selectSection(app, "Family")
@@ -247,7 +254,7 @@ final class SmokeTests: XCTestCase {
   /// Nobody was chosen for the grown-ups on this device (the phone is the child's): leaving kid
   /// mode while a story plays does not stop it or ask who is listening.
   func testLeavingKidModeWithNobodyChosenDoesNotStopTheStory() {
-    let app = launch(["-KidMode", "Ivy"])
+    let app = launch(["-KidMode", "Ivy", oneFingerExit])
     let play = app.buttons["kid.play"]
     XCTAssertTrue(play.waitForExistence(timeout: 15), "the kid screen did not show")
     waitUntilSettled(play)
@@ -299,6 +306,28 @@ final class SmokeTests: XCTestCase {
       predicate: NSPredicate(format: "label == 'Pause The Quiet Pond'"), object: play)
     XCTAssertEqual(XCTWaiter().wait(for: [started], timeout: 10), .completed, "the tile did not play")
     play.tap()
+  }
+
+  /// Leaving is two fingers: ONE finger held well past the 2 s hold does not leave and fills no
+  /// progress, nor do a tap or a two-finger tap (real XCUITest gestures, on the shipped two-finger
+  /// setting). That two fingers do leave is the manual check
+  /// (`docs/testing/kid-mode.md`): XCUITest cannot hold two fingers, so the other tests run the
+  /// same recognizer with one (`oneFingerExit`).
+  func testKidModeOneFingerHoldDoesNotLeave() {
+    let app = launch(["-KidMode", "Ivy"])
+    let lock = element(app, "kid.lock")
+    XCTAssertTrue(lock.waitForExistence(timeout: 15), "the kid screen did not show")
+    waitUntilSettled(lock)
+    XCTAssertGreaterThanOrEqual(lock.frame.width, 119.5, "the lock is too narrow for two fingers")
+    XCTAssertGreaterThanOrEqual(lock.frame.height, 63.5, "the lock is too short for two fingers")
+    lock.tap()
+    lock.twoFingerTap()
+    lock.press(forDuration: 2.5)
+    // A leave would show "Who's listening?" (nothing is playing): give it time to show.
+    XCTAssertFalse(
+      app.buttons["who.tile.Ivy"].waitForExistence(timeout: 2), "one finger left kid mode")
+    XCTAssertTrue(app.buttons["kid.play"].exists, "one finger left kid mode")
+    XCTAssertTrue(lock.exists)
   }
 
   /// What VoiceOver's "Leave kid mode" action does: it asks to confirm, and Leave ends kid mode.
