@@ -307,6 +307,11 @@ final class SmokeTests: XCTestCase {
     let mini = element(app, "mini.title")
     XCTAssertTrue(mini.waitForExistence(timeout: 5), "the mini player is gone")
     XCTAssertTrue(mini.isHittable, "the mini player is not hittable on the pushed collection")
+    // It still opens Now Playing from the pushed screen, and Now Playing closes back to it.
+    mini.tap()
+    XCTAssertTrue(element(app, "nowplaying.title").waitForExistence(timeout: 5), "the card did not open Now Playing")
+    closeNowPlaying(app)
+    XCTAssertTrue(element(app, "collection.title").exists, "Now Playing did not close back to the collection")
     // The other sections show it too, on their own screens.
     for section in ["Family", "Home"] {
       selectSection(app, section)
@@ -508,13 +513,16 @@ final class SmokeTests: XCTestCase {
     let window = app.windows.firstMatch
     wait("the window did not rotate") { window.frame.width > window.frame.height }
     let originalWidth = window.frame.width
-    // The simulator keeps a scene's size between launches: put it back whatever happens.
+    // The simulator keeps a scene's size between launches, and a window left narrow hangs later
+    // launches: put it back whatever happens, and fail if that did not work.
     defer {
       var steps = 0
       var misses = 0
       while window.frame.width < originalWidth - 1, steps < 80, misses < 4 {
         if resizeWindow(app, by: 25) { steps += 1; misses = 0 } else { misses += 1 }
       }
+      XCTAssertGreaterThanOrEqual(
+        window.frame.width, originalWidth - 1, "the window was left narrow (\(window.frame.width) of \(originalWidth))")
     }
     var steps = 0
     var misses = 0
@@ -522,9 +530,9 @@ final class SmokeTests: XCTestCase {
     while app.cells.staticTexts["Home"].exists, steps < 60, misses < 4 {
       if resizeWindow(app, by: -25) { steps += 1; misses = 0 } else { misses += 1 }
     }
-    try XCTSkipIf(
-      app.cells.staticTexts["Home"].exists || app.tabBars.firstMatch.exists,
-      "the window could not be made narrow enough to collapse the sidebar and still be regular width")
+    XCTAssertGreaterThan(steps, 0, "the window could not be resized at all")
+    XCTAssertFalse(app.cells.staticTexts["Home"].exists, "the sidebar did not collapse at \(window.frame.width) pt")
+    XCTAssertFalse(app.tabBars.firstMatch.exists, "the window went compact (\(window.frame.width) pt) before the sidebar collapsed")
 
     // Each root in turn: the way back, then the next section from the sidebar, then away again.
     let sections = ["Home", "Stories", "Family"]
@@ -534,14 +542,27 @@ final class SmokeTests: XCTestCase {
       XCTAssertGreaterThanOrEqual(
         app.buttons["Show Sidebar"].frame.minX - window.frame.minX, 70,
         "narrow, \(section): Show Sidebar is under the window controls")
+      let card = element(app, "mini.card")
+      wait("narrow, \(section): the card is not centred in the window") {
+        abs(card.frame.midX - window.frame.midX) <= 3
+      }
       toggleSidebar(app, showing: true)
       XCTAssertTrue(
         app.cells.staticTexts[section].waitForExistence(timeout: 5), "narrow, \(section): the sidebar did not open")
+      // Opened over the screen (the window is too narrow to put it beside): the card is to the
+      // right of it, not under it.
+      let sidebarMaxX = app.collectionViews["Sidebar"].frame.maxX
+      wait("narrow, \(section): the card is over the sidebar (sidebar to \(sidebarMaxX), card \(card.frame))") {
+        card.frame.minX >= sidebarMaxX - 1 && card.frame.maxX <= window.frame.maxX + 1
+      }
       if i + 1 < sections.count { app.cells.staticTexts[sections[i + 1]].tap() }
       // Selecting may or may not close an overlay sidebar; either way it can be put away.
       for _ in 0..<10 where app.cells.staticTexts["Home"].exists { Thread.sleep(forTimeInterval: 0.2) }
       if app.cells.staticTexts["Home"].exists { toggleSidebar(app, showing: false) }
       wait("narrow, \(section): the sidebar did not go away") { !app.cells.staticTexts["Home"].exists }
+      wait("narrow, \(section): the card did not come back to the middle") {
+        abs(card.frame.midX - window.frame.midX) <= 3
+      }
     }
   }
 

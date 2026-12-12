@@ -179,15 +179,13 @@ struct MainView: View {
   /// The iPad's sidebar, which the user can hide on a pushed screen (the system's button in its
   /// navigation bar). The root screens keep an empty one on iPad for the same button.
   @State private var columnVisibility = NavigationSplitViewVisibility.all
-  /// Where the sidebar column ends, in the split view's coordinates. Measured on the sidebar
-  /// itself, which stays laid out under pushed screens, but it does not report when the sidebar
-  /// goes away, so it is only trusted while `columnVisibility` says the sidebar is there and a
-  /// screen is pushed.
+  /// Where the sidebar column ends, in the split view's coordinates, and whether the sidebar is
+  /// in the window at all. The sidebar's geometry does not report when it goes away (the system
+  /// collapses it in a narrow window), but it does leave and enter the window, so `sidebarShown`
+  /// is what says whether `sidebarEdge` still holds. Shown beside the detail column or over
+  /// it (an overlay, in a narrow window), the card sits to the right of it.
   @State private var sidebarEdge: CGFloat?
-  /// Where the detail column starts. Measured on the detail's root screen, so it is only
-  /// current while that is showing (it does not report under a pushed screen). Unlike the
-  /// binding it also sees the system hiding the sidebar when the window is narrow.
-  @State private var detailEdge: CGFloat?
+  @State private var sidebarShown = false
   /// The mini player card's height with its bottom padding: what the screens leave clear.
   @State private var cardHeight: CGFloat = 0
   private static let splitSpace = "main.split"
@@ -286,14 +284,11 @@ struct MainView: View {
       } action: {
         sidebarEdge = max(0, $0)
       }
+      .onAppear { sidebarShown = true }
+      .onDisappear { sidebarShown = false }
     } detail: {
       stack(for: section)
         .id(section)
-        .onGeometryChange(for: CGFloat.self) {
-          $0.frame(in: .named(Self.splitSpace)).minX
-        } action: {
-          detailEdge = max(0, $0)
-        }
     }
     .coordinateSpace(.named(Self.splitSpace))
     // On the split view, not on the detail column: a screen pushed in the detail column is
@@ -323,12 +318,10 @@ struct MainView: View {
     .tint(palette.ink)
   }
 
-  private var atRoot: Bool { paths[section]?.isEmpty ?? true }
-
-  /// Where the detail column starts, so the card can be centred under it and not the sidebar.
+  /// Where the card's column starts: just right of the sidebar while it is in the window (beside
+  /// the detail column or over it), else the window's edge.
   private var detailColumnStart: CGFloat {
-    if atRoot { return detailEdge ?? 0 }
-    return columnVisibility == .detailOnly ? 0 : sidebarEdge ?? 0
+    sidebarShown && columnVisibility != .detailOnly ? sidebarEdge ?? 0 : 0
   }
 
   private func stack(for s: Section) -> some View {
