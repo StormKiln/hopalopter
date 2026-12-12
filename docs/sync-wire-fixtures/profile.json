@@ -1,0 +1,4 @@
+[
+  {"data":{"avatar":{"colorHex":"#FFAA00","symbol":"star"},"deleted":false,"deviceId":"00000000-0000-4000-8000-000000000000","id":"p1","kind":"kid","name":"Ada","sortOrder":2,"updatedAt":"2026-12-07T19:00:00.000Z"},"type":"profile"},
+  {"data":{"avatar":{"colorHex":"#3366CC","symbol":"owl"},"deleted":false,"deviceId":"ffffffff-ffff-4fff-8fff-ffffffffffff","id":"p2","kind":"grownUp","name":"Sam","sortOrder":3,"updatedAt":"2026-12-07T19:00:00.123Z"},"type":"profile"}
+]

@@ -19,6 +19,7 @@ SORT_ORDER_MAX = 2**31 - 1
 MAX_ID_LEN = 128
 MAX_NAME_LEN = 60
 MAX_SYMBOL_LEN = 64
+MAX_KIND_LEN = 32
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -112,6 +113,15 @@ def _color(d: dict[str, Any]) -> str:
     return v
 
 
+def _kind(d: dict[str, Any]) -> str | None:
+    """A listener's kind (`kid`, `grownUp`, ...), optional. Older app builds send none, and a
+    newer one may send a value this server has never heard of: both are kept as sent, since only
+    the apps give the values a meaning (a missing or unknown kind reads as a kid there)."""
+    if d.get("kind") is None:
+        return None
+    return _bounded(d, "kind", MAX_KIND_LEN)
+
+
 def _profile(d: dict[str, Any]) -> dict[str, Any]:
     avatar = d.get("avatar")
     if not isinstance(avatar, dict):
@@ -124,7 +134,7 @@ def _profile(d: dict[str, Any]) -> dict[str, Any]:
     deleted = d.get("deleted")
     if not isinstance(deleted, bool):
         raise WireError("deleted must be a bool")
-    return {
+    out = {
         "id": _ident(d, "id"),
         "name": _bounded(d, "name", MAX_NAME_LEN),
         "avatar": {
@@ -136,6 +146,10 @@ def _profile(d: dict[str, Any]) -> dict[str, Any]:
         "deviceId": _uuid(d, "deviceId"),
         "deleted": deleted,
     }
+    kind = _kind(d)
+    if kind is not None:
+        out["kind"] = kind
+    return out
 
 
 def _progress(d: dict[str, Any]) -> dict[str, Any]:

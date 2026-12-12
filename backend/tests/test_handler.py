@@ -360,6 +360,55 @@ def test_favourite_round_trips_with_canonical_json(env: Any) -> None:
     assert resp["changes"] == [off]
 
 
+def profile_op(dev: dict[str, Any], at: str = "2026-01-01T00:00:00.000Z", **over: Any) -> dict:
+    data = {
+        "id": "p1",
+        "name": "Ada",
+        "avatar": {"symbol": "star", "colorHex": "#FFAA00"},
+        "sortOrder": 0,
+        "updatedAt": at,
+        "deviceId": dev["deviceId"],
+        "deleted": False,
+    }
+    return {"type": "profile", "data": {**data, **over}}
+
+
+def test_profile_kind_reaches_the_other_device_and_a_later_write_replaces_it(env: Any) -> None:
+    a = pair(env)
+    code = call("/pair/codes", {}, token=a["token"])[1]["code"]
+    b = call("/pair/redeem", {"code": code, "deviceName": "iPhone"})[1]
+    grown = profile_op(a, kind="grownUp")
+    assert call("/sync", {"ops": [grown], "cursor": 0}, token=a["token"])[1]["applied"] == 1
+    assert call("/sync", {"ops": [], "cursor": 0}, token=b["token"])[1]["changes"] == [grown]
+    kid = profile_op(a, at="2026-01-01T00:00:05.000Z", kind="kid")
+    assert call("/sync", {"ops": [kid], "cursor": 0}, token=a["token"])[1]["applied"] == 1
+    assert call("/sync", {"ops": [], "cursor": 0}, token=b["token"])[1]["changes"] == [kid]
+
+
+def test_profile_without_a_kind_is_accepted_and_served_without_one(env: Any) -> None:
+    a = pair(env)
+    old = profile_op(a)  # what an older app build sends
+    assert call("/sync", {"ops": [old], "cursor": 0}, token=a["token"])[1]["applied"] == 1
+    changes = call("/sync", {"ops": [], "cursor": 0}, token=a["token"])[1]["changes"]
+    assert changes == [old] and "kind" not in changes[0]["data"]
+
+
+def test_profile_with_an_unknown_kind_is_accepted_and_served_as_sent(env: Any) -> None:
+    a = pair(env)
+    newer = profile_op(a, kind="teen")
+    assert call("/sync", {"ops": [newer], "cursor": 0}, token=a["token"])[1]["applied"] == 1
+    assert call("/sync", {"ops": [], "cursor": 0}, token=a["token"])[1]["changes"] == [newer]
+
+
+@pytest.mark.parametrize("kind", ["", 7, True, ["kid"], "k" * 33])
+def test_profile_with_a_malformed_kind_is_rejected_with_its_index(env: Any, kind: Any) -> None:
+    a = pair(env)
+    status, body = call(
+        "/sync", {"ops": [progress(a), profile_op(a, kind=kind)], "cursor": 0}, token=a["token"]
+    )
+    assert (status, body) == (400, {"error": "invalid_op", "index": 1})
+
+
 def test_favourite_and_progress_in_one_batch_both_apply(env: Any) -> None:
     a = pair(env)
     ops = [favourite(a), progress(a, 7)]

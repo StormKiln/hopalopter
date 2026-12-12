@@ -24,6 +24,10 @@ import SwiftData
     ).first
     if let old {
       guard Merge.wins((p.updatedAt, p.deviceId), over: (old.updatedAt, old.deviceId)) else {
+        if Merge.fillsInKind(p, over: old.value) {
+          old.kind = p.kind.rawValue
+          try modelContext.save()
+        }
         return
       }
       old.apply(p)

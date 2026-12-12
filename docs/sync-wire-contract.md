@@ -13,11 +13,35 @@ name the types the backend accepts in `opTypes` (see "Adding an op type").
 
 | type | `data` fields |
 |---|---|
-| `profile` | `id`, `name`, `avatar` (`{"symbol","colorHex"}`), `sortOrder` (int), `updatedAt`, `deviceId`, `deleted` (bool) |
+| `profile` | `id`, `name`, `avatar` (`{"symbol","colorHex"}`), `sortOrder` (int), `updatedAt`, `deviceId`, `deleted` (bool), `kind` (optional string) |
 | `progress` | `profileId`, `episodeId`, `positionSec` (number), `updatedAt`, `deviceId` |
 | `state` | `profileId`, `lastEpisodeId`, `updatedAt`, `deviceId` |
 | `listen` | `id`, `profileId`, `episodeId`, `completedAt`, `deviceId` |
 | `favourite` | `profileId`, `episodeId`, `isFavourite` (bool), `updatedAt`, `deviceId` |
+
+`kind` says whether a listener is a child or a grown-up. The app writes `"kid"` or `"grownUp"`; it is
+optional, and part of the profile like its name, so it replaces and loses last-writer-wins with the
+rest of the profile. The backend keeps whatever string it is sent (1-32 code points) and leaves it
+out when none is sent; it gives the values no meaning. A client treats anyone whose kind is not
+`"grownUp"` as a kid: a missing, `null`, unknown or malformed `kind` is a kid, so a profile from a
+build from before kinds is a kid. A client keeps an unknown kind (from a newer build) as written, so
+an edit that does not change it sends the same value back. `kind` is not a new op type: it needs the
+backend deployed first only so that it is stored and forwarded (an older backend accepts the profile
+and drops the field).
+
+Upgrading, and known limits:
+
+- **Reading past a dropped kind.** A build from before kinds reads a profile op, drops the kind and
+  moves its cursor on, and never sees that op again. So the first launch of a build with kinds reads
+  the family's changes again from cursor 0, once (`RereadForListenerKinds`), and a profile arriving with
+  the stamp (`updatedAt` and `deviceId`) of the stored one, which is the same write, fills in its
+  kind when the stored one is the default (`kid`) and the incoming one is not. It never turns a
+  non-default kind back into `kid`.
+- **Older builds' edits.** An older client ignores the field when it decodes, and drops it when it
+  re-sends the profile after an edit (a rename, a new animal). That later write wins, so a grown-up
+  edited on such a build is a kid again on the other devices until it is next saved on a build that
+  knows kinds. The same goes for an unknown kind: an older client's edit overwrites it. (A backend
+  that kept the stored kind when a winning write has none would close this; it is not done.)
 
 `favourite` is a listener's heart on a story. `isFavourite: false` is an ordinary write that
 replaces the heart (never a delete), so it wins or loses last-writer-wins like any other value.
@@ -169,6 +193,7 @@ use `unicodeScalars.count` (not `String.count`). Strings must not contain surrog
 | avatar `symbol` | 1-64 code points |
 | ids (`id`, `profileId`, `episodeId`, `lastEpisodeId`) | 1-128 code points, no `#` (this includes a `favourite`'s `profileId` and `episodeId`) |
 | avatar `colorHex` | `#RRGGBB` or `#RRGGBBAA` |
+| profile `kind` | 1-32 code points when present; `null` counts as absent |
 | `sortOrder` | integer in `-2^31 ... 2^31-1` |
 | device name (`deviceName`) | 1-40 code points after NFC normalisation and trimming; no category Cc/Cf (except U+200D ZWJ and U+FE0F VS16, kept for emoji sequences), Cs, Co, Cn, Zl or Zp |
 | ops per `/sync` request | at most 500 (clients cap uploads at 100) |

@@ -4,9 +4,10 @@ import SwiftData
 /// Builds the one `ModelContainer` (profiles, progress, state, favourites, listens, outbox)
 /// shared by `SwiftDataFamilyStore` and `SwiftDataOutbox`.
 public enum SwiftDataStack {
-  /// New entities only ever add to this list: an existing store then opens with SwiftData's
-  /// automatic lightweight migration (`SwiftDataMigrationTests` keeps that honest). Changing or
-  /// removing a stored property needs a versioned schema and a migration plan.
+  /// New entities, and new properties that have a default, only ever add: an existing store then
+  /// opens with SwiftData's automatic lightweight migration (`SwiftDataMigrationTests` keeps that
+  /// honest). Changing or removing a stored property needs a versioned schema and a migration
+  /// plan.
   static let schema = Schema([
     ProfileRecord.self, ProgressRecord.self, StateRecord.self, FavouriteRecord.self,
     ListenRecord.self, OutboxRecord.self, OutboxCounterRecord.self,

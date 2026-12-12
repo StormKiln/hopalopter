@@ -24,6 +24,7 @@ public actor InMemoryFamilyStore: FamilyStore {
     if let old = profilesByID[p.id],
       !Merge.wins((p.updatedAt, p.deviceId), over: (old.updatedAt, old.deviceId))
     {
+      if Merge.fillsInKind(p, over: old) { profilesByID[p.id]?.kind = p.kind }
       return
     }
     profilesByID[p.id] = p
