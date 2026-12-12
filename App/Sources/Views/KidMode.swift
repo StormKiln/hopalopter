@@ -352,22 +352,34 @@ struct StartKidModeSection: View {
 
   var body: some View {
     if !app.who.profiles.isEmpty {
+      let start = app.who.kidModeStart
       VStack(alignment: .leading, spacing: 0) {
         SectionHeader(title: "Kid mode")
         Button {
-          choosing = true
+          // One kid: no question to ask (Family's grown-up check is already open).
+          if let kid = start.profileToStartNow {
+            Task { await app.startKidMode(profileId: kid) }
+          } else {
+            choosing = true
+          }
         } label: {
           HStack(spacing: 14) {
             Image(systemName: "face.smiling.inverse")
               .font(.system(size: 22, weight: .semibold))
               .foregroundStyle(palette.ink)
+              .opacity(start.canStart ? 1 : 0.4)
               .frame(width: 40)
               .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
               Text("Start kid mode")
                 .font(.sans(17, .semibold))
                 .foregroundStyle(palette.ink)
-              Text("One big screen for one listener. Hold the lock corner with two fingers to leave.")
+                // The reason below stays full strength; only the action looks unavailable.
+                .opacity(start.canStart ? 1 : 0.5)
+              Text(
+                start.canStart
+                  ? "One big screen for one listener. Hold the lock corner with two fingers to leave."
+                  : KidModeStart.noKidsMessage)
                 .font(.sans(13, .regular, .footnote))
                 .foregroundStyle(palette.inkSoft)
                 .fixedSize(horizontal: false, vertical: true)
@@ -382,12 +394,14 @@ struct StartKidModeSection: View {
           .contentShape(RoundedRectangle(cornerRadius: 24))
         }
         .buttonStyle(RowButtonStyle())
-        .disabled(app.isPairing)
+        .disabled(app.isPairing || !start.canStart)
         .accessibilityIdentifier("family.kidMode.start")
         .confirmationDialog("Kid mode for", isPresented: $choosing, titleVisibility: .visible) {
-          ForEach(app.who.profiles) { profile in
-            Button(profile.name) {
-              Task { await app.startKidMode(profileId: profile.id) }
+          if case .choose(let kids) = start {
+            ForEach(kids) { kid in
+              Button(kid.name) {
+                Task { await app.startKidMode(profileId: kid.id) }
+              }
             }
           }
           Button("Cancel", role: .cancel) {}

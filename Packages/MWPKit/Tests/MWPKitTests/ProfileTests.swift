@@ -139,6 +139,47 @@ private func makeService(clock: StepClock = StepClock()) -> (
     #expect(svc.profiles == [p])
   }
 
+  @Test func aNewListenerIsAKidUnlessToldOtherwise() async throws {
+    let (svc, store, outbox, _) = makeService()
+    let kid = try await svc.create(name: "Ivy", symbol: "🐰", colorHex: "#F6D6E1")
+    let grownUp = try await svc.create(
+      name: "Sam", symbol: "🦉", colorHex: "#F6D6E1", kind: .grownUp)
+    #expect(kid.kind == .kid)
+    #expect(grownUp.kind == .grownUp)
+    #expect(try await store.profiles().map(\.kind) == [.kid, .grownUp])
+    // Each op in the outbox carries its kind.
+    let kinds = try await outbox.pending(limit: 10).compactMap { row -> ListenerKind? in
+      if case .profile(let p) = row.op { p.kind } else { nil }
+    }
+    #expect(kinds == [.kid, .grownUp])
+  }
+
+  @Test func changingTheKindWritesTheStoreAndQueuesTheProfile() async throws {
+    let (svc, store, outbox, _) = makeService()
+    let p = try await svc.create(name: "Ivy", symbol: "🐰", colorHex: "#F6D6E1")
+    var edited = p
+    edited.kind = .grownUp
+    try await svc.update(edited)
+    #expect(try await store.profiles().first?.kind == .grownUp)
+    #expect(svc.profiles.first?.kind == .grownUp)
+    let queued = try await outbox.pending(limit: 10)
+    #expect(queued.count == 1)  // supersedes the queued create
+    if case .profile(let x) = queued.first?.op {
+      #expect(x.kind == .grownUp)
+      #expect(x.updatedAt > p.updatedAt)  // a new write, so it wins over the old one
+    } else {
+      Issue.record("no profile op")
+    }
+  }
+
+  @Test func renamingKeepsTheKind() async throws {
+    let (svc, _, _, _) = makeService()
+    var p = try await svc.create(name: "Sam", symbol: "🦉", colorHex: "#F6D6E1", kind: .grownUp)
+    p.name = "Samuel"
+    try await svc.update(p)
+    #expect(svc.profiles.first?.kind == .grownUp)
+  }
+
   @Test func sortOrderIsMaxPlusOne() async throws {
     let (svc, _, _, _) = makeService()
     let a = try await svc.create(name: "A", symbol: "🐰", colorHex: "#F6D6E1")

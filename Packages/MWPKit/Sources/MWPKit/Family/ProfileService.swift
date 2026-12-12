@@ -47,8 +47,11 @@ public final class ProfileService {
     profiles = Self.sorted(try await store.profiles())
   }
 
+  /// A new listener is a kid unless `kind` says otherwise (a family story app).
   @discardableResult
-  public func create(name: String, symbol: String, colorHex: String) async throws -> Profile {
+  public func create(
+    name: String, symbol: String, colorHex: String, kind: ListenerKind = .kid
+  ) async throws -> Profile {
     try await serialised {
       let fields = try Self.validate(name: name, symbol: symbol, colorHex: colorHex)
       let existing = try await self.store.profiles()
@@ -56,7 +59,8 @@ public final class ProfileService {
         id: UUID().uuidString.lowercased(), name: fields.name,
         avatar: Avatar(symbol: fields.symbol, colorHex: fields.colorHex),
         sortOrder: (existing.map(\.sortOrder).max() ?? -1) + 1,
-        updatedAt: self.nextStamp(after: nil), deviceId: self.deviceId(), deleted: false)
+        updatedAt: self.nextStamp(after: nil), deviceId: self.deviceId(), deleted: false,
+        kind: kind)
       try await self.write(profile)
       return profile
     }

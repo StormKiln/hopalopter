@@ -23,6 +23,9 @@ import Observation
     return selection.selectedIds.compactMap { byId[$0] }
   }
 
+  /// What "Start kid mode" does with these listeners (`KidModeStart`).
+  public var kidModeStart: KidModeStart { KidModeStart(profiles: profiles) }
+
   public func isSelected(_ id: String) -> Bool { selection.selectedIds.contains(id) }
 
   public func toggle(_ id: String) { selection.toggle(id) }

@@ -381,6 +381,129 @@ final class SmokeTests: XCTestCase {
     XCTAssertFalse(app.buttons["kid.play"].exists, "the kid screen is still there")
   }
 
+  // MARK: Listener kinds (kid or grown-up)
+
+  /// Opens the editor for a listener on an unlocked Family tab.
+  private func openEditor(_ app: XCUIApplication, for name: String) {
+    let row = app.buttons[name]
+    XCTAssertTrue(row.waitForExistence(timeout: 10), "Family has no \(name) row")
+    row.tap()
+    XCTAssertTrue(
+      app.buttons["profile.kind.kid"].waitForExistence(timeout: 10), "the editor did not open")
+  }
+
+  /// "Start kid mode"'s listener chooser: an action sheet on iPhone, a popover on iPad.
+  private func chooserButton(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+    app.sheets.buttons[name].exists ? app.sheets.buttons[name] : app.popovers.buttons[name]
+  }
+
+  private func waitForChooser(_ app: XCUIApplication) {
+    let asked = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in
+        app.sheets.firstMatch.exists || app.popovers.firstMatch.exists
+      }, object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [asked], timeout: 5), .completed, "kid mode did not ask")
+  }
+
+  /// The editor's "Kid / Grown-up" control: two options named for VoiceOver, Kid chosen for a
+  /// new listener and for one that was never marked, the choice saved and shown again.
+  func testEditorChoosesKidOrGrownUpAndRemembersIt() {
+    let app = launch(["-StartScreen", "family"])
+    chooseListeners(app)
+    unlockFamily(app)
+    let kid = app.buttons["profile.kind.kid"]
+    let grownUp = app.buttons["profile.kind.grownUp"]
+
+    openEditor(app, for: "Theo")
+    XCTAssertEqual(kid.label, "Kid")
+    XCTAssertEqual(grownUp.label, "Grown-up")
+    XCTAssertEqual(kid.value as? String ?? "", "", "the options carry no value of their own")
+    XCTAssertTrue(app.staticTexts["Kid or grown-up"].exists, "the control has no heading")
+    XCTAssertTrue(kid.isSelected && !grownUp.isSelected, "an unmarked listener is a kid")
+    for option in [kid, grownUp] {
+      XCTAssertGreaterThanOrEqual(option.frame.height, 55.5, "an option is under 56 pt")
+    }
+    grownUp.tap()
+    XCTAssertTrue(grownUp.isSelected && !kid.isSelected, "Grown-up did not become the choice")
+    app.buttons["Save"].tap()
+    waitForDisappearance(grownUp)
+
+    openEditor(app, for: "Theo")
+    XCTAssertTrue(grownUp.isSelected && !kid.isSelected, "the saved kind was not shown again")
+    app.buttons["Cancel"].tap()
+    waitForDisappearance(grownUp)
+
+    openEditor(app, for: "Ivy")
+    XCTAssertTrue(kid.isSelected && !grownUp.isSelected, "Ivy changed kind with Theo")
+    app.buttons["Cancel"].tap()
+    waitForDisappearance(kid)
+
+    let add = app.buttons["Add someone"]
+    XCTAssertTrue(add.waitForExistence(timeout: 5), "Family has no Add someone")
+    add.tap()
+    XCTAssertTrue(kid.waitForExistence(timeout: 10), "the add sheet did not open")
+    XCTAssertTrue(kid.isSelected && !grownUp.isSelected, "a new listener does not start as a kid")
+  }
+
+  /// With Theo marked a grown-up, Start kid mode has one kid to offer: no chooser, kid mode starts
+  /// at once.
+  func testStartKidModeSkipsTheChooserWithOneKid() {
+    let app = launch(["-StartScreen", "family", "-SeedKinds", "Ivy=kid,Theo=grownUp"])
+    chooseListeners(app)
+    unlockFamily(app)
+    let start = app.buttons["family.kidMode.start"]
+    XCTAssertTrue(start.waitForExistence(timeout: 5), "Family has no Start kid mode once unlocked")
+    XCTAssertTrue(start.isEnabled)
+    start.tap()
+    XCTAssertTrue(
+      element(app, "kid.lock").waitForExistence(timeout: 10), "kid mode did not start at once")
+    XCTAssertFalse(app.sheets.firstMatch.exists || app.popovers.firstMatch.exists, "it asked")
+  }
+
+  /// The chooser lists the kids and leaves the grown-ups out.
+  func testKidModeChooserListsOnlyTheKids() {
+    let app = launch([
+      "-StartScreen", "family", "-SeedKinds", "Ivy=kid,Theo=grownUp,Milo=kid",
+    ])
+    chooseListeners(app)
+    unlockFamily(app)
+    app.buttons["family.kidMode.start"].tap()
+    waitForChooser(app)
+    XCTAssertTrue(chooserButton(app, "Ivy").exists, "a kid is not offered")
+    XCTAssertTrue(chooserButton(app, "Milo").exists, "a kid is not offered")
+    XCTAssertFalse(chooserButton(app, "Theo").exists, "a grown-up is offered")
+    chooserButton(app, "Milo").tap()
+    XCTAssertTrue(
+      element(app, "kid.lock").waitForExistence(timeout: 10), "the kid screen did not show")
+  }
+
+  /// No kid among the listeners: the row says why and does nothing.
+  func testStartKidModeIsDisabledAndExplainsWithNoKids() {
+    let app = launch(["-StartScreen", "family", "-SeedKinds", "Ivy=grownUp,Theo=grownUp"])
+    chooseListeners(app)
+    unlockFamily(app)
+    let start = app.buttons["family.kidMode.start"]
+    XCTAssertTrue(start.waitForExistence(timeout: 5), "Family has no Start kid mode once unlocked")
+    XCTAssertFalse(start.isEnabled, "Start kid mode is enabled with no kids")
+    XCTAssertTrue(
+      start.label.contains("Mark a listener as a kid to use kid mode"),
+      "the row does not say why: '\(start.label)'")
+    start.tap()
+    XCTAssertFalse(app.sheets.firstMatch.waitForExistence(timeout: 1), "a disabled row asked")
+    XCTAssertFalse(app.popovers.firstMatch.exists, "a disabled row asked")
+    XCTAssertFalse(element(app, "kid.lock").exists, "kid mode started with no kids")
+  }
+
+  /// The listener editor passes the accessibility audit.
+  func testListenerEditorAccessibilityAudit() throws {
+    let app = launch(["-StartScreen", "family"])
+    chooseListeners(app)
+    unlockFamily(app)
+    openEditor(app, for: "Theo")
+    waitUntilSettled(app.buttons["profile.kind.kid"])
+    try audit(app, "Listener editor")
+  }
+
   /// The kid screen passes the accessibility audit.
   func testKidModeAccessibilityAudit() throws {
     let app = launch(["-KidMode", "Ivy"])
@@ -455,6 +578,16 @@ final class SmokeTests: XCTestCase {
           return true
         }
         if type == .dynamicType, element?.identifier == "who.listen" { return true }
+        // The listener editor sheet's Cancel is the system's own navigation bar button (a plain
+        // `Button("Cancel")`, no app font or colour), unchanged by the kind control. The audit
+        // reports it for Dynamic Type or contrast, varying between runs (both seen locally), and
+        // finds nothing else on the editor, whose own controls pass. Matched by being in the
+        // navigation bar, and only for those two issue types.
+        if type == .dynamicType || type == .contrast, screen == "Listener editor",
+          label == "Cancel", app.navigationBars.buttons["Cancel"].exists
+        {
+          return true
+        }
         // Kid mode's tile titles stop growing at accessibility2 on purpose (a title wider than its
         // picture breaks mid-word past that); `testKidModeIsHittableAtTheLargestTextSize` checks a
         // tile is still whole and hittable at the largest size.

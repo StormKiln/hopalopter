@@ -2,7 +2,7 @@ import MWPCore
 import MWPKit
 import SwiftUI
 
-/// Add or edit a listener: name, animal and colour (from `AvatarCatalog`).
+/// Add or edit a listener: name, kid or grown-up, animal and colour (from `AvatarCatalog`).
 struct ProfileEditorView: View {
   enum Mode {
     case add
@@ -21,6 +21,8 @@ struct ProfileEditorView: View {
   @State private var name = ""
   @State private var symbol = AvatarCatalog.symbols[0]
   @State private var colorHex = AvatarCatalog.colors[0]
+  /// A new listener is a kid, as this is a family story app.
+  @State private var kind = ListenerKind.kid
   @State private var error: String?
   @State private var saving = false
   @State private var confirmDelete = false
@@ -34,6 +36,7 @@ struct ProfileEditorView: View {
       _name = State(initialValue: p.name)
       _symbol = State(initialValue: p.avatar.symbol)
       _colorHex = State(initialValue: p.avatar.colorHex)
+      _kind = State(initialValue: p.kind)
     }
   }
 
@@ -83,6 +86,8 @@ struct ProfileEditorView: View {
             .frame(minHeight: 56)
             .background(RoundedRectangle(cornerRadius: 18).fill(palette.surface))
         }
+
+        kindPicker
 
         picker(title: "Animal") {
           ForEach(AvatarCatalog.symbols, id: \.self) { s in
@@ -161,6 +166,66 @@ struct ProfileEditorView: View {
     .background(palette.bg.ignoresSafeArea())
   }
 
+  /// "Kid / Grown-up": two big options, one always chosen. Kid mode only offers kids.
+  private var kindPicker: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Kid / Grown-up")
+        .font(.sans(15, .semibold, .subheadline)).foregroundStyle(palette.inkSoft)
+        // Read as words, not "slash".
+        .accessibilityLabel("Kid or grown-up")
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) { kindButtons }
+        VStack(spacing: 8) { kindButtons }
+      }
+    }
+    .accessibilityElement(children: .contain)
+  }
+
+  @ViewBuilder private var kindButtons: some View {
+    ForEach(ListenerKind.allCases, id: \.self) { option in
+      let selected = option == kind
+      Button {
+        kind = option
+      } label: {
+        HStack(spacing: 8) {
+          if selected {
+            Image(systemName: "checkmark")
+              .font(.system(size: 15, weight: .bold))
+              .accessibilityHidden(true)
+          }
+          Text(Self.kindTitle(option)).font(.sans(17, .bold, .headline))
+        }
+        .foregroundStyle(palette.ink)
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .background(
+          RoundedRectangle(cornerRadius: 18).fill(selected ? palette.fireflyGlow : palette.surface)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 18)
+            .strokeBorder(selected ? palette.firefly : .clear, lineWidth: 3))
+      }
+      .buttonStyle(SquishButtonStyle(scale: 0.95))
+      .accessibilityLabel(Self.kindTitle(option))
+      .accessibilityHint(Self.kindHint(option))
+      .accessibilityAddTraits(selected ? .isSelected : [])
+      .accessibilityIdentifier("profile.kind.\(option.rawValue)")
+    }
+  }
+
+  static func kindTitle(_ kind: ListenerKind) -> String {
+    switch kind {
+    case .kid: "Kid"
+    case .grownUp: "Grown-up"
+    }
+  }
+
+  static func kindHint(_ kind: ListenerKind) -> String {
+    switch kind {
+    case .kid: "Kid mode can be started for them"
+    case .grownUp: "Kid mode will not offer them"
+    }
+  }
+
   private func picker<C: View>(title: String, @ViewBuilder _ items: () -> C) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       Text(title).font(.sans(15, .semibold, .subheadline)).foregroundStyle(palette.inkSoft)
@@ -178,12 +243,14 @@ struct ProfileEditorView: View {
       do {
         switch mode {
         case .add:
-          let p = try await app.createProfile(name: name, symbol: symbol, colorHex: colorHex)
+          let p = try await app.createProfile(
+            name: name, symbol: symbol, colorHex: colorHex, kind: kind)
           onSaved(p)  // the caller selects the new listener before the change is applied
           await app.profilesChanged()
         case .edit(var p):
           p.name = name
           p.avatar = Avatar(symbol: symbol, colorHex: colorHex)
+          p.kind = kind
           try await app.updateProfile(p)
           await app.profilesChanged()
           onSaved(nil)

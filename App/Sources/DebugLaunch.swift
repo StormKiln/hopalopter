@@ -13,6 +13,10 @@
   /// - `-StartScreen who|home|collection|nowplaying|stories|family`.
   /// - `-UITestFixture`: for UI tests. A fresh temporary store and the tiny `UITestContent`
   ///   library, Ivy and Theo created but nobody selected, and animations off.
+  /// - `-SeedKinds <Name=kind,...>`: with `-UITestFixture`, sets who is a kid and who a grown-up,
+  ///   for example `Ivy=kid,Theo=grownUp,Milo=kid`: the named listeners get that kind
+  ///   (`kid` or `grownUp`; Ivy and Theo are kids otherwise), and a name that is not Ivy or
+  ///   Theo is added as a new listener.
   /// - `-SeedKidModeRemoved`: with `-UITestFixture`, kid mode was on for a profile that no longer
   ///   exists (written before the selection is created, as a relaunch would find it), so
   ///   "Who's listening?" shows "The listener for kid mode was removed".
@@ -111,6 +115,9 @@
           print("UITestFixture seeding failed: \(error)")
         }
       }
+      if isUITestFixture, let i = args.firstIndex(of: "-SeedKinds"), i + 1 < args.count {
+        await seedKinds(app, args[i + 1])
+      }
       if args.contains("-SeedProfiles"), app.profiles.profiles.isEmpty {
         do {
           let ivy = try await app.profiles.create(name: "Ivy", symbol: "🐰", colorHex: "#F6D6E1")
@@ -149,6 +156,30 @@
       } else if args.contains("-OpenConnect") {
         app.connectRequest = AppContainer.ConnectRequest()
       }
+    }
+
+    /// `-SeedKinds`: each `Name=kind` sets that listener's kind, or adds the listener.
+    private static func seedKinds(_ app: AppContainer, _ spec: String) async {
+      for (n, entry) in spec.split(separator: ",").enumerated() {
+        let parts = entry.split(separator: "=").map(String.init)
+        guard parts.count == 2, let kind = ListenerKind(rawValue: parts[1]) else {
+          print("-SeedKinds: expected Name=kid or Name=grownUp, got \(entry)")
+          continue
+        }
+        do {
+          if var existing = app.profiles.profiles.first(where: { $0.name == parts[0] }) {
+            existing.kind = kind
+            try await app.profiles.update(existing)
+          } else {
+            try await app.profiles.create(
+              name: parts[0], symbol: AvatarCatalog.symbols[(n + 2) % AvatarCatalog.symbols.count],
+              colorHex: AvatarCatalog.colors[(n + 2) % AvatarCatalog.colors.count], kind: kind)
+          }
+        } catch {
+          print("-SeedKinds failed for \(entry): \(error)")
+        }
+      }
+      app.who.reconcile()
     }
 
     /// The `-PairLink` argument, if any.

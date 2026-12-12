@@ -34,11 +34,11 @@ private func event(
 
 private func profile(
   _ id: String = "p1", name: String = "Ada", sort: Int = 0, at: Date = t(1), dev: String = "a",
-  deleted: Bool = false
+  deleted: Bool = false, kind: ListenerKind = .kid
 ) -> Profile {
   Profile(
     id: id, name: name, avatar: Avatar(symbol: "star", colorHex: "#FFAA00"), sortOrder: sort,
-    updatedAt: at, deviceId: dev, deleted: deleted)
+    updatedAt: at, deviceId: dev, deleted: deleted, kind: kind)
 }
 
 @Suite struct MergeTests {
@@ -158,6 +158,28 @@ private func profile(
     let ps = try await s.profiles()
     #expect(ps.map(\.id) == ["p2", "p1"])
     #expect(ps.last?.name == "New")
+  }
+
+  @Test(arguments: storeFactories)
+  func profileKindIsStoredAndMergesWithTheRestOfTheProfile(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(profile("p1", at: t(5), kind: .grownUp))
+    try await s.upsert(profile("p2", at: t(5)))
+    #expect(try await s.profiles().map(\.kind) == [.grownUp, .kid])
+    // A later write changes it; an older one does not.
+    try await s.upsert(profile("p1", at: t(9), kind: .kid))
+    try await s.upsert(profile("p1", at: t(7), kind: .grownUp))
+    #expect(try await s.profiles().first?.kind == .kid)
+  }
+
+  @Test(arguments: storeFactories)
+  func applyingAProfileOpSetsTheKind(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.apply(.profile(profile("p1", at: t(5), kind: .grownUp)))
+    try await s.apply(.profile(profile("p1", at: t(5), kind: .grownUp)))  // replay: a no-op
+    #expect(try await s.profiles().map(\.kind) == [.grownUp])
+    try await s.apply(.profile(profile("p1", at: t(3), kind: .kid)))  // older: loses
+    #expect(try await s.profiles().map(\.kind) == [.grownUp])
   }
 
   @Test(arguments: storeFactories)

@@ -454,9 +454,11 @@ import os
     return result
   }
 
-  func createProfile(name: String, symbol: String, colorHex: String) async throws -> Profile {
+  func createProfile(
+    name: String, symbol: String, colorHex: String, kind: ListenerKind = .kid
+  ) async throws -> Profile {
     try await profileEdit {
-      try await profiles.create(name: name, symbol: symbol, colorHex: colorHex)
+      try await profiles.create(name: name, symbol: symbol, colorHex: colorHex, kind: kind)
     }
   }
 

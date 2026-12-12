@@ -10,6 +10,22 @@ public struct Avatar: Codable, Sendable, Equatable {
   }
 }
 
+/// Whether a listener is a child or a grown-up. Kid mode only offers kids.
+///
+/// A listener with no kind (a profile saved or synced by a build from before kinds, or any value
+/// this build does not know) is a kid, so kid mode never suddenly lists nobody.
+public enum ListenerKind: String, Codable, Sendable, Equatable, CaseIterable {
+  case kid
+  case grownUp
+
+  /// Decoding never fails: a value that is not one of the cases is a kid, so one odd profile
+  /// from a newer build cannot make a sync change undecodable.
+  public init(from decoder: any Decoder) throws {
+    let raw = try? decoder.singleValueContainer().decode(String.self)
+    self = raw.flatMap(ListenerKind.init(rawValue:)) ?? .kid
+  }
+}
+
 public struct Profile: Codable, Sendable, Equatable, Identifiable {
   public var id: String
   public var name: String
@@ -19,10 +35,12 @@ public struct Profile: Codable, Sendable, Equatable, Identifiable {
   /// Device that last edited this profile; tie-breaker for last-writer-wins.
   public var deviceId: String
   public var deleted: Bool
+  /// Syncs with the rest of the profile (last-writer-wins). Older builds ignore it on the wire.
+  public var kind: ListenerKind
 
   public init(
     id: String, name: String, avatar: Avatar, sortOrder: Int, updatedAt: Date, deviceId: String,
-    deleted: Bool
+    deleted: Bool, kind: ListenerKind = .kid
   ) {
     self.id = id
     self.name = name
@@ -31,6 +49,24 @@ public struct Profile: Codable, Sendable, Equatable, Identifiable {
     self.updatedAt = updatedAt
     self.deviceId = deviceId
     self.deleted = deleted
+    self.kind = kind
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, name, avatar, sortOrder, updatedAt, deviceId, deleted, kind
+  }
+
+  /// `kind` is optional on the wire: a profile from an older build has none.
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    name = try c.decode(String.self, forKey: .name)
+    avatar = try c.decode(Avatar.self, forKey: .avatar)
+    sortOrder = try c.decode(Int.self, forKey: .sortOrder)
+    updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+    deviceId = try c.decode(String.self, forKey: .deviceId)
+    deleted = try c.decode(Bool.self, forKey: .deleted)
+    kind = try c.decodeIfPresent(ListenerKind.self, forKey: .kind) ?? .kid
   }
 }
 

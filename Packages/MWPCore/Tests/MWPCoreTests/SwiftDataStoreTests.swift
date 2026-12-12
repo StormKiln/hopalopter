@@ -225,4 +225,47 @@ import Testing
     let reopened = try SwiftDataStack.make(url: url)
     #expect(try await reopened.store.favourites(profileId: "p1").map(\.episodeId) == ["e1"])
   }
+
+  /// The store written by the last release has no kind on its listeners. Opening it with the
+  /// current schema is a lightweight change (an attribute with a default): every listener is a
+  /// kid, nothing else is lost, and a kind can then be set and survives a relaunch.
+  @Test func storeFromThePreviousReleaseOpensWithEveryListenerAKid() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("mwp.store")
+    let previous = PreListenerKindSchema.schema
+    #expect(
+      Set(SwiftDataStack.schema.entities.map(\.name))
+        == Set(previous.entities.map(\.name)))
+    do {
+      let old = try ModelContainer(for: previous, configurations: ModelConfiguration(url: url))
+      let ctx = ModelContext(old)
+      ctx.insert(
+        PreListenerKindSchema.ProfileRecord(
+          id: "p1", name: "Ada", symbol: "star", colorHex: "#FFAA00", updatedAt: t(1)))
+      ctx.insert(
+        PreListenerKindSchema.ProfileRecord(
+          id: "p2", name: "Bo", symbol: "owl", colorHex: "#3366CC", updatedAt: t(2)))
+      ctx.insert(
+        PreListenerKindSchema.ProgressRecord(
+          profileId: "p1", episodeId: "e1", positionSec: 42, updatedAt: t(3)))
+      ctx.insert(
+        PreListenerKindSchema.FavouriteRecord(
+          profileId: "p1", episodeId: "e1", isFavourite: true, updatedAt: t(4)))
+      try ctx.save()
+    }
+    let pair = try SwiftDataStack.make(url: url)
+    let opened = try await pair.store.profiles()
+    #expect(opened.map(\.name) == ["Ada", "Bo"])
+    #expect(opened.map(\.kind) == [.kid, .kid])
+    #expect(try await pair.store.progress(profileId: "p1", episodeId: "e1")?.positionSec == 42)
+    #expect(try await pair.store.favourites(profileId: "p1").map(\.episodeId) == ["e1"])
+    var bo = try #require(opened.last)
+    bo.kind = .grownUp
+    bo.updatedAt = t(9)
+    try await pair.store.upsert(bo)
+    let reopened = try SwiftDataStack.make(url: url)
+    #expect(try await reopened.store.profiles().map(\.kind) == [.kid, .grownUp])
+  }
 }
