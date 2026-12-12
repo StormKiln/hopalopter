@@ -151,7 +151,8 @@ this manual run on real hardware before each release that touches Cast or playba
    stopping after story 2.
    **Relaunch mid-list, no timer.** Cast a list (step 13) with the timer Off, force-quit the
    app and reopen it: the list comes back the same way a bedtime run does (see "Relaunch
-   mid-list" in step 13). A list needs no timer to be kept.
+   mid-list" in step 13). A list needs no timer to be kept; End of story is kept with it, a
+   15-minute timer is not.
    **Catch-up after an After 2 stories stop.** Cast story 1 near its end with the timer on
    **After 2 stories**, lock the phone and let the speaker play story 2 and stop paused on
    story 3. Unlock and open Now Playing: it shows story 3 paused at 0:00, the timer off, and one
@@ -261,8 +262,15 @@ this manual run on real hardware before each release that touches Cast or playba
     after the list ended and after you chose a story outside the list: the app has no list then
     and puts library order on the speaker. A list is kept for 6 hours; a relaunch later than
     that, or with the speaker on someone else's queue, also puts library order on the speaker
-    (and nothing is credited for the stories of the old list). The **End of story** timer is
-    the exception: its queue has a stop in it that isn't kept, so the list isn't either.
+    (and nothing is credited for the stories of the old list).
+    **Relaunch mid-list with End of story.** Set **End of story** while the list plays, force-quit
+    and reopen the app on the same story. The list is back, the timer reads End of story again,
+    and nothing is sent to the speaker (it keeps its queue, stop included). Let the story end
+    with the phone locked: the speaker stops on the list's next story, paused, with the timer
+    off and one listen for the story that ended. If the speaker stopped while the app was closed,
+    the app shows the next story paused with the timer off (it doesn't stop a second time). A
+    **15-minute timer** is not restored after a relaunch: the list is, and it plays on past where
+    the timer would have stopped it.
     **Relaunch mid-list with a timer.** With **After 3 stories** set, force-quit the app while
     the speaker is on the list's first story and reopen it. The app adopts the speaker as above,
     and the tile reads "Story 1 of 3". Each story that finishes has exactly one listen, the

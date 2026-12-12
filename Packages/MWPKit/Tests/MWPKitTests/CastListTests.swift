@@ -298,6 +298,70 @@ import Testing
     #expect(store.run?.queueNonce == rig.remote.nonces.last)
   }
 
+  /// End of story on a list: the queue has the stop on its second item. The list is kept, the
+  /// speaker's queue is taken over with that stop in it, and the timer is armed again.
+  @Test func relaunchingWithEndOfStoryRestoresTheListAndStillStopsAfterTheStory() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let first = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await first.h.engine.play(list: [t01, e02, e01], shuffled: false, listeners: [a])
+    await first.h.send(.time(100))
+    await first.send(.started(deviceName: "Living Room"))
+    #expect(first.h.engine.sleepTimer.set(.endOfStory))
+    await first.h.engine.flush()
+    let nonce = try #require(first.remote.nonces.last)
+    #expect(first.remote.queues.last?.map(\.autoplay) == [true, false, true])
+    #expect(store.run?.queueNonce == nonce)
+    #expect(store.run?.listIds == [t01, e02, e01])
+    #expect(store.run?.storyId == t01)
+
+    let rig = try await relaunched(store, clock, on: t01, 1, at: t01CDN, nonce: nonce)
+    // Taken over as it is, stop and all: nothing is sent and the list is back.
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.remote.adoptions.count == 1)
+    #expect(rig.h.engine.playList?.ids == [t01, e02, e01])
+    #expect(rig.h.engine.current?.id == t01)
+    #expect(rig.h.engine.sleepTimer.mode == .endOfStory)
+
+    func ours(_ id: String, _ itemId: Int) -> RemoteItem {
+      RemoteItem(episodeId: id, itemId: itemId, nonce: nonce)
+    }
+    await rig.report(.itemFinished, item: ours(t01, 1))
+    await rig.report(.paused(0), item: ours(e02, 2))
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.remote.loads.last?.url == e02CDN)
+    #expect(rig.remote.loads.last?.autoplay == false)
+    #expect(try await rig.h.listens(a, t01) == 1)
+    #expect(try await rig.h.listens(a, e02) == 0)
+    #expect(try await rig.h.listens(a, e01) == 0)
+  }
+
+  /// The speaker stopped on the flagged item while the app was away: the stop already happened,
+  /// so the timer stays off (the story would otherwise be stopped a second time) and the list
+  /// is back, with the speaker's queue loaded again from it.
+  @Test func relaunchingAfterTheEndOfStoryStopDoesNotArmTheTimerAgain() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let first = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    await first.h.engine.play(list: [t01, e02, e01], shuffled: false, listeners: [a])
+    await first.h.send(.time(100))
+    await first.send(.started(deviceName: "Living Room"))
+    first.h.engine.sleepTimer.set(.endOfStory)
+    await first.h.engine.flush()
+    let nonce = try #require(first.remote.nonces.last)
+
+    let rig = try await relaunched(
+      store, clock, on: e02, 2, at: e02CDN, nonce: nonce, status: .paused(0))
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.playList?.ids == [t01, e02, e01])
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [e02, e01])
+    #expect(rig.remote.queues.last?.map(\.autoplay).allSatisfy { $0 } == true)
+  }
+
   @Test func relaunchingAfterTheListWasLeftGivesLibraryOrder() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()

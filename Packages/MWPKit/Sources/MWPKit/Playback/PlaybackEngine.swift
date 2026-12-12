@@ -45,7 +45,9 @@ import os
 /// `.stories(n)` run, and a session that resumes onto that tag gets the list back, so the
 /// speaker's queue (and the run's count and stop, if any) go on following it. The saved list is
 /// forgotten when the list ends, a story outside it is chosen, the player goes back to this
-/// device, or 6 hours pass. If the list can't be restored (a story left the catalog), the
+/// device, or 6 hours pass. End of story is kept with the list (the speaker's stop stays in its
+/// queue and the timer comes back while the speaker is on the story it was set on); a minutes
+/// timer is not restored, so the list plays on after a relaunch. If the list can't be restored (a story left the catalog), the
 /// speaker goes on in library order from the story it is on, with the run's stop if there is
 /// one, and its queue is loaded again to match.
 ///
@@ -311,6 +313,9 @@ import os
   }
 
   private func doTimerChanged() async {
+    if sleepTimer.mode == .endOfStory, isLoaded, let current {
+      sleepTimer.storyStarted(current.id)
+    }
     if case .stories = sleepTimer.mode, sleepTimer.storiesStarted == 0, isLoaded, let current {
       sleepTimer.storyStarted(current.id)
     }
@@ -674,6 +679,11 @@ import os
       if ours || within == true {
         sleepTimer.applyPendingRun()
         restoredList = saved
+        // End of story kept with a list: its stop is on the item after the story it was set on.
+        // The speaker being on another story means the stop already happened.
+        if sleepTimer.mode == .endOfStory, sleepTimer.runStoryId != episode.id {
+          sleepTimer.set(.off)
+        }
       } else {
         sleepTimer.discardPendingRun()
       }

@@ -68,17 +68,21 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
   /// if shuffled); nil for a queue in library order. A run saved before lists existed has no
   /// such key and decodes as nil. Ids only: no titles.
   public var listIds: [String]?
+  /// The end-of-story timer was on for this queue (its stop is on the item after `storyId`);
+  /// nil otherwise, and in anything saved before. Only kept with a list.
+  public var endOfStory: Bool?
   public var savedAt: Date
 
   public init(
     stories: Int?, storiesStarted: Int, storyId: String?, queueNonce: String?,
-    listIds: [String]? = nil, savedAt: Date
+    listIds: [String]? = nil, endOfStory: Bool = false, savedAt: Date
   ) {
     self.stories = stories
     self.storiesStarted = storiesStarted
     self.storyId = storyId
     self.queueNonce = queueNonce
     self.listIds = listIds
+    self.endOfStory = endOfStory ? true : nil
     self.savedAt = savedAt
   }
 }
@@ -134,8 +138,11 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
 /// app.
 ///
 /// A play list on a speaker is kept the same way, with or without a timer (with none, the record
-/// has no run in it and taking it up changes no timer). Not with the end-of-story timer: the
-/// queue carries a stop that is not kept across a relaunch, so it can't be taken over as it is.
+/// has no run in it and taking it up changes no timer). End of story is kept with the list too:
+/// the record names the story the stop follows, and a session resumed onto that queue gets the
+/// timer back only while the speaker is still on that story (else the stop already happened).
+/// `.minutes` is kept as its list only: its queue is the one story, and the timer itself is not
+/// restored, so after a relaunch the list plays on past where the minutes would have stopped it.
 @MainActor @Observable public final class SleepTimer {
   public private(set) var mode: SleepTimerMode = .off
   /// The number of the story a `.stories(n)` run is on: 0 until one has started, then 1 and up
@@ -199,9 +206,12 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
       mode = .stories(n)
       storiesStarted = run.storiesStarted
       runStoryId = run.storyId
+    } else if run.endOfStory == true {
+      mode = .endOfStory
+      runStoryId = run.storyId
     }
     persist()
-    if run.stories != nil { onChange?() }  // no timer taken up: nothing for the queue to follow
+    if mode != .off { onChange?() }  // no timer taken up: nothing for the queue to follow
   }
 
   /// Nothing resumed onto the pending run's queue (a local story started, a timer was chosen, or
@@ -259,6 +269,11 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
 
   /// `episodeId` started (or became the one the speaker is on): see `storyNumber`.
   func storyStarted(_ episodeId: String, steps: Int = 1) {
+    if mode == .endOfStory {  // only the story its stop follows, for a relaunch
+      runStoryId = episodeId
+      persist()
+      return
+    }
     guard case .stories = mode else { return }
     storiesStarted = storyNumber(afterStarting: episodeId, steps: steps)
     runStoryId = episodeId
@@ -283,11 +298,14 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
         SavedBedtimeRun(
           stories: n, storiesStarted: storiesStarted, storyId: runStoryId,
           queueNonce: queueNonce, listIds: queueListIds, savedAt: now()))
-    } else if mode != .endOfStory, queueNonce != nil, queueListIds != nil {
+    } else if queueNonce != nil, queueListIds != nil, mode != .endOfStory || runStoryId != nil {
+      // `.minutes` is saved as its list only (see the class comment); End of story also names the
+      // story its stop follows.
       store.save(
         SavedBedtimeRun(
-          stories: nil, storiesStarted: 0, storyId: nil, queueNonce: queueNonce,
-          listIds: queueListIds, savedAt: now()))
+          stories: nil, storiesStarted: 0, storyId: mode == .endOfStory ? runStoryId : nil,
+          queueNonce: queueNonce, listIds: queueListIds, endOfStory: mode == .endOfStory,
+          savedAt: now()))
     } else {
       store.save(nil)
     }
