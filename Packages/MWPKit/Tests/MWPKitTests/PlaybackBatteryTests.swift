@@ -103,6 +103,44 @@ final class HandWallClock: WallClock, @unchecked Sendable {
     #expect(h.engine.position == 12)
   }
 
+  /// With a tick every 5 s the last tick can be up to 5 s old: coming back to the screen tells
+  /// the player's place now, so the scrubber doesn't jump on the next tick.
+  @Test func comingBackToTheScreenAnnouncesThePlayersPlaceNow() async throws {
+    let clock = HandWallClock()
+    let h = try await Harness(clock: clock)
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    h.engine.livePosition = false
+    clock.advance(5)
+    await h.send(.time(5))
+    clock.advance(5)
+    await h.send(.time(10))
+    h.player.currentTime = 14  // played on since the last (quiet) tick
+    let watcher = PositionWatcher(h.engine)
+    h.engine.livePosition = true
+    await settle()
+    #expect(watcher.notified == 1)
+    #expect(h.engine.position == 14)
+  }
+
+  /// A rate change in the background tells the place first, so the lock screen extrapolates at
+  /// the new rate from where the story really is (not from a tick up to 5 s old).
+  @Test func aRateChangeInTheBackgroundAnnouncesThePlayersPlaceNow() async throws {
+    let clock = HandWallClock()
+    let h = try await Harness(clock: clock)
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    h.engine.livePosition = false
+    clock.advance(5)
+    await h.send(.time(5))
+    clock.advance(5)
+    await h.send(.time(10))
+    h.player.currentTime = 13
+    let watcher = PositionWatcher(h.engine)
+    #expect(h.engine.setRate(1.5))
+    await settle()
+    #expect(watcher.notified == 1)
+    #expect(h.engine.position == 13)
+  }
+
   /// A seek is saved at once: with saves every 20 s, a seek followed by the app being killed
   /// would otherwise be lost.
   @Test func aSeekSavesThePlaceAtOnce() async throws {
@@ -212,6 +250,21 @@ final class HandWallClock: WallClock, @unchecked Sendable {
     h.engine.sleepTimer.set(.off)
     await settle()
     #expect(h.player.tickInterval == PlaybackEngine.quietTickInterval)
+  }
+
+  /// Resuming inside the run's last story ticks every second at once (the fade sets the volume
+  /// from the ticks), not after the next quiet tick.
+  @Test func aResumeWhereTheFadeMayRunTicksFastAtOnce() async throws {
+    let h = try await Harness(clock: HandWallClock())
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    h.engine.livePosition = false
+    await h.engine.pause()
+    h.engine.sleepTimer.set(.stories(1))  // paused: no fade yet, so quiet ticks
+    await settle()
+    await h.drain()
+    #expect(h.player.tickInterval == PlaybackEngine.quietTickInterval)
+    await h.engine.resume()
+    #expect(h.player.tickInterval == 1)
   }
 
   /// A new player (a speaker, or back to this device) gets the cadence the engine wants.

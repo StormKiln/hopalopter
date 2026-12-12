@@ -116,10 +116,11 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// where every tick would re-render views nobody sees: ticks then move `position` silently,
   /// and observers hear the place only when it changes for a reason (a story starting, a seek,
   /// a pause, a handover) and every `quietPositionStep` seconds of story (the lock screen's
-  /// drift check). Turning it on again tells them the place at once.
+  /// drift check). Turning it on again tells them the player's place at once (the last quiet
+  /// tick may be `quietTickInterval` old).
   @ObservationIgnored public var livePosition = true {
     didSet {
-      if livePosition, !oldValue { position = storedPosition }
+      if livePosition, !oldValue { position = placeNow }
       updateTickInterval()
     }
   }
@@ -381,6 +382,9 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// Accepts only `offeredRates`. Applies immediately (no queue: it only touches the player).
   @discardableResult public func setRate(_ r: Float) -> Bool {
     guard Self.offeredRates.contains(r) else { return false }
+    // Observers extrapolate from the place they heard at the old rate: tell them the place now
+    // (in the background the last one may be a quiet tick's), then the new rate.
+    position = placeNow
     rate = r
     player.rate = r
     return true
@@ -722,6 +726,7 @@ public struct ListenerHandOver: Equatable, Sendable {
     }
     player.rate = rate
     isPlaying = true
+    updateTickInterval()  // the fade may apply again: its ticks every second from now
     // Resuming inside a bedtime's last minute starts at the volume for that place.
     applyFade(at: currentTime)
     player.play()
@@ -771,6 +776,14 @@ public struct ListenerHandOver: Equatable, Sendable {
 
   /// The active player's position; the last known one while that player is lost.
   private var currentTime: Double { playerLost ? position : player.currentTime }
+
+  /// Where the story is now, for telling observers between ticks: the player's own place while
+  /// a story is loaded and playable, otherwise the place already known.
+  private var placeNow: Double {
+    guard current != nil, !itemEnded else { return storedPosition }
+    let t = currentTime
+    return t.isFinite ? t : storedPosition
+  }
 
   private func doFlush() async {
     await doFlush(at: currentTime)

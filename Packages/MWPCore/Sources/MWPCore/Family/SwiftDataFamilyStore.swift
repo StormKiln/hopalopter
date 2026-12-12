@@ -50,22 +50,23 @@ import SwiftData
 
   /// One transaction for the whole batch (one fetch per place, one save).
   public func upsert(_ ps: [EpisodeProgress]) async throws {
-    var changed = false
-    for p in ps {
-      if let old = try fetchProgress(p.profileId, p.episodeId) {
-        guard Merge.wins((p.updatedAt, p.deviceId), over: (old.updatedAt, old.deviceId)) else {
-          continue
+    // Saved whole or dropped whole: a batch that fails part way (a fetch or the save) must not
+    // leave its changes pending in the context, to be saved by some later, unrelated write.
+    do {
+      var changed = false
+      for p in ps {
+        if let old = try fetchProgress(p.profileId, p.episodeId) {
+          guard Merge.wins((p.updatedAt, p.deviceId), over: (old.updatedAt, old.deviceId))
+          else { continue }
+          old.apply(p)
+        } else {
+          modelContext.insert(ProgressRecord(p))
         }
-        old.apply(p)
-      } else {
-        modelContext.insert(ProgressRecord(p))
+        changed = true
       }
-      changed = true
-    }
-    guard changed else { return }
-    // Saved whole or dropped whole: a failed save must not leave its changes pending in the
-    // context, to be saved by some later, unrelated write.
-    do { try modelContext.save() } catch {
+      guard changed else { return }
+      try modelContext.save()
+    } catch {
       modelContext.rollback()
       throw error
     }
