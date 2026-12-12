@@ -420,6 +420,14 @@ final class SmokeTests: XCTestCase {
     // subtitle is `inkSoft`), and MWPKit's ContrastTests measure ink and inkSoft at 4.5:1 or
     // better on every surface. The audit averages the element's frame, gradient and blur included.
     "Search": ["Tests \u{00B7} Season 1 \u{00B7} Story 2"],
+    // Family -> Downloads: the window control's heading, `ink` on the card. Flagged only on the
+    // hosted CI simulator (run 49003866340, both iterations; artifact app-test-xcresult). The
+    // element screenshot there has two colours only, (29, 52, 39) text on (251, 253, 248), a
+    // 13:1 ratio (WCAG 2.x), and is identical in both iterations. Not reproducible locally on the
+    // same simulator (iPhone 17, iOS 27.2): the test passed 3 of 3 alone and in a full `app-test`
+    // run, and the heading was never flagged on iPhone 18 Pro (iOS 27.0) once the fade of the
+    // locked state was moved off it. The same class as Home's "Collections" heading above.
+    "Family downloads": ["Stories ready for each listener"],
   ]
 
   /// Runs the accessibility audit; any issue fails unless it is a known false positive:
@@ -1431,6 +1439,36 @@ final class SmokeTests: XCTestCase {
     let clock = elapsed.label.replacingOccurrences(of: "Elapsed ", with: "")
     let parts = clock.split(separator: ":").compactMap { Int($0) }
     return parts.reduce(0) { $0 * 60 + $1 }
+  }
+
+  /// Family's Downloads card, unlocked and with the low-space reason showing: "Keep the next
+  /// stories ready", its number buttons and the status line.
+  func testFamilyDownloadsAccessibilityAudit() throws {
+    let app = launch(["-StartScreen", "family", "-GrownUp", "-LowDiskSpace"])
+    chooseListeners(app)
+    XCTAssertTrue(app.staticTexts["Not enough free space"].waitForExistence(timeout: 15))
+    // Swipe the page to its foot, so the Downloads card is whole above the floating tab bar (the
+    // audit samples the screen: a line half under the bar's blur reads as low contrast). A swipe
+    // is still moving the page when it returns, so each one is followed by a wait, and the page is
+    // at its end when a swipe no longer moves the last line. If that line is then still under the
+    // bar, the page has too little room at its end, and this fails.
+    let page = app.scrollViews.firstMatch
+    let three = app.buttons["downloads.window.3"]
+    let last = app.staticTexts["0 of 5 stories downloaded"]
+    let tabBar = app.tabBars.firstMatch
+    var before = CGFloat.nan
+    var swipes = 0
+    while !(last.exists && last.frame.minY == before), swipes < 12 {
+      before = last.exists ? last.frame.minY : .nan
+      page.swipeUp()
+      Thread.sleep(forTimeInterval: 1.0)
+      swipes += 1
+    }
+    XCTAssertTrue(three.isHittable, "the window buttons are not on screen at the foot of Family")
+    XCTAssertLessThanOrEqual(
+      last.frame.maxY, tabBar.frame.minY,
+      "the last line of Family is under the tab bar: line \(last.frame), tab bar \(tabBar.frame)")
+    try audit(app, "Family downloads")
   }
 
   func testAccessibilityAudits() throws {

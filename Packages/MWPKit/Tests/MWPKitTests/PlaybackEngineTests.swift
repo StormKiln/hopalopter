@@ -367,6 +367,39 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     #expect(h.engine.episodesInUse.isEmpty)
   }
 
+  @Test func theEngineSaysWhenAListenersPlaceChanged() async throws {
+    let h = try await Harness()
+    var changes = 0
+    h.engine.onPlaceChanged = { changes += 1 }
+    // The library's last story: nothing follows it.
+    await h.engine.play(episodeId: "tales-s1-e01", listeners: [a], reason: .userSelected)
+    #expect(changes == 1)  // the story they are on is saved when it starts
+    await h.send(.time(100), .ended)
+    #expect(changes == 2)  // and again when it is heard to the end (place 0, a listen)
+    #expect(try await h.store.state(profileId: a)?.lastEpisodeId == "tales-s1-e01")
+  }
+
+  @Test func theEngineSaysWhenAStoryIsPutAwayKeepingItsPlace() async throws {
+    let h = try await Harness()
+    var changes = 0
+    h.engine.onPlaceChanged = { changes += 1 }
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    let started = changes
+    await h.engine.unloadKeepingPlace()
+    #expect(changes > started)  // the place was saved as it is
+  }
+
+  @Test func theEngineSaysWhenTheListenersOfAStoryChange() async throws {
+    let h = try await Harness()
+    var changes = 0
+    h.engine.onPlaceChanged = { changes += 1 }
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    let started = changes
+    await h.engine.changeListeners([a, b])  // the new listener is now on this story
+    #expect(changes > started)
+    #expect(try await h.store.state(profileId: b)?.lastEpisodeId == "legends-s1-e01")
+  }
+
   @Test func aStoryThatEndsOnItsOwnIsNoLongerInUse() async throws {
     let h = try await Harness()
     // The library's last story: nothing follows it.

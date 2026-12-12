@@ -238,6 +238,9 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// The story `start` is working on, from the first step until it is loaded (or has failed).
   @ObservationIgnored private var starting: String?
   @ObservationIgnored private var prefetchedCollections: Set<String> = []
+  /// Called after a listener's place was saved: a story started (or its listeners changed), was
+  /// heard to the end, or was put away (the places the automatic downloads follow).
+  @ObservationIgnored public var onPlaceChanged: (@MainActor () -> Void)?
   /// The bedtime fade has lowered the active player's volume (it is put back to 1 at the end of
   /// the fade, or as soon as anything else happens).
   @ObservationIgnored private var volumeLowered = false
@@ -747,6 +750,7 @@ public struct ListenerHandOver: Equatable, Sendable {
   }
 
   private func doStop(keepListeners: Bool, finishing: Bool = true) async {
+    let hadRecorder = recorder != nil && current != nil && !itemEnded
     if current != nil, !itemEnded {
       player.pause()
       restoreVolume()
@@ -772,6 +776,7 @@ public struct ListenerHandOver: Equatable, Sendable {
     if !keepListeners { listeners = [] }
     isPlaying = false
     position = 0
+    if hadRecorder { onPlaceChanged?() }  // saved on the way out, finished or not
   }
 
   /// The active player's position; the last known one while that player is lost.
@@ -1461,6 +1466,7 @@ public struct ListenerHandOver: Equatable, Sendable {
         log.error("finished() retry failed: \(error)")
       }
     }
+    onPlaceChanged?()
   }
 
   /// Saves the place of a story being left; at or past 90% it counts as finished instead.
@@ -1593,9 +1599,11 @@ public struct ListenerHandOver: Equatable, Sendable {
   private func makeRecorder(
     _ episode: Episode, _ ids: [String], alreadyCredited: Set<String> = []
   ) async throws -> PlaybackRecorder {
-    try await PlaybackRecorder(
+    let recorder = try await PlaybackRecorder(
       episode: episode, listeners: ids, deviceId: deviceId(), store: store, outbox: outbox,
       clock: clock, alreadyCredited: alreadyCredited)
+    onPlaceChanged?()  // the recorder saved these listeners' place when it was made
+    return recorder
   }
 
   /// This device is offline and `episode` has no downloaded file, so a local player can't play it.
