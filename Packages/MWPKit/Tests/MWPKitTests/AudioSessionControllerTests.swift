@@ -796,6 +796,46 @@ import Testing
     #expect(rig.session.calls == ["category", "active:true"])
   }
 
+  /// The timer runs out while the next story is being loaded (an auto-advance): the engine says
+  /// "not playing" right then, but by the time the timer's pause runs the new story plays.
+  @Test func aMinutesTimerFiringDuringAnAutoAdvanceHandsBack() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    rig.h.engine.sleepTimer.set(.minutes(15))
+    let h = rig.h
+    h.player.onLoad = {
+      h.player.onLoad = nil
+      Task { @MainActor in await h.scheduler.fireLast() }  // queued behind the load
+    }
+    await h.send(.time(899), .ended)  // story 1 ends, story 2 loads, the timer fires meanwhile
+    while h.engine.sleepTimer.mode != .off { await Task.yield() }
+    await h.engine.flush()
+    for _ in 0..<500 where rig.session.calls.last != "active:false" { await Task.yield() }
+    await rig.settle()
+    #expect(h.engine.current?.id == "legends-s1-e02" && !h.engine.isPlaying)
+    #expect(rig.session.calls == ["category", "active:true", "active:false"])
+  }
+
+  /// A user's pause that was queued first has already paused the story when the timer's turn
+  /// comes: a plain pause, so nothing is handed back.
+  @Test func aUserPauseQueuedBeforeTheTimerFiresIsAPlainPause() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    rig.h.engine.sleepTimer.set(.minutes(15))
+    let h = rig.h
+    h.player.onLoad = {
+      h.player.onLoad = nil
+      Task { @MainActor in await h.engine.pause() }
+      Task { @MainActor in await h.scheduler.fireLast() }
+    }
+    await h.send(.time(899), .ended)
+    while h.engine.sleepTimer.mode != .off { await Task.yield() }
+    await h.engine.flush()
+    await rig.settle()
+    #expect(!h.engine.isPlaying)
+    #expect(rig.session.calls == ["category", "active:true"])
+  }
+
   @Test func aMinutesTimerFiringOnAPlayingStoryHandsBack() async throws {
     let rig = try await Rig()
     await rig.controller.activate()

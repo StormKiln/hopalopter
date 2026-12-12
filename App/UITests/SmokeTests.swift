@@ -398,6 +398,21 @@ final class SmokeTests: XCTestCase {
   /// invisible AirPlay picker: the audit averages the whole frame, so the pictures fail it.
   /// The text colours themselves are pinned at 4.5:1 or better by MWPKit's ContrastTests
   /// (ink and inkSoft on every surface, and `TintPlan` on any cover tint).
+  /// What the audit reports for contrast on the Bedtime sheet although each element screenshot
+  /// shows dark text on a pale ground, and ContrastTests pin `ink` and `inkSoft` at 4.5:1 or
+  /// better on `bg`, `surface` and `surface2` (`inkAndInkSoftPassAAOnEverySurface`).
+  private static let bedtimeSheetContrast: Set<String> = [
+    "Start bedtime plays this many stories, then stops. Kept on this device.",
+    // The count, `ink` on the surface card.
+    "2",
+    // The grown-ups card, unlocked. The text itself is fine (`ink` and `inkSoft` on the surface
+    // card); the audit most likely trips on the card's open-lock icon, which is `firefly` on the
+    // surface (2.02:1) and part of the same element.
+    "Changes unlocked",
+    // The card's Lock pill: `ink` on `surface2`, the pair `inkAndInkSoftPassAAOnEverySurface` pins.
+    "Lock",
+  ]
+
   private static let contrastFalsePositives: [String: Set<String>] = [
     "Who's listening": ["Ivy", "Theo"],
     "Home": [
@@ -409,17 +424,9 @@ final class SmokeTests: XCTestCase {
       "Tests, season 1, story 1. 1 min",
     ],
     "Collection": ["1 season"],
-    // The Bedtime sheet's `inkSoft` sentences on the page background (ContrastTests: 4.5:1 or
-    // better): the audit reports them although the element screenshot shows dark text on pale.
-    "Bedtime sheet": [
-      "Start bedtime plays this many stories, then stops. Kept on this device.",
-      // The count, `ink` on the surface card.
-      "2",
-      // The grown-ups card, unlocked. The text itself is fine (`ink` and `inkSoft` on the surface
-      // card, ContrastTests); the audit most likely trips on the card's open-lock icon, which is
-      // `firefly` on the surface (2.02:1) and part of the same element.
-      "Changes unlocked",
-    ],
+    // The Bedtime sheet, in both states the audit test looks at (`bedtimeSheetContrast`).
+    "Bedtime sheet": bedtimeSheetContrast,
+    "Bedtime sheet, error": bedtimeSheetContrast,
     // A tile's title: `ink` on the page background (ContrastTests: 4.5:1 or better), but the audit
     // reports the element whose frame also holds the cover art above it.
     "Kid mode": [
@@ -1926,7 +1933,8 @@ final class SmokeTests: XCTestCase {
       app.scrollViews.firstMatch.swipeUp(velocity: .slow)
       swipes += 1
     }
-    XCTAssertTrue(done.isHittable, "the Bedtime sheet did not scroll to its end")
+    XCTAssertTrue(
+      done.isHittable && screen.contains(done.frame), "the Bedtime sheet did not scroll to its end")
   }
 
   /// Holds the sheet's grown-ups card for 2.5 s; its Spotify link field appears.
@@ -2039,6 +2047,7 @@ final class SmokeTests: XCTestCase {
     saveBedtimeLink(app, "not a link")
     XCTAssertTrue(element(app, "bedtime.link.error").waitForExistence(timeout: 5))
     scrollBedtimeSheetToTop(app)
+    XCTAssertTrue(element(app, "bedtime.link.error").isHittable, "the error is not in view")
     try audit(app, "Bedtime sheet, error")
 
     saveBedtimeLink(app, "https://open.spotify.com/playlist/\(Self.spotifyId)")

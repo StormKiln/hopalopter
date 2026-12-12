@@ -56,10 +56,11 @@ public struct SpotifyLink: Equatable, Sendable {
     return make(kind: segments[0], id: segments[1])
   }
 
-  /// `intl-de`, `intl-pt-BR`: "intl-", two letters, and optionally "-" and two more.
+  /// `intl-de`, `intl-pt-BR`, `intl-es-419`: "intl-", two letters, and optionally "-" and a
+  /// region of two or three letters or digits.
   private static func isLocale(_ segment: String) -> Bool {
     segment.range(
-      of: "^intl-[a-z]{2}(-[a-z]{2})?$", options: [.regularExpression, .caseInsensitive])
+      of: "^intl-[a-z]{2}(-[a-z0-9]{2,3})?$", options: [.regularExpression, .caseInsensitive])
       != nil
   }
 

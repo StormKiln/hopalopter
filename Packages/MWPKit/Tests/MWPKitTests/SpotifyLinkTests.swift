@@ -82,7 +82,7 @@ import Testing
   }
 
   @Test func acceptsALocalisedWebLink() throws {
-    for prefix in ["intl-de", "intl-pt-BR", "INTL-DE", "intl-pt-br"] {
+    for prefix in ["intl-de", "intl-pt-BR", "INTL-DE", "intl-pt-br", "intl-es-419"] {
       let album = try #require(
         SpotifyLink.parse("https://open.spotify.com/\(prefix)/album/\(Self.id)?si=x"))
       #expect(album.kind == .album && album.id == Self.id)
@@ -97,7 +97,9 @@ import Testing
       "https://open.spotify.com/intl-/album/AbCdEf0123456789xyzXYZ",
       "https://open.spotify.com/intl-d/album/AbCdEf0123456789xyzXYZ",
       "https://open.spotify.com/intl-deu/album/AbCdEf0123456789xyzXYZ",
-      "https://open.spotify.com/intl-pt-BRA/album/AbCdEf0123456789xyzXYZ",
+      "https://open.spotify.com/intl-pt-BRAZ/album/AbCdEf0123456789xyzXYZ",
+      "https://open.spotify.com/intl-es-4/album/AbCdEf0123456789xyzXYZ",
+      "https://open.spotify.com/intl-es-41!/album/AbCdEf0123456789xyzXYZ",
       "https://open.spotify.com/intl-xx/track/AbCdEf0123456789xyzXYZ",
       "https://open.spotify.com/intl-de/intl-fr/album/AbCdEf0123456789xyzXYZ",
       "https://open.spotify.com/intl-de/AbCdEf0123456789xyzXYZ",

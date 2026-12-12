@@ -349,10 +349,16 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// (`AudioHandback`).
   public var onSleepTimerStop: (@MainActor () -> Void)?
 
-  /// The timer ran out (`.minutes`): pause. It only counts as a stop if the story was playing.
+  /// The timer ran out (`.minutes`): pause. It only counts as a stop if the story was playing,
+  /// decided inside the command queue: behind a load in progress (an auto-advance) the new story
+  /// is what plays by then, and behind a user's pause that was already queued nothing plays.
   private func sleepTimerFired() async {
-    let wasPlaying = isPlaying
-    await pause()
+    holdEpoch += 1
+    let wasPlaying = await enqueue {
+      let playing = self.isPlaying
+      await self.doPause()
+      return playing
+    }.value
     if wasPlaying { onSleepTimerStop?() }
   }
 
