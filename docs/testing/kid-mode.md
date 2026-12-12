@@ -4,10 +4,13 @@ Logic is unit tested in MWPKit (`KidModeStateTests`: the gate on enter and exit,
 place and its sync op; `KidModeFlowTests`: a paused or playing story on entering and leaving,
 with the saved places and queued sync ops checked per profile; `KidScreenModelTests`: the big
 story, the next tiles, the empty library). The UI tests in `SmokeTests` (`testKidMode...`) drive the screen, the
-hold and the Dynamic Type case on a simulator. XCUITest cannot hold two fingers, so they check
-that ONE finger does not leave (a real press) and run the same recognizer with one finger under
-the DEBUG `-KidModeOneFingerHold` for the leave. This run checks what they can't: real hands (the
-two-finger hold itself), real audio, VoiceOver and a speaker.
+hold and the Dynamic Type case on a simulator. XCUITest has no public multi-finger hold, so they
+check that ONE finger does not leave (a real press), drive two fingers through a small helper over
+XCUITest's private event synthesizer (`MultiTouch`: two fingers leave; one for 1 s, a lift at 1 s
+and three fingers do not), and run the recognizer with one finger under the DEBUG
+`-KidModeOneFingerHold` where a test only needs to leave. The synthesizer cannot land fingers one
+after another, so this run checks what the tests can't: real hands, fingers landing at different
+moments, real audio, VoiceOver and a speaker.
 
 Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid mode.
 
@@ -53,6 +56,10 @@ Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid
    earlier listeners are back. Lifting either finger before 2 s, or dragging them well away
    (about 20 pt), cancels: the line disappears and kid mode stays on. A child gripping the
    phone with a thumb on the lock does not leave.
+   The fingers need not land together: put one down, then the second a moment later (try about
+   0.1 s, 0.3 s and 0.5 s apart). The line starts when the second lands and 2 s after that it
+   leaves. A third finger landing at any time during the hold cancels it, and a hand flat on the
+   corner (three or more fingers) never leaves.
 3. A story that is **playing** keeps playing with the child still its listener, whoever the
    grown-ups had chosen (or nobody): "Who's listening?" does not open. This covers **that story
    only**: when it ends and the next one starts, or on Next or Previous (Now Playing, lock

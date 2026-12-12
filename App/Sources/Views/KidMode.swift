@@ -14,6 +14,8 @@ struct KidModeView: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
   @Environment(\.horizontalSizeClass) private var sizeClass
+  /// The pinned lock corner's height with its padding, so the engine notice sits below it.
+  @State private var lockInset: CGFloat = 76
 
   private var isWide: Bool { sizeClass == .regular }
 
@@ -50,10 +52,11 @@ struct KidModeView: View {
       .padding(.vertical, 6)
       .frame(maxWidth: isWide ? 800 : 520)
       .frame(maxWidth: .infinity)
+      .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { lockInset = $0 }
     }
     .background(palette.bg.ignoresSafeArea())
-    // Below the pinned lock corner.
-    .engineNotice(topPadding: 72)
+    // Below the pinned lock corner, whatever its height.
+    .engineNotice(topPadding: lockInset + 4)
     .accessibilityIdentifier("kid.screen")
   }
 
@@ -308,7 +311,8 @@ private struct KidLockCorner: View {
     }
     .foregroundStyle(palette.ink)
     .padding(.horizontal, 16)
-    .frame(minWidth: min(minWidth, 176), minHeight: min(minHeight, 88))
+    // At least 132 x 64 at every text size (a smaller size scales the metrics below that).
+    .frame(minWidth: min(max(132, minWidth), 176), minHeight: min(max(64, minHeight), 88))
     .background(Capsule().fill(palette.surface))
     .overlay {
       if let start = hold?.pressStart {

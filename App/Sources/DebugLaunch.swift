@@ -21,7 +21,9 @@
   /// - `-KidModeAskToLeave`: with `-KidMode`, the kid screen asks "Leave kid mode?" as soon as it
   ///   shows, as VoiceOver's "Leave kid mode" action does.
   /// - `-KidModeOneFingerHold`: with `-KidMode`, the lock corner takes a hold of ONE finger instead
-  ///   of two (the same recognizer, hooks and gate), since a UI test cannot press with two.
+  ///   of two (the same recognizer, hooks and gate), so the many UI tests that only need to leave
+  ///   kid mode can use a plain `press(forDuration:)`. The two-finger hold itself is driven by
+  ///   `MultiTouch` in the UI tests.
   /// - `-SimulateStoreFailure`: the first attempt to open the family store fails (Retry works).
   /// - `-PairLink <mwp://pair?…>`: opens Family → Connect with that link, as if it had been
   ///   opened from outside. Under `-UITestFixture` the grown-up check is skipped and Join is

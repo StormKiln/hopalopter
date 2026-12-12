@@ -105,8 +105,9 @@ extension View {
 
   /// The same target for a hold that takes `fingers` fingers together (kid mode's exit: two, so a
   /// child gripping the phone or copying a parent with one finger does not leave). SwiftUI has no
-  /// multi-touch long press, so a `UILongPressGestureRecognizer` over the view reports to the
-  /// same hooks (`setPressing`, `completeHold`): the progress line, the gate, the announcements
+  /// multi-touch long press, and `UILongPressGestureRecognizer` wants every finger down together,
+  /// so `GrownUpHoldRecognizer` (fingers may land at any time) over the view reports to the same
+  /// hooks (`setPressing`, `completeHold`): the progress line, the gate, the announcements
   /// and `onUnlocked` are the shared check's. Fewer fingers than that, lifting one early or
   /// drifting too far does nothing and shows no progress. The view needs a frame the fingers fit.
   func grownUpHoldTarget(fingers: Int) -> some View {
@@ -221,14 +222,25 @@ private struct GrownUpHoldTarget: ViewModifier {
   }
 }
 
-/// A recognizer for the hold. `UILongPressGestureRecognizer` reports nothing until the hold is
-/// complete, but the progress line needs to know when the fingers went down, so this reports that
-/// itself: pressing from the moment all the fingers are down until any one lifts, the fingers
-/// drift too far, or the hold completes.
+/// The recognizer for a hold of several fingers. Not a `UILongPressGestureRecognizer`: that needs
+/// every finger down within a fraction of a second of the first (a parent's two fingers land
+/// 100 ms or more apart and it never began). This one takes the fingers whenever they come:
+/// - it stays possible until `fingers` touches are down, and only then starts its own clock (so a
+///   single finger never starts it) and reports pressing for the progress line;
+/// - it fails, clearing pressing, on a touch beyond the count (a third finger, a child's grip),
+///   on any finger lifting, on any finger drifting past `allowableMovement` from where it
+///   landed, and when the system cancels the touches;
+/// - when the clock runs out with the fingers still there it ends (recognized) and the action
+///   runs once, with pressing already cleared.
 @MainActor
-final class GrownUpHoldRecognizer: UILongPressGestureRecognizer {
+final class GrownUpHoldRecognizer: UIGestureRecognizer {
   /// True when all the fingers are down, false when that ends.
   var onPressingChanged: ((Bool) -> Void)?
+  private(set) var fingers = 1
+  private(set) var minimumDuration: TimeInterval = 2
+  private(set) var allowableMovement: CGFloat = 10
+  private var landed: [ObjectIdentifier: CGPoint] = [:]
+  private var clock: Task<Void, Never>?
   private var pressing = false
 
   /// The recognizer for `gesture`: its fingers, duration and allowable movement.
@@ -236,9 +248,9 @@ final class GrownUpHoldRecognizer: UILongPressGestureRecognizer {
     _ gesture: GrownUpHoldGesture, target: Any?, action: Selector?
   ) -> GrownUpHoldRecognizer {
     let recognizer = GrownUpHoldRecognizer(target: target, action: action)
-    recognizer.numberOfTouchesRequired = gesture.fingers
-    recognizer.minimumPressDuration = gesture.minimumDuration
-    recognizer.allowableMovement = gesture.allowableMovement
+    recognizer.fingers = gesture.fingers
+    recognizer.minimumDuration = gesture.minimumDuration
+    recognizer.allowableMovement = CGFloat(gesture.allowableMovement)
     return recognizer
   }
 
@@ -251,34 +263,56 @@ final class GrownUpHoldRecognizer: UILongPressGestureRecognizer {
     onPressingChanged?(value)
   }
 
+  private func fail() {
+    clock?.cancel()
+    clock = nil
+    setPressing(false)
+    if state == .possible { state = .failed }
+  }
+
+  private func startClock() {
+    setPressing(true)
+    clock = Task { [weak self, minimumDuration] in
+      do { try await Task.sleep(for: .seconds(minimumDuration)) } catch { return }
+      guard let self, self.state == .possible else { return }
+      self.clock = nil
+      self.state = .ended
+    }
+  }
+
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-    super.touchesBegan(touches, with: event)
-    if numberOfTouches == numberOfTouchesRequired, state == .possible { setPressing(true) }
+    guard state == .possible else { return }
+    for touch in touches { landed[ObjectIdentifier(touch)] = touch.location(in: nil) }
+    if landed.count > fingers {
+      fail()
+    } else if landed.count == fingers, clock == nil {
+      startClock()
+    }
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-    super.touchesMoved(touches, with: event)
-    if state == .failed || state == .cancelled { setPressing(false) }
+    guard state == .possible else { return }
+    for touch in touches {
+      guard let start = landed[ObjectIdentifier(touch)] else { continue }
+      let now = touch.location(in: nil)
+      if hypot(now.x - start.x, now.y - start.y) > allowableMovement { fail() }
+    }
   }
 
-  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-    super.touchesEnded(touches, with: event)
-    setPressing(false)
-  }
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { fail() }
 
-  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-    super.touchesCancelled(touches, with: event)
-    setPressing(false)
-  }
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { fail() }
 
   override func reset() {
-    super.reset()
+    clock?.cancel()
+    clock = nil
+    landed.removeAll()
     setPressing(false)
   }
 }
 
 /// A clear view over the target that holds a `GrownUpHoldRecognizer`. VoiceOver skips it (the
-/// target has its own element and the "Leave kid mode" style action).
+/// target has its own element and action).
 private struct MultiFingerHold: UIViewRepresentable {
   let gesture: GrownUpHoldGesture
   let setPressing: @MainActor (Bool) -> Void
@@ -310,8 +344,8 @@ private struct MultiFingerHold: UIViewRepresentable {
     var completeHold: @MainActor () -> Void = {}
 
     @objc func held(_ recognizer: GrownUpHoldRecognizer) {
-      // Called when the hold has gone on long enough (and, harmlessly, as it changes or ends).
-      guard recognizer.state == .began else { return }
+      // Called once, when the hold has gone on long enough.
+      guard recognizer.state == .ended else { return }
       recognizer.endPress()
       completeHold()
     }

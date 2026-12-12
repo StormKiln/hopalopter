@@ -68,8 +68,8 @@ app-build-release: app-generate $(if $(filter 1,$(RELEASE_REQUIRE_HOSTS)),config
 	if [ -n "$$found" ]; then echo "Release app bundles dev content: $$found" >&2; exit 1; fi
 	@if grep -q DevContentEndpointProvider "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
 		echo "Release app links DevContentEndpointProvider" >&2; exit 1; fi
-	@if grep -q -e DebugFakeSpeechRecognizer -e FakeSpeechHold -e RouteDebugLog -e nowplaying.routes.invoked -e SeedFavourites -e SeedProfiles "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
-		echo "Release app links DEBUG-only test hooks (fake speech recogniser, route probe or seed arguments)" >&2; exit 1; fi
+	@if grep -q -e DebugFakeSpeechRecognizer -e FakeSpeechHold -e RouteDebugLog -e nowplaying.routes.invoked -e SeedFavourites -e SeedProfiles -e KidModeOneFingerHold -e KidModeAskToLeave "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
+		echo "Release app links DEBUG-only test hooks (fake speech recogniser, route probe, seed or kid-mode arguments)" >&2; exit 1; fi
 	@scripts/check-plist-keys.sh "$(APP_RELEASE_PRODUCT)/Info.plist" $(VOICE_PLIST_KEYS)
 	@if /usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity' "$(APP_RELEASE_PRODUCT)/Info.plist" >/dev/null 2>&1; then \
 		echo "Release Info.plist carries NSAppTransportSecurity (Debug only)" >&2; exit 1; fi
@@ -131,7 +131,7 @@ app-test-repeat: app-generate app-uitestfixture app-sim-info
 # The mini player UI tests on an iPad simulator (the split layout's floating card):
 #   make app-test-ipad [IPAD_SIM="iPad Air 11-inch (M4)"] [SIM_OS=27.2]
 # The rest of the suite drives the iPhone tab bar, so app-test stays on SIM.
-IPAD_TESTS := SmokeTests/testMiniPlayerStaysOnAPushedCollection SmokeTests/testLastRowClearsTheMiniPlayerCardOnIPad SmokeTests/testMiniPlayerCardStaysClearOfTheSidebarOnIPad SmokeTests/testShowSidebarInANarrowWindowOnIPad SmokeTests/testKidModeAccessibilityAudit SmokeTests/testKidModeStartsFromFamilyAndLeavesOnlyWithTheHold SmokeTests/testKidModeOneFingerHoldDoesNotLeave
+IPAD_TESTS := SmokeTests/testMiniPlayerStaysOnAPushedCollection SmokeTests/testLastRowClearsTheMiniPlayerCardOnIPad SmokeTests/testMiniPlayerCardStaysClearOfTheSidebarOnIPad SmokeTests/testShowSidebarInANarrowWindowOnIPad SmokeTests/testKidModeAccessibilityAudit SmokeTests/testKidModeStartsFromFamilyAndLeavesOnlyWithTheHold SmokeTests/testKidModeOneFingerHoldDoesNotLeave SmokeTests/testKidModeTwoFingersLeave SmokeTests/testKidModeTwoFingersHeldShortOrBrokenDoNotLeave
 app-test-ipad: app-generate app-uitestfixture
 	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(IPAD_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) $(APP_TEST_FLAGS) $(addprefix -only-testing:MagicWoodsPlayerUITests/,$(IPAD_TESTS))
 
