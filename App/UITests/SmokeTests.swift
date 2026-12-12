@@ -632,7 +632,10 @@ final class SmokeTests: XCTestCase {
         // leaves the page behind it showing at the edges, its text cut by the sheet ("…orner",
         // "Zero KB"), and the audit reports that as "Potentially inaccessible text" with no
         // element, so it can't be placed in or out of the region. It is on main as well.
-        if visible != nil, element == nil { return true }
+        // iPad only: an iPhone sheet covers the page, so there it is still reported.
+        if visible != nil, element == nil, UIDevice.current.userInterfaceIdiom == .pad {
+          return true
+        }
         let label = element?.label ?? ""
         let type = issue.auditType
         let isEmoji =
