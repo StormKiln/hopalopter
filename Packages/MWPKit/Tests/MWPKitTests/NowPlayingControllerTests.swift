@@ -135,8 +135,10 @@ func testImage() -> PlatformImage {
     await rig.play()
     let base = rig.sink.writes
 
-    // Normal playback: position and wall time advance together.
-    for i in 1...4 {
+    // Normal playback: position and wall time advance together. The system extrapolates the
+    // elapsed time itself, so a minute of ticks publishes nothing (battery, #116).
+    #expect(NowPlayingController.driftInterval == 60)
+    for i in 1...59 {
       rig.clock.t += 1
       await rig.h.send(.time(Double(i)))
       rig.controller.refresh()
@@ -145,17 +147,17 @@ func testImage() -> PlatformImage {
 
     // Reaching the drift interval republishes.
     rig.clock.t += 1
-    await rig.h.send(.time(5))
+    await rig.h.send(.time(60))
     rig.controller.refresh()
     #expect(rig.sink.writes == base + 1)
-    #expect(rig.sink.double(MPNowPlayingInfoPropertyElapsedPlaybackTime) == 5)
+    #expect(rig.sink.double(MPNowPlayingInfoPropertyElapsedPlaybackTime) == 60)
 
     // A jump is a seek: republished at once.
     rig.clock.t += 1
-    await rig.h.engine.seek(to: 200)
+    await rig.h.engine.seek(to: 300)
     rig.controller.refresh()
     #expect(rig.sink.writes == base + 2)
-    #expect(rig.sink.double(MPNowPlayingInfoPropertyElapsedPlaybackTime) == 200)
+    #expect(rig.sink.double(MPNowPlayingInfoPropertyElapsedPlaybackTime) == 300)
   }
 
   @Test func artworkArrivesLaterWithoutBlocking() async throws {

@@ -21,6 +21,9 @@ public protocol FamilyStore: Sendable {
   func upsert(_ p: Profile) async throws
   func progress(profileId: String, episodeId: String) async throws -> EpisodeProgress?
   func upsert(_ p: EpisodeProgress) async throws
+  /// Each place merged as `upsert(_:)` would one by one; a persistent store writes them in one
+  /// transaction (the recorder saves every listener's place at once).
+  func upsert(_ ps: [EpisodeProgress]) async throws
   func state(profileId: String) async throws -> ProfileState?
   func upsert(_ s: ProfileState) async throws
   /// The stored heart for one story, including a cleared one (`isFavourite == false`).
@@ -36,6 +39,10 @@ public protocol FamilyStore: Sendable {
 }
 
 extension FamilyStore {
+  public func upsert(_ ps: [EpisodeProgress]) async throws {
+    for p in ps { try await upsert(p) }
+  }
+
   /// Applies a remote or replayed `SyncOp` through the store's merge rules, so applying the
   /// same op twice is a no-op and an older op never overwrites a newer local write.
   /// The store never touches an outbox: applied ops are not re-queued.

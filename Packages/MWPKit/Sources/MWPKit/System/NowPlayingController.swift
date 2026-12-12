@@ -135,11 +135,14 @@ public enum RemoteCommandResult: Sendable, Equatable { case success, commandFail
 /// the remote commands to the engine.
 ///
 /// `refresh()` is cheap and idempotent: call it whenever engine state changes (`startObserving`
-/// does that). It republishes on a story, play/pause or rate change, on a seek, and otherwise
-/// only every `driftInterval` seconds, since the system extrapolates the elapsed time itself.
+/// does that). It republishes on a story, play/pause or rate change, on a seek (or the place
+/// drifting `seekTolerance` from the system's extrapolation), and otherwise only every
+/// `driftInterval` seconds, since the system extrapolates the elapsed time itself. Each publish is
+/// a message to the system's media server, so a playing story publishes about once a minute, not
+/// every few seconds (battery, #116).
 @MainActor public final class NowPlayingController {
   public static let skipInterval: Double = 15
-  public static let driftInterval: TimeInterval = 5
+  public static let driftInterval: TimeInterval = 60
   /// A position this far from where the system's extrapolation would be counts as a seek.
   static let seekTolerance: Double = 1.5
 

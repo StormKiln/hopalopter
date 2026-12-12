@@ -241,4 +241,38 @@ private func allOps(dev: String) -> [SyncOp] {
     try await box.acknowledge(through: 2, holding: [])
     #expect(try await box.pending(limit: 10).isEmpty)
   }
+
+  // MARK: Batches (one write for every listener's place)
+
+  private static func placeOp(_ profile: String, _ pos: Double, at: Double) -> SyncOp {
+    .progress(
+      EpisodeProgress(
+        profileId: profile, episodeId: "e1", positionSec: pos, updatedAt: t(at), deviceId: "d"))
+  }
+
+  @Test(arguments: outboxFactories)
+  func aBatchIsQueuedInOrderAndCompactedLikeSingleAppends(_ make: OutboxFactory) async throws {
+    let box = try make()
+    try await box.append(Self.placeOp("p1", 10, at: 1))  // 1, superseded below
+    try await box.append(stateOp(9))  // 2
+    try await box.append(contentsOf: [
+      Self.placeOp("p1", 30, at: 3), Self.placeOp("p2", 30, at: 3),
+    ])  // 3, 4
+    let pending = try await box.pending(limit: 10)
+    #expect(pending.map(\.seq) == [2, 3, 4])
+    #expect(
+      pending.map(\.op) == [
+        stateOp(9), Self.placeOp("p1", 30, at: 3), Self.placeOp("p2", 30, at: 3),
+      ])
+    // A later single append goes on numbering after the batch.
+    try await box.append(stateOp(10))
+    #expect(try await box.pending(limit: 10).map(\.seq) == [2, 3, 4, 5])
+  }
+
+  @Test(arguments: outboxFactories)
+  func anEmptyBatchQueuesNothing(_ make: OutboxFactory) async throws {
+    let box = try make()
+    try await box.append(contentsOf: [SyncOp]())
+    #expect(try await box.pending(limit: 10).isEmpty)
+  }
 }
