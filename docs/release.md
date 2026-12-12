@@ -62,7 +62,7 @@ data, plus the required-reason APIs the code really calls:
 
 | API | Category and reason | Where |
 |---|---|---|
-| `UserDefaults` | `UserDefaults` / `CA92.1` (the app's own settings) | `ListenerSelection`, `RemovedCollections`, `AppContainer` |
+| `UserDefaults` | `UserDefaults` / `CA92.1` (the app's own settings) | `ListenerSelection`, `KidModeState`, `RemovedCollections`, `AppContainer` |
 | `ProcessInfo.systemUptime` | `SystemBootTime` / `35F9.1` (time elapsed between events in the app) | `NowPlayingController`, `CastAudioPlayer` |
 
 Collected data is declared too: **Name** (profile names, which are children's names), **Device

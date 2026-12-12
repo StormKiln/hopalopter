@@ -13,6 +13,9 @@
   /// - `-StartScreen who|home|collection|nowplaying|stories|family`.
   /// - `-UITestFixture`: for UI tests. A fresh temporary store and the tiny `UITestContent`
   ///   library, Ivy and Theo created but nobody selected, and animations off.
+  /// - `-SeedKidModeRemoved`: with `-UITestFixture`, kid mode was on for a profile that no longer
+  ///   exists (written before the selection is created, as a relaunch would find it), so
+  ///   "Who's listening?" shows "The listener for kid mode was removed".
   /// - `-SimulateStoreFailure`: the first attempt to open the family store fails (Retry works).
   /// - `-PairLink <mwp://pair?…>`: opens Family → Connect with that link, as if it had been
   ///   opened from outside. Under `-UITestFixture` the grown-up check is skipped and Join is
@@ -47,6 +50,13 @@
 
     nonisolated static var isUITestFixture: Bool {
       ProcessInfo.processInfo.arguments.contains("-UITestFixture")
+    }
+
+    /// `-SeedKidModeRemoved`: called before `ListenerSelection` reads its defaults.
+    static func seedKidModeIfRequested(_ defaults: UserDefaults) {
+      guard isUITestFixture, ProcessInfo.processInfo.arguments.contains("-SeedKidModeRemoved")
+      else { return }
+      defaults.set("missing-id", forKey: KidModeState.defaultsKey)
     }
 
     static func apply(to app: AppContainer) async {

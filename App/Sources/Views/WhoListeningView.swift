@@ -23,6 +23,14 @@ struct WhoListeningView: View {
             .padding(.top, 18)
             .padding(.bottom, 6)
             .accessibilityAddTraits(.isHeader)
+          if app.selection.kidMode.removedNoticePending {
+            Text(KidModeState.removedMessage)
+              .font(.sans(17, .bold))
+              .foregroundStyle(palette.ink)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.bottom, 8)
+              .accessibilityIdentifier("who.kidModeRemoved")
+          }
           Text("Tap everyone who's here. Their places and story counts move together.")
             .font(.sans(17))
             .foregroundStyle(palette.inkSoft)
@@ -76,7 +84,10 @@ struct WhoListeningView: View {
     // In a sheet: can't be swiped away with nobody selected.
     .interactiveDismissDisabled(!who.canListen)
     .onAppear { app.beginChoosingListeners() }
-    .onDisappear { app.endChoosingListeners() }
+    .onDisappear {
+      app.selection.kidMode.acknowledgeRemoved()
+      app.endChoosingListeners()
+    }
     .sheet(isPresented: $addingProfile) {
       ProfileEditorView(mode: .add) { created in
         if let created, !who.isSelected(created.id) { who.toggle(created.id) }

@@ -26,6 +26,28 @@ final class SmokeTests: XCTestCase {
     listen.tap()
   }
 
+  /// Kid mode was on for a profile that no longer exists: "Who's listening?" opens with the
+  /// notice, closing it clears the notice, and a relaunch does not show it again.
+  func testKidModeRemovedNoticeShowsOnceThenIsGone() {
+    let first = launch(["-SeedKidModeRemoved"])
+    let notice = first.staticTexts["who.kidModeRemoved"]
+    XCTAssertTrue(notice.waitForExistence(timeout: 15), "the removal notice did not show")
+    XCTAssertEqual(notice.label, "The listener for kid mode was removed")
+    first.buttons["who.tile.Ivy"].tap()
+    let listen = first.buttons["who.listen"]
+    XCTAssertTrue(listen.isEnabled)
+    listen.tap()
+    XCTAssertTrue(
+      first.buttons["who.listen"].waitForNonExistence(timeout: 10), "Who's listening? stayed open")
+    XCTAssertFalse(notice.exists)
+    first.terminate()
+
+    let second = launch()
+    XCTAssertTrue(
+      second.buttons["who.tile.Ivy"].waitForExistence(timeout: 15), "Who's listening? did not appear")
+    XCTAssertFalse(second.staticTexts["who.kidModeRemoved"].exists, "the notice came back")
+  }
+
   /// Elements the audit reports for contrast but that are verified fine elsewhere, by screen.
   /// Each is a single accessibility element spanning text plus avatars, cover art or the
   /// invisible AirPlay picker: the audit averages the whole frame, so the pictures fail it.
