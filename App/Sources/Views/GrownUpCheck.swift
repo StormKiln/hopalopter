@@ -222,24 +222,20 @@ private struct GrownUpHoldTarget: ViewModifier {
   }
 }
 
-/// The recognizer for a hold of several fingers. Not a `UILongPressGestureRecognizer`: that needs
+/// The recognizer for a hold of several fingers, a thin adapter over `GrownUpHoldTracker` (which
+/// holds every decision, and is unit tested). Not a `UILongPressGestureRecognizer`: that needs
 /// every finger down within a fraction of a second of the first (a parent's two fingers land
-/// 100 ms or more apart and it never began). This one takes the fingers whenever they come:
-/// - it stays possible until `fingers` touches are down, and only then starts its own clock (so a
-///   single finger never starts it) and reports pressing for the progress line;
-/// - it fails, clearing pressing, on a touch beyond the count (a third finger, a child's grip),
-///   on any finger lifting, on any finger drifting past `allowableMovement` from where it
-///   landed, and when the system cancels the touches;
-/// - when the clock runs out with the fingers still there it ends (recognized) and the action
-///   runs once, with pressing already cleared.
+/// 100 ms or more apart and it never began). This one forwards touches to the tracker whenever
+/// they come and maps what it says:
+/// - `.pressing`: report pressing for the progress line and start the clock (`Task.sleep`);
+/// - `.failed`: clear pressing and fail the recognizer;
+/// - `.completed` (the clock asked the tracker after the duration): the recognizer ends, and
+///   the action runs once with pressing already cleared.
 @MainActor
 final class GrownUpHoldRecognizer: UIGestureRecognizer {
   /// True when all the fingers are down, false when that ends.
   var onPressingChanged: ((Bool) -> Void)?
-  private(set) var fingers = 1
-  private(set) var minimumDuration: TimeInterval = 2
-  private(set) var allowableMovement: CGFloat = 10
-  private var landed: [ObjectIdentifier: CGPoint] = [:]
+  private var tracker = GrownUpHoldTracker(gesture: GrownUpHoldGesture(duration: 2))
   private var clock: Task<Void, Never>?
   private var pressing = false
 
@@ -248,9 +244,7 @@ final class GrownUpHoldRecognizer: UIGestureRecognizer {
     _ gesture: GrownUpHoldGesture, target: Any?, action: Selector?
   ) -> GrownUpHoldRecognizer {
     let recognizer = GrownUpHoldRecognizer(target: target, action: action)
-    recognizer.fingers = gesture.fingers
-    recognizer.minimumDuration = gesture.minimumDuration
-    recognizer.allowableMovement = CGFloat(gesture.allowableMovement)
+    recognizer.tracker = GrownUpHoldTracker(gesture: gesture)
     return recognizer
   }
 
@@ -263,51 +257,78 @@ final class GrownUpHoldRecognizer: UIGestureRecognizer {
     onPressingChanged?(value)
   }
 
-  private func fail() {
+  private func stopClock() {
     clock?.cancel()
     clock = nil
-    setPressing(false)
-    if state == .possible { state = .failed }
   }
 
   private func startClock() {
-    setPressing(true)
-    clock = Task { [weak self, minimumDuration] in
-      do { try await Task.sleep(for: .seconds(minimumDuration)) } catch { return }
-      guard let self, self.state == .possible else { return }
+    guard clock == nil else { return }
+    let duration = tracker.gesture.minimumDuration
+    clock = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+      guard let self else { return }
       self.clock = nil
-      self.state = .ended
+      self.apply(self.tracker.tick(time: ProcessInfo.processInfo.systemUptime))
     }
   }
 
-  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+  /// Maps the tracker's phase onto the recognizer, pressing and the clock.
+  private func apply(_ phase: GrownUpHoldTracker.Phase) {
     guard state == .possible else { return }
-    for touch in touches { landed[ObjectIdentifier(touch)] = touch.location(in: nil) }
-    if landed.count > fingers {
-      fail()
-    } else if landed.count == fingers, clock == nil {
+    switch phase {
+    case .waiting: break
+    case .pressing:
+      setPressing(true)
       startClock()
+    case .failed:
+      stopClock()
+      setPressing(false)
+      state = .failed
+    case .completed:
+      stopClock()
+      state = .ended
+    }
+  }
+
+  // `touch.timestamp` and `systemUptime` share a clock, which the tracker only differences.
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    for touch in touches {
+      apply(
+        tracker.touchDown(
+          id: ObjectIdentifier(touch).hashValue, at: touch.location(in: nil),
+          time: touch.timestamp))
     }
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-    guard state == .possible else { return }
     for touch in touches {
-      guard let start = landed[ObjectIdentifier(touch)] else { continue }
-      let now = touch.location(in: nil)
-      if hypot(now.x - start.x, now.y - start.y) > allowableMovement { fail() }
+      apply(
+        tracker.touchMoved(
+          id: ObjectIdentifier(touch).hashValue, to: touch.location(in: nil),
+          time: touch.timestamp))
     }
   }
 
-  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { fail() }
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+    for touch in touches {
+      apply(tracker.touchUp(id: ObjectIdentifier(touch).hashValue, time: touch.timestamp))
+    }
+    // After the hold completed the tracker stays completed; release only clears the display.
+    stopClock()
+    setPressing(false)
+  }
 
-  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { fail() }
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+    apply(tracker.cancelled())
+    stopClock()
+    setPressing(false)
+  }
 
   override func reset() {
-    clock?.cancel()
-    clock = nil
-    landed.removeAll()
+    stopClock()
     setPressing(false)
+    tracker = GrownUpHoldTracker(gesture: tracker.gesture)
   }
 }
 

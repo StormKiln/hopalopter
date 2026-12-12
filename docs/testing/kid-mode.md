@@ -9,8 +9,10 @@ check that ONE finger does not leave (a real press), drive two fingers through a
 XCUITest's private event synthesizer (`MultiTouch`: two fingers leave; one for 1 s, a lift at 1 s
 and three fingers do not), and run the recognizer with one finger under the DEBUG
 `-KidModeOneFingerHold` where a test only needs to leave. The synthesizer cannot land fingers one
-after another, so this run checks what the tests can't: real hands, fingers landing at different
-moments, real audio, VoiceOver and a speaker.
+after another, so the rules for that (`GrownUpHoldTracker`: fingers landing 0.08 to 1.5 s apart, a
+third finger, a lift, drift, a cancel) are unit tested in MWPKit, and this run checks what the
+tests can't: real hands, fingers landing at different moments, real audio, VoiceOver and a
+speaker.
 
 Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid mode.
 

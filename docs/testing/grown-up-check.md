@@ -13,9 +13,11 @@ Control action and the announcements. The press itself is taken by the card (or 
 corner) through `grownUpHoldTarget()`, which uses `onLongPressGesture` with a small
 `maximumDistance`; the modifier puts no gesture on the page, so a scroll view's content is never
 held back. The kid lock corner uses `grownUpHoldTarget(fingers: 2)`: a
-`UILongPressGestureRecognizer` over it (SwiftUI has no multi-touch long press) that drives the
+recognizer over it (SwiftUI has no multi-touch long press) that drives the
 same hooks, so the line, the gate, the announcements and `onUnlocked` are the same; only leaving
-kid mode takes two fingers. `GrownUpCard` is a presentation of the state (lock icon,
+kid mode takes two fingers. The recognizer (`GrownUpHoldRecognizer`, fingers may land at any
+moment) only forwards touches to `GrownUpHoldTracker` in MWPKit, which holds the decisions.
+`GrownUpCard` is a presentation of the state (lock icon,
 wording, Lock) and `GrownUpProgressLine` the progress; a screen can draw its own from the
 `\.grownUpHold` environment value. Each guarded thing owns its own gate. Family (2 seconds to hold, 5
 minutes unlocked), kid mode's lock corner and the "kid mode was removed" notice use it.
