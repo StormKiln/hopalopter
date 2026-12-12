@@ -240,7 +240,7 @@ import os
     who = WhoListeningModel(profiles: profiles, selection: selection)
     home = HomeModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, favourites: favourites,
-      selection: selection)
+      selection: selection, defaults: defaults)
     search = SearchModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
     voice = VoiceSearchModel(
@@ -257,6 +257,8 @@ import os
       endpoint: provider, catalog: catalog)
     audio.isPairing = { [weak self] in self?.isPairing ?? false }
     voice.isCarPlayActive = { [weak self] in self?.isCarPlayConnected ?? false }
+    // Any Cast session: a favourites list isn't followed on a speaker after a relaunch (#59).
+    home.isCasting = { [weak self] in self.map { $0.cast.state != .idle } ?? false }
     wireSync()
     wireCast()
   }
@@ -655,6 +657,18 @@ import os
     }
     holdEmptySelection = false
     await audio.play(episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
+  }
+
+  /// Play favourites: the selected listeners' hearts in library order, or shuffled once when the
+  /// toggle is on; stops after the last. With nobody selected it asks who's listening, as a story
+  /// does.
+  func playFavourites() async {
+    guard !isPairing else { return }
+    if !selection.selectedIds.isEmpty { holdEmptySelection = false }  // as `play(_:)`
+    let outcome = await home.playFavourites { [audio] ids, shuffled, listeners in
+      await audio.play(list: ids, shuffled: shuffled, listeners: listeners)
+    }
+    if outcome == .needsListeners { needsWhoListening = true }
   }
 
   /// The Continue card's Play: toggles when that story is already loaded.

@@ -33,7 +33,14 @@ final class SmokeTests: XCTestCase {
   /// (ink and inkSoft on every surface, and `TintPlan` on any cover tint).
   private static let contrastFalsePositives: [String: Set<String>] = [
     "Who's listening": ["Ivy", "Theo"],
-    "Home": ["1", "Test Tales", "1 season", "Collections"],
+    "Home": [
+      "1", "Test Tales", "1 season", "Collections",
+      // The Continue card's subtitle: inkSoft on the card's surface, 6.1:1 (ContrastTests pin
+      // 4.5:1 or better). Hosted CI reported it as "Contrast nearly passed" in run
+      // 48898238579 (artifact app-test-xcresult): the element screenshot shows dark green text
+      // on a near-white card, and the same label passed in the run before.
+      "Tests, season 1, story 1. 1 min",
+    ],
     "Collection": ["1 season"],
     "Now Playing": ["Ivy and Theo", "AirPlay"],
     // A big-cover tile is one element: the cover picture and the title under it.
@@ -77,6 +84,21 @@ final class SmokeTests: XCTestCase {
           return true
         }
         if type == .dynamicType, element?.identifier == "who.listen" { return true }
+        // Search, "Potentially inaccessible text" with no element (#98): the audit's text
+        // detection reports text it could not match to an accessibility element, and names none
+        // (nil element, empty label, no frame). It failed both attempts on hosted CI (run
+        // 48898238579) and about one fresh local run in four during one spell, and passed 12 of 12
+        // runs of the same build either side of it. The accessibility tree and the screenshot
+        // taken just before the audit were identical in failing and passing runs (every node and
+        // frame; pixels apart from the status bar clock), so nothing differs in the app.
+        // `assertSearchTextsAreExposed` checks, deterministically, what this heuristic estimates;
+        // the audit's own report is skipped, and logged, only when it names no element.
+        if type == .elementDetection, element == nil, screen == "Search" {
+          XCTContext.runActivity(
+            named: "[\(screen)] ignored: \(issue.compactDescription) (audit gave no element)"
+          ) { _ in }
+          return true
+        }
         // The last rows of a collection (with five stories, voice search needs the Doggie ones)
         // sit in the floating tab bar's blurred edge, and the audit calls their text fixed-size.
         // It is the same scaled font as the rows above.
@@ -116,6 +138,61 @@ final class SmokeTests: XCTestCase {
     }
   }
 
+  /// Waits until `element` has finished arriving: it exists, its frame is real (not the
+  /// `{inf, inf}` of an element mid-transition, nor empty) and has not moved (by more than a
+  /// point) for three polls. `waitForExistence` alone returns while a zoom or push transition is
+  /// still running, and a tap or a coordinate computed from the frame then lands where the element
+  /// no longer is (CI run 48899289212: the heart's frame was `{{inf, inf}, {0, 0}}` when tapped).
+  /// Not `isHittable`: on CI the mini player's title, whose frame was constant, never passed three
+  /// polls in a row of it (run 48921430490), and a tap goes to the frame regardless. The last
+  /// frames are in the failure.
+  @discardableResult
+  private func waitUntilSettled(
+    _ element: XCUIElement, timeout: TimeInterval = 10,
+    file: StaticString = #filePath, line: UInt = #line
+  ) -> CGRect {
+    func near(_ a: CGRect, _ b: CGRect) -> Bool {
+      abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.width - b.width) <= 1
+        && abs(a.height - b.height) <= 1
+    }
+    let deadline = Date().addingTimeInterval(timeout)
+    var last: CGRect?
+    var seen: [String] = []
+    var steady = 0
+    while Date() < deadline {
+      if element.exists {
+        let frame = element.frame
+        let real = !frame.isNull && !frame.isInfinite && !frame.isEmpty
+        seen.append("\(frame)")
+        if real {
+          steady = last.map { near($0, frame) } == true ? steady + 1 : 0
+          last = frame
+          if steady >= 3 { return frame }
+        } else {
+          steady = 0
+          last = nil
+        }
+      } else {
+        seen.append("(absent)")
+        steady = 0
+        last = nil
+      }
+      RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+    }
+    XCTFail(
+      "\(element) did not settle within \(timeout) s; last frames: \(seen.suffix(6))",
+      file: file, line: line)
+    return element.frame
+  }
+
+  /// Taps the mini player and waits until Now Playing has finished presenting.
+  private func presentNowPlaying(_ app: XCUIApplication) {
+    let mini = element(app, "mini.title")
+    waitUntilSettled(mini)
+    mini.tap()
+    waitUntilSettled(element(app, "nowplaying.title"))
+  }
+
   /// Waits until `element` is gone (e.g. the previous screen has finished fading out).
   private func waitForDisappearance(_ element: XCUIElement, timeout: TimeInterval = 10) {
     let gone = XCTNSPredicateExpectation(
@@ -142,19 +219,29 @@ final class SmokeTests: XCTestCase {
     let mini = element(app, "mini.title")
     XCTAssertTrue(mini.label.contains("The Lantern Path"), "mini player: \(mini.label)")
 
-    mini.tap()
+    presentNowPlaying(app)
     let title = element(app, "nowplaying.title")
-    XCTAssertTrue(title.waitForExistence(timeout: 5))
     XCTAssertEqual(title.label, "The Lantern Path")
+
+    // Let the story get well into its 30 s first. Reading the clock after Next takes a while on a
+    // slow runner (CI run 48899289212: 5 s from the tap to the title change, 3 s on the clock
+    // when read), so "restarted" is judged against where the first story had got to, not a fixed
+    // 2 s: a restart reads far less than that, a story that carried on reads at least as much.
+    let clock = element(app, "nowplaying.elapsed")
+    let advancedFirst = XCTNSPredicateExpectation(
+      predicate: NSPredicate(block: { _, _ in self.seconds(of: clock) >= 12 }), object: nil)
+    XCTAssertEqual(
+      XCTWaiter().wait(for: [advancedFirst], timeout: 25), .completed, "the first story did not play")
+    let before = seconds(of: clock)
 
     app.buttons["nowplaying.next"].tap()
     let changed = XCTNSPredicateExpectation(
       predicate: NSPredicate(format: "label == %@", "The Quiet Pond"), object: title)
     XCTAssertEqual(XCTWaiter().wait(for: [changed], timeout: 10), .completed)
 
-    // Next always starts the story at the beginning: read right when the title changes.
-    let first = seconds(of: element(app, "nowplaying.elapsed"))
-    XCTAssertLessThanOrEqual(first, 2, "next did not restart at 0:00")
+    // Next always starts the story at the beginning: read as soon as the title changes.
+    let first = seconds(of: clock)
+    XCTAssertLessThan(first, before, "next did not restart: \(before) s before, \(first) s after")
     XCTAssertEqual(app.buttons["nowplaying.play"].label, "Pause", "next left playback stopped")
 
     // ...and it keeps playing: the clock moves on.
@@ -204,8 +291,7 @@ final class SmokeTests: XCTestCase {
   private func openNowPlaying(_ app: XCUIApplication) {
     chooseListeners(app)
     startFirstStory(app)
-    element(app, "mini.title").tap()
-    XCTAssertTrue(element(app, "nowplaying.title").waitForExistence(timeout: 5))
+    presentNowPlaying(app)
   }
 
   /// The fixture stories last 30 s and playback moves on to the next one, so on a slow runner the
@@ -316,7 +402,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(mini.waitForExistence(timeout: 10))
     app.tabBars.buttons["Family"].tap()
     XCTAssertFalse(element(app, "collection.title").exists, "still on the collection")
-    mini.tap()
+    presentNowPlaying(app)
     pauseNowPlaying(app)
     let link = app.buttons["nowplaying.season"]
     XCTAssertTrue(link.waitForExistence(timeout: 5))
@@ -379,12 +465,15 @@ final class SmokeTests: XCTestCase {
   func testNowPlayingShowsTheStoryDescription() throws {
     let app = launch()
     openNowPlaying(app)
+    // The story is 30 s and the audit alone takes ~20 s on CI: by the time it was over the next
+    // story (one line of description, no More) was playing (run 48921430490, both attempts).
+    pauseNowPlaying(app)
     let text = element(app, "nowplaying.description.text")
     XCTAssertTrue(text.waitForExistence(timeout: 5), "no description on Now Playing")
     XCTAssertTrue(text.label.contains("glowing lantern"), text.label)
     try audit(app, "Now Playing")
 
-    let collapsed = text.frame.height
+    let collapsed = waitUntilSettled(text).height
     tapMoreLess(app, under: text, centered: true)
     let expanded = XCTNSPredicateExpectation(
       predicate: NSPredicate(block: { _, _ in text.frame.height > collapsed + 4 }), object: nil)
@@ -407,11 +496,19 @@ final class SmokeTests: XCTestCase {
     waitForDisappearance(text)
   }
 
-  /// Leaves Now Playing by swiping it down.
+  /// Leaves Now Playing by swiping it down. The swipe is only sent once the page has finished
+  /// presenting, and is sent again (twice at most) if the page is still up after a few seconds:
+  /// a swipe that arrives mid-transition is swallowed (CI run 48899289212).
   private func closeNowPlaying(_ app: XCUIApplication) {
     let title = element(app, "nowplaying.title")
-    title.swipeDown()
-    waitForDisappearance(title)
+    waitUntilSettled(title)
+    for _ in 1...3 {
+      title.swipeDown()
+      let gone = XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "exists == false"), object: title)
+      if XCTWaiter().wait(for: [gone], timeout: 4) == .completed { return }
+    }
+    XCTFail("Now Playing did not close after three swipes")
   }
 
   /// Hearting the playing story on Now Playing fills the heart (for both listeners) and puts it
@@ -422,7 +519,10 @@ final class SmokeTests: XCTestCase {
     chooseListeners(app)
     XCTAssertFalse(element(app, "home.favourites.header").exists, "Favourites shows with no hearts")
     startFirstStory(app)
-    element(app, "mini.title").tap()
+    // Stories are 30 s: a slow runner got to the second open of Now Playing after the first story
+    // had ended, and hearted the next one (run 48921430490: "the heart did not clear").
+    pauseFromMiniPlayer(app)
+    presentNowPlaying(app)
     let heart = app.buttons["nowplaying.heart"]
     XCTAssertTrue(heart.waitForExistence(timeout: 5), "Now Playing has no heart")
     XCTAssertEqual(heart.label, "Add to favourites")
@@ -446,7 +546,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(
       element(app, "home.favourites.tile.tests-s1-e01").exists, "the hearted story is not in it")
 
-    element(app, "mini.title").tap()
+    presentNowPlaying(app)
     XCTAssertTrue(heart.waitForExistence(timeout: 5))
     heart.tap()
     let cleared = XCTNSPredicateExpectation(
@@ -499,6 +599,51 @@ final class SmokeTests: XCTestCase {
     XCTAssertFalse(element(app, "mini.title").exists, "the heart started the story")
   }
 
+  /// Hearts two stories (the later one first), then Play favourites on Home plays the earlier one:
+  /// the list is in library order. The shuffle toggle changes what VoiceOver hears and is off to
+  /// begin with. The fixture stories last 30 s and the runner can be slow, so the test pauses
+  /// first and then reads which story is the playing one.
+  func testPlayFavouritesPlaysTheFirstFavouriteInLibraryOrder() {
+    let app = launch()
+    chooseListeners(app)
+    let collection = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test Tales'"))
+      .firstMatch
+    XCTAssertTrue(collection.waitForExistence(timeout: 10))
+    XCTAssertFalse(
+      element(app, "home.favourites.play").exists, "Play favourites shows with no hearts")
+    collection.tap()
+    for id in ["tests-s1-e03", "tests-s1-e02"] {
+      let heart = app.buttons["story.heart.\(id)"]
+      XCTAssertTrue(heart.waitForExistence(timeout: 10), "\(id) has no heart")
+      heart.tap()
+      let filled = XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "label == %@", "Remove from favourites"), object: heart)
+      XCTAssertEqual(XCTWaiter().wait(for: [filled], timeout: 5), .completed)
+    }
+    XCTAssertFalse(element(app, "mini.title").exists, "a heart started a story")
+
+    app.navigationBars.buttons.firstMatch.tap()
+    let play = app.buttons["home.favourites.play"]
+    XCTAssertTrue(play.waitForExistence(timeout: 5), "Home has no Play favourites")
+    XCTAssertEqual(play.label, "Play favourites, in order")
+    XCTAssertGreaterThanOrEqual(play.frame.height, 43.5, "Play favourites is under 44 pt")
+    let shuffle = element(app, "home.favourites.shuffle")  // a switch, since it is a toggle
+    XCTAssertTrue(shuffle.exists)
+    XCTAssertEqual(shuffle.value as? String, "Off")
+    shuffle.tap()
+    XCTAssertEqual(play.label, "Play favourites, shuffled")
+    XCTAssertEqual(shuffle.value as? String, "On")
+    shuffle.tap()
+    XCTAssertEqual(play.label, "Play favourites, in order")
+
+    play.tap()
+    XCTAssertTrue(element(app, "mini.title").waitForExistence(timeout: 10))
+    pauseFromMiniPlayer(app)
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(
+      mini.label.contains("The Quiet Pond"), "Play favourites started: \(mini.label)")
+  }
+
   /// "Elapsed 0:07" -> 7.
   private func seconds(of elapsed: XCUIElement) -> Int {
     let clock = elapsed.label.replacingOccurrences(of: "Elapsed ", with: "")
@@ -529,7 +674,7 @@ final class SmokeTests: XCTestCase {
     app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Story 1'")).firstMatch.tap()
     let mini = element(app, "mini.title")
     XCTAssertTrue(mini.waitForExistence(timeout: 10))
-    mini.tap()
+    presentNowPlaying(app)
     XCTAssertTrue(app.buttons["nowplaying.next"].waitForExistence(timeout: 5))
     XCTAssertTrue(element(app, "nowplaying.elapsed").exists)
     try audit(app, "Now Playing")
@@ -541,6 +686,23 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(field.waitForExistence(timeout: 10), "Home has no search field")
     field.tap()
     field.typeText(text)
+  }
+
+  /// Every text Search draws is an accessibility element with its words (the property the
+  /// audit's "Potentially inaccessible text" tries to estimate from a screenshot): the query in
+  /// the field, the section header and count, the row's title, place and length, and its
+  /// description.
+  private func assertSearchTextsAreExposed(_ app: XCUIApplication, query: String) {
+    XCTAssertEqual(
+      element(app, "search.field").value as? String, query, "the query is not the field's value")
+    XCTAssertTrue(app.staticTexts["Stories"].exists, "no Stories header")
+    XCTAssertTrue(app.staticTexts["1 found"].exists, "no result count")
+    let row = element(app, "search.result.tests-s1-e02")
+    for words in ["The Quiet Pond", "Tests, season 1, story 2", "1 min"] {
+      XCTAssertTrue(row.label.contains(words), "the row's label lacks '\(words)': \(row.label)")
+    }
+    XCTAssertTrue(
+      element(app, "search.description.tests-s1-e02.text").exists, "the description is not exposed")
   }
 
   /// Typing finds a story whatever the case, order or punctuation; tapping it plays it, like
@@ -560,6 +722,7 @@ final class SmokeTests: XCTestCase {
     // The audit also reads the system keyboard (its predictions bar has unlabelled buttons).
     app.keyboards.buttons.matching(NSPredicate(format: "label ==[c] 'search'")).firstMatch.tap()
     waitForDisappearance(app.keyboards.firstMatch)
+    assertSearchTextsAreExposed(app, query: "POND, the quiet")
     try audit(app, "Search")
 
     result.tap()
@@ -592,7 +755,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(mini.waitForExistence(timeout: 10))
     // Pause at once, so the clock read below is where the story started, not where it got to.
     app.buttons["Pause"].tap()
-    mini.tap()
+    presentNowPlaying(app)
     let elapsed = element(app, "nowplaying.elapsed")
     XCTAssertTrue(elapsed.waitForExistence(timeout: 5))
     let place = seconds(of: elapsed)
@@ -604,7 +767,9 @@ final class SmokeTests: XCTestCase {
   private func tapMoreLess(
     _ app: XCUIApplication, under text: XCUIElement, centered: Bool = false
   ) {
-    let frame = text.frame
+    // The text may still be arriving (a push or zoom transition, a layout pass after the audit):
+    // a position taken from a moving frame misses the control.
+    let frame = waitUntilSettled(text)
     app.coordinate(withNormalizedOffset: .zero)
       .withOffset(CGVector(dx: centered ? frame.midX : frame.minX + 16, dy: frame.maxY + 14)).tap()
   }
@@ -624,7 +789,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(text.label.contains("Jerome the bat"), text.label)
     XCTAssertFalse(element(app, "search.result.tests-s1-e02").exists)
 
-    let collapsed = text.frame.height
+    let collapsed = waitUntilSettled(text).height
     tapMoreLess(app, under: text)
     let expanded = XCTNSPredicateExpectation(
       predicate: NSPredicate(block: { _, _ in text.frame.height > collapsed + 4 }), object: nil)
@@ -658,7 +823,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(element(app, "story.description.tests-s1-e02.text").exists)
     XCTAssertFalse(element(app, "story.description.tests-s1-e03.text").exists, "no description")
 
-    let collapsed = long.frame.height
+    let collapsed = waitUntilSettled(long).height
     tapMoreLess(app, under: long)
     let expanded = XCTNSPredicateExpectation(
       predicate: NSPredicate(block: { _, _ in long.frame.height > collapsed + 4 }), object: nil)
@@ -797,7 +962,7 @@ final class SmokeTests: XCTestCase {
     listen.tap()
 
     startFirstStory(app)
-    element(app, "mini.title").tap()
+    presentNowPlaying(app)
     let play = app.buttons["nowplaying.play"]
     XCTAssertTrue(play.waitForExistence(timeout: 5))
     XCTAssertTrue(play.isHittable, "Play is clipped at the largest text size")
@@ -824,14 +989,15 @@ final class SmokeTests: XCTestCase {
   }
 
   /// At the largest text size the heart is still on Now Playing, whole inside the window, and
-  /// a tap on it hearts the story. (Kept apart from the test above, which fails on Play.)
+  /// a tap on it hearts the story, and Home's Play favourites and Shuffle are reachable. (Kept
+  /// apart from the test above, which fails on Play.)
   func testLargeDynamicTypeKeepsTheNowPlayingHeartHittable() {
     let app = launch([
       "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
     ])
     chooseListeners(app)
     startFirstStory(app)
-    element(app, "mini.title").tap()
+    presentNowPlaying(app)
     let heart = app.buttons["nowplaying.heart"]
     XCTAssertTrue(heart.waitForExistence(timeout: 5), "Now Playing has no heart")
     XCTAssertTrue(heart.isHittable, "the heart is clipped at the largest text size")
@@ -842,6 +1008,20 @@ final class SmokeTests: XCTestCase {
       predicate: NSPredicate(format: "label == %@", "Remove from favourites"), object: heart)
     XCTAssertEqual(
       XCTWaiter().wait(for: [filled], timeout: 5), .completed, "the heart did not fill")
+
+    // The Favourites row's Play favourites and Shuffle are whole and hittable on Home.
+    closeNowPlaying(app)
+    let screen = app.windows.firstMatch.frame
+    for id in ["home.favourites.play", "home.favourites.shuffle"] {
+      let button = element(app, id)
+      var swipes = 0
+      func isWhole() -> Bool { button.exists && button.isHittable && screen.contains(button.frame) }
+      while !isWhole(), swipes < 6 {
+        app.swipeUp()
+        swipes += 1
+      }
+      XCTAssertTrue(isWhole(), "\(id) cannot be reached at the largest text size")
+    }
   }
 
   /// A family store that can't be opened blocks the app with an explanation and Retry
