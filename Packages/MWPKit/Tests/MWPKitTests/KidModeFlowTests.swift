@@ -70,8 +70,8 @@ import Testing
 
     let outcome = try #require(
       await KidModeFlow.enter(profileId: b, gate: open, selection: s, engine: h.engine))
-    #expect(!outcome.holdListeners)
-    await settle(s, h, hold: outcome.holdListeners)
+    #expect(outcome.heldStoryId == nil)
+    await settle(s, h, hold: outcome.holds(loadedStory: h.engine.current?.id))
 
     #expect(h.engine.current == nil)  // unloaded: the child's own Continue shows
     #expect(h.engine.listeners == [b])
@@ -92,9 +92,9 @@ import Testing
     let before = try await ops(h, a)
 
     let outcome = try #require(await KidModeFlow.leave(gate: open, selection: s, engine: h.engine))
-    #expect(!outcome.holdListeners)
+    #expect(outcome.heldStoryId == nil)
     #expect(s.selectedIds == [a])
-    await settle(s, h, hold: outcome.holdListeners)
+    await settle(s, h, hold: outcome.holds(loadedStory: h.engine.current?.id))
 
     #expect(h.engine.current == nil)
     #expect(h.engine.listeners == [a])
@@ -115,7 +115,7 @@ import Testing
 
     let outcome = try #require(
       await KidModeFlow.enter(profileId: b, gate: open, selection: s, engine: h.engine))
-    await settle(s, h, hold: outcome.holdListeners)
+    await settle(s, h, hold: outcome.holds(loadedStory: h.engine.current?.id))
 
     #expect(h.engine.isPlaying)
     #expect(h.engine.current?.id == story)
@@ -135,8 +135,8 @@ import Testing
     let plays = h.player.playCount
 
     let outcome = try #require(await KidModeFlow.leave(gate: open, selection: s, engine: h.engine))
-    #expect(outcome.holdListeners)
-    await settle(s, h, hold: outcome.holdListeners)
+    #expect(outcome.heldStoryId == story)
+    await settle(s, h, hold: outcome.holds(loadedStory: h.engine.current?.id))
 
     #expect(s.selectedIds == [a])
     #expect(h.engine.isPlaying)
@@ -158,7 +158,7 @@ import Testing
     await h.engine.play(episodeId: story, listeners: s.selectedIds, reason: .userSelected)
     let outcome = try #require(await KidModeFlow.leave(gate: open, selection: s, engine: h.engine))
     #expect(s.selectedIds.isEmpty)
-    await settle(s, h, hold: outcome.holdListeners)
+    await settle(s, h, hold: outcome.holds(loadedStory: h.engine.current?.id))
     #expect(h.engine.isPlaying)
     #expect(h.engine.listeners == [b])
   }
@@ -181,5 +181,120 @@ import Testing
       await KidModeFlow.leave(gate: GrownUpGate(), selection: s, engine: h.engine) == nil)
     #expect(h.engine.current?.id == story)
     #expect(s.kidMode.isOn)
+  }
+
+  // MARK: The hold covers only the story that was playing
+
+  /// Leaves with the child's story playing and the grown-ups' `a` chosen; the hold is on.
+  private func heldExit(_ h: Harness, _ s: ListenerSelection) async throws -> KidModeFlow.Outcome {
+    _ = await KidModeFlow.enter(profileId: b, gate: open, selection: s, engine: h.engine)
+    await h.engine.play(episodeId: story, listeners: s.selectedIds, reason: .userSelected)
+    await h.send(.time(12))
+    let outcome = try #require(await KidModeFlow.leave(gate: open, selection: s, engine: h.engine))
+    await settle(s, h, hold: outcome.holds(loadedStory: h.engine.current?.id))
+    #expect(h.engine.listeners == [b])
+    return outcome
+  }
+
+  @Test func theHoldEndsWhenTheStoryAdvancesByItself() async throws {
+    let h = try await Harness()
+    let s = selection()
+    let outcome = try await heldExit(h, s)
+    await h.send(.ended)  // the story played to its end: the next one starts
+    let next = try #require(h.engine.current?.id)
+    #expect(next != story)
+    #expect(!outcome.holds(loadedStory: next))
+    await settle(s, h, hold: outcome.holds(loadedStory: next))
+    #expect(h.engine.listeners == [a])
+    #expect(h.engine.isPlaying)
+    #expect(try await h.saved(a, story) == nil)  // never heard the child's story
+  }
+
+  @Test func theHoldEndsWhenNextIsPressed() async throws {
+    let h = try await Harness()
+    let s = selection()
+    let outcome = try await heldExit(h, s)
+    await h.engine.next()
+    let next = try #require(h.engine.current?.id)
+    #expect(next != story)
+    await settle(s, h, hold: outcome.holds(loadedStory: next))
+    #expect(h.engine.listeners == [a])
+    #expect(try await h.saved(a, story) == nil)
+    #expect(try await h.saved(b, story) != nil)
+  }
+
+  @Test func theHoldEndsWhenNothingIsLoadedAnyMoreAndOnlyThatStoryIsHeld() async throws {
+    let h = try await Harness()
+    let s = selection()
+    let outcome = try await heldExit(h, s)
+    #expect(outcome.holds(loadedStory: story))
+    #expect(!outcome.holds(loadedStory: nil))
+    #expect(!outcome.holds(loadedStory: "legends-s1-e02"))
+    #expect(!KidModeFlow.Outcome(heldStoryId: nil).holds(loadedStory: nil))
+  }
+
+  // MARK: The sleep timer
+
+  @Test func aPausedStoryPutAwayOnEnterTurnsTheGrownUpsSleepTimerOff() async throws {
+    let h = try await Harness()
+    let s = selection()
+    await h.engine.play(episodeId: story, listeners: s.selectedIds, reason: .userSelected)
+    await h.engine.pause()
+    h.engine.sleepTimer.set(.stories(2))
+    _ = await KidModeFlow.enter(profileId: b, gate: open, selection: s, engine: h.engine)
+    #expect(h.engine.sleepTimer.mode == .off)
+  }
+
+  @Test func aPausedStoryPutAwayOnLeaveTurnsTheChildsSleepTimerOff() async throws {
+    let h = try await Harness()
+    let s = selection()
+    _ = await KidModeFlow.enter(profileId: b, gate: open, selection: s, engine: h.engine)
+    await h.engine.play(episodeId: story, listeners: s.selectedIds, reason: .userSelected)
+    await h.engine.pause()
+    h.engine.sleepTimer.set(.minutes(15))
+    _ = await KidModeFlow.leave(gate: open, selection: s, engine: h.engine)
+    #expect(h.engine.sleepTimer.mode == .off)
+  }
+
+  @Test func aPlayingStoryKeepsItsSleepTimerThroughEnterAndLeave() async throws {
+    let h = try await Harness()
+    let s = selection()
+    await h.engine.play(episodeId: story, listeners: s.selectedIds, reason: .userSelected)
+    h.engine.sleepTimer.set(.stories(2))
+    _ = await KidModeFlow.enter(profileId: b, gate: open, selection: s, engine: h.engine)
+    #expect(h.engine.sleepTimer.mode == .stories(2))
+    _ = await KidModeFlow.leave(gate: open, selection: s, engine: h.engine)
+    #expect(h.engine.sleepTimer.mode == .stories(2))
+  }
+
+  @Test func aRefusedEnterLeavesTheSleepTimerAlone() async throws {
+    let h = try await Harness()
+    let s = selection()
+    await h.engine.play(episodeId: story, listeners: s.selectedIds, reason: .userSelected)
+    await h.engine.pause()
+    h.engine.sleepTimer.set(.stories(2))
+    #expect(
+      await KidModeFlow.enter(profileId: b, gate: GrownUpGate(), selection: s, engine: h.engine)
+        == nil)
+    #expect(h.engine.sleepTimer.mode == .stories(2))
+  }
+
+  // MARK: Put away as it is
+
+  /// Paused past 90% (900 s story, 855 s): putting it away keeps the place, where unloading as a
+  /// finished story would reset it to 0:00 and count another listen.
+  @Test func aStoryPausedPastNinetyPercentKeepsItsPlaceWhenPutAway() async throws {
+    let h = try await Harness()
+    let s = selection()
+    await h.engine.play(episodeId: story, listeners: s.selectedIds, reason: .userSelected)
+    await h.send(.time(855))
+    await h.engine.pause()
+    #expect(try await h.saved(a, story) == 855)
+    let listens = try await h.listens(a, story)
+
+    _ = await KidModeFlow.enter(profileId: b, gate: open, selection: s, engine: h.engine)
+    #expect(h.engine.current == nil)
+    #expect(try await h.saved(a, story) == 855)
+    #expect(try await h.listens(a, story) == listens)
   }
 }

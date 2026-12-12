@@ -16,8 +16,8 @@ struct RootView: View {
         Color.clear
       } else if app.selection.kidMode.isOn {
         // Before onboarding and "Who's listening?": a child is never asked, or shown the
-        // grown-ups' screens, even when the profiles could not be read (the kid screen then
-        // has nothing to play and says so). Kid mode ends itself once profiles load without it.
+        // grown-ups' screens, even when the profiles could not be read (the kid screen then falls
+        // back to the first story). Kid mode ends itself once profiles load without its listener.
         KidModeView()
           .transition(.opacity)
       } else if app.profiles.profiles.isEmpty {

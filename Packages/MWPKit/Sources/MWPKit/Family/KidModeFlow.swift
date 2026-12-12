@@ -6,16 +6,29 @@ import Foundation
 /// (`PlaybackEngine.changeListeners`), so doing it to a story that is only paused would write
 /// one person's place into another's profile. So:
 /// - A story that is **playing** carries on, audio untouched. Entering moves it to the child
-///   from then on; leaving holds the child as its listener (`Outcome.holdListeners`,
-///   `ListenerSync.action(holdListeners:)`) whatever the grown-ups have selected, until the
-///   next story or chooser applies their selection, as at launch.
-/// - Anything else that is loaded (**paused**) is put away first (`PlaybackEngine.unload`: its
-///   place is saved for the listeners it was for), and the new selection then applies to an
-///   engine with nothing loaded, so each person's Continue shows their own story.
+///   from then on; leaving holds the child as its listener for that story only
+///   (`Outcome.heldStoryId`, `ListenerSync.action(holdListeners:)`) whatever the grown-ups have
+///   selected. The hold ends when another story is loaded (it ended, Next, a chosen story) or a
+///   chooser opens: their selection applies from the start of the next one.
+/// - Anything else that is loaded (**paused**) is put away first (`PlaybackEngine.unloadKeepingPlace`: its
+///   place is saved exactly as it is, for the listeners it was for; the sleep timer set for it
+///   is turned off), and the new selection then applies to an engine with nothing loaded, so
+///   each person's Continue shows their own story.
 @MainActor public enum KidModeFlow {
   public struct Outcome: Equatable, Sendable {
-    /// Leaving while a story plays: keep the engine's listeners until the hold is let go.
-    public var holdListeners: Bool
+    /// Leaving while a story plays: the id of that story. The engine keeps the child as its
+    /// listener while it is the loaded story, and no longer once another story is (auto-advance,
+    /// Next, Previous, a chosen story): the grown-ups' selection applies from the start of that
+    /// one. Nil when nothing is held.
+    public var heldStoryId: String?
+
+    public init(heldStoryId: String?) { self.heldStoryId = heldStoryId }
+
+    /// Whether the child is still held as the listener of `loadedStory` (the engine's current
+    /// story id, nil when nothing is loaded).
+    public func holds(loadedStory: String?) -> Bool {
+      heldStoryId != nil && heldStoryId == loadedStory
+    }
   }
 
   /// Starts kid mode for `profileId` (see `ListenerSelection.enterKidMode`). Nil, with nothing
@@ -25,9 +38,9 @@ import Foundation
     profileId: String, gate: GrownUpGate, selection: ListenerSelection, engine: PlaybackEngine
   ) async -> Outcome? {
     guard selection.canEnterKidMode(profileId: profileId, gate: gate) else { return nil }
-    if !engine.isPlaying { await engine.unload() }
+    if !engine.isPlaying { await putAway(engine) }
     guard selection.enterKidMode(profileId: profileId, gate: gate) else { return nil }
-    return Outcome(holdListeners: false)
+    return Outcome(heldStoryId: nil)
   }
 
   /// Ends kid mode (see `ListenerSelection.exitKidMode`). Nil, with nothing changed or stopped,
@@ -36,9 +49,18 @@ import Foundation
     gate: GrownUpGate, selection: ListenerSelection, engine: PlaybackEngine
   ) async -> Outcome? {
     guard selection.canExitKidMode(gate: gate) else { return nil }
-    let playing = engine.isPlaying
-    if !playing { await engine.unload() }
+    let held = engine.isPlaying ? engine.current?.id : nil
+    if held == nil { await putAway(engine) }
     guard selection.exitKidMode(gate: gate) else { return nil }
-    return Outcome(holdListeners: playing)
+    return Outcome(heldStoryId: held)
+  }
+
+  /// A story that is not playing goes away as it is (its place kept, not finished), and the
+  /// sleep timer someone set for it goes with it: the next person's stories must not count
+  /// toward it. Nothing loaded: nothing to do, the timer included.
+  private static func putAway(_ engine: PlaybackEngine) async {
+    guard engine.current != nil else { return }
+    await engine.unloadKeepingPlace()
+    engine.sleepTimer.set(.off)
   }
 }

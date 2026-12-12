@@ -330,6 +330,14 @@ import os
     await enqueue { await self.doStop(keepListeners: true) }.value
   }
 
+  /// Like `unload()`, but the place is saved exactly as it is: a story paused past 90% is not
+  /// treated as finished (no reset to 0:00, no listen of its own). For putting a paused story
+  /// away so someone else's story can be shown (kid mode), not for a story that has ended.
+  public func unloadKeepingPlace() async {
+    holdEpoch += 1
+    await enqueue { await self.doStop(keepListeners: true, finishing: false) }.value
+  }
+
   /// Saves the place now: pause, interruption, background, route change.
   public func flush() async { await enqueue { await self.doFlush() }.value }
 
@@ -654,13 +662,21 @@ import os
     await performSeek(to: target)
   }
 
-  private func doStop(keepListeners: Bool) async {
+  private func doStop(keepListeners: Bool, finishing: Bool = true) async {
     if current != nil, !itemEnded {
       player.pause()
       restoreVolume()
       let p = currentTime
       if p.isFinite { position = p }
-      if let recorder { await leave(recorder, at: p) }
+      if let recorder {
+        if finishing {
+          await leave(recorder, at: p)
+        } else {
+          do { try await recorder.flush(position: p) } catch {
+            log.error("flush when putting a story away failed: \(error)")
+          }
+        }
+      }
     }
     generation += 1
     recorder = nil

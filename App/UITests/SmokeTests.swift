@@ -222,6 +222,28 @@ final class SmokeTests: XCTestCase {
     pauseFromMiniPlayer(app)
   }
 
+  /// Leaving with a story playing keeps the child as its listener, but only for that story: Next
+  /// starts the next one for the grown-ups' choice (Ivy and Theo).
+  func testTheChildStaysTheListenerOfTheStoryOnlyUntilNext() {
+    let app = launch()
+    chooseListeners(app)
+    startFirstStory(app)
+    selectSection(app, "Family")
+    unlockFamily(app)
+    startKidMode(app, for: "Ivy")
+    leaveKidMode(app)
+    pauseFromMiniPlayer(app)  // a held story stays held while paused; and the story is 30 s
+    selectSection(app, "Home")
+    presentNowPlaying(app)
+    XCTAssertTrue(
+      app.buttons["Listening: Ivy"].waitForExistence(timeout: 5),
+      "the child is not the story's listener after leaving kid mode")
+    app.buttons["nowplaying.next"].tap()
+    XCTAssertTrue(
+      app.buttons["Listening: Ivy and Theo"].waitForExistence(timeout: 10),
+      "the next story is not for the grown-ups' choice")
+  }
+
   /// Nobody was chosen for the grown-ups on this device (the phone is the child's): leaving kid
   /// mode while a story plays does not stop it or ask who is listening.
   func testLeavingKidModeWithNobodyChosenDoesNotStopTheStory() {
@@ -342,6 +364,8 @@ final class SmokeTests: XCTestCase {
   ///   by the profile beside them: contrast, clipping and Dynamic Type don't apply to them.
   /// - Disabled controls (Listen with nobody picked) are exempt from contrast (WCAG).
   /// - The labels in `contrastFalsePositives`, contrast only.
+  /// - Kid mode's tile titles (the labels listed for it in `contrastFalsePositives`), Dynamic Type
+  ///   too: capped at accessibility2 (see the note there).
   /// - The Listen button's Dynamic Type: its text deliberately stops growing at accessibility1
   ///   so the tiles above stay visible (see WhoListeningView); the Dynamic Type test below
   ///   checks it is still whole and hittable at the largest size.
@@ -368,6 +392,14 @@ final class SmokeTests: XCTestCase {
           return true
         }
         if type == .dynamicType, element?.identifier == "who.listen" { return true }
+        // Kid mode's tile titles stop growing at accessibility2 on purpose (a title wider than its
+        // picture breaks mid-word past that); `testKidModeIsHittableAtTheLargestTextSize` checks a
+        // tile is still whole and hittable at the largest size.
+        if type == .dynamicType, screen == "Kid mode",
+          Self.contrastFalsePositives["Kid mode"]?.contains(label) == true
+        {
+          return true
+        }
         // Search, "Potentially inaccessible text" with no element (#98): the audit's text
         // detection reports text it could not match to an accessibility element, and names none
         // (nil element, empty label, no frame). It failed both attempts on hosted CI (run

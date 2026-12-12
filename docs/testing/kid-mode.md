@@ -18,8 +18,12 @@ Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid
    Family is locked again behind you.
 3. A story that was **playing** keeps playing across the change (no gap, no restart), with the
    child as its listener from then on.
-4. A story that was only **paused** is put away: the grown-ups' place in it is kept, the child
-   gets nothing written, and the screen shows the child's own Continue story (or the first story).
+4. A story that was only **paused** is put away: the grown-ups' place in it is kept as it is (also
+   past 90%: it is not reset or counted as heard), the child gets nothing written, a sleep timer
+   the grown-ups set is turned off, and the screen shows the child's own Continue story (or the
+   first story). A playing story keeps its sleep timer.
+5. A relaunch while a Cast speaker is playing adopts that story for the selected listeners (the
+   child in kid mode, the grown-ups otherwise), as for any relaunch; that is accepted.
 
 ## The child's side
 
@@ -42,11 +46,14 @@ Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid
    lock's foot while it is held.
 2. Hold it for 2 s: the normal app returns on Home. The grown-ups' earlier listeners are back.
 3. A story that is **playing** keeps playing with the child still its listener, whoever the
-   grown-ups had chosen (or nobody): "Who's listening?" does not open. The grown-ups' choice
-   applies when a story is picked or "Who's listening?" is closed, as at launch. Check Family or
-   Stories afterwards: the grown-ups' profiles have no place saved in that story.
-4. A story that was only **paused** is put away first: the child's place is kept, nothing is
-   written to the grown-ups, and with nobody chosen "Who's listening?" asks, as at launch.
+   grown-ups had chosen (or nobody): "Who's listening?" does not open. This covers **that story
+   only**: when it ends and the next one starts, or on Next or Previous (Now Playing, lock
+   screen, CarPlay, Siri), the grown-ups' choice applies from the start of the new story (with
+   nobody chosen, "Who's listening?" asks, as at launch). Check Family or Stories afterwards: the
+   grown-ups' profiles have no place saved in the child's story.
+4. A story that was only **paused** is put away first: the child's place is kept as it is (also
+   past 90%), nothing is written to the grown-ups, a sleep timer set for it is turned off, and
+   with nobody chosen "Who's listening?" asks, as at launch.
 5. Hold the lock again later: it works every time (the gate is locked again after each exit).
 
 ## The removal notice

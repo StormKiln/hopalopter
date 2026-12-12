@@ -226,6 +226,9 @@ private struct KidTile: View {
           .foregroundStyle(palette.ink)
           .multilineTextAlignment(.center)
           .fixedSize(horizontal: false, vertical: true)
+          // The tile is as wide as a picture, not a line: past this size a word no longer fits
+          // across it and breaks mid-word. (The picture and the rest of the screen go on growing.)
+          .dynamicTypeSize(...DynamicTypeSize.accessibility2)
           .frame(maxWidth: size ?? .infinity)
       }
       .frame(width: size)
