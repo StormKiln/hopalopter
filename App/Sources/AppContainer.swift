@@ -184,6 +184,7 @@ import os
     self.defaults = defaults
     #if DEBUG
       try DebugLaunch.simulateStoreFailureOnce()
+      DebugLaunch.seedKidModeIfRequested(defaults)
     #endif
     let stack = try SwiftDataStack.make(url: storage.storeURL)
     store = stack.store
@@ -576,9 +577,13 @@ import os
   /// Kid mode's listener was deleted: "Who's listening?" opens once so a grown-up sees the notice
   /// (it clears it when the screen closes), even when the grown-ups' selection came back.
   private func showKidModeRemovalNotice() {
-    let pending = selection.kidMode.removedNoticePending
-    if pending, !kidModeRemovalShown, !profiles.profiles.isEmpty { needsWhoListening = true }
-    kidModeRemovalShown = pending
+    guard selection.kidMode.removedNoticePending else {
+      kidModeRemovalShown = false
+      return
+    }
+    guard !kidModeRemovalShown, !profiles.profiles.isEmpty else { return }
+    needsWhoListening = true
+    kidModeRemovalShown = true
   }
 
   @ObservationIgnored private var kidModeRemovalShown = false

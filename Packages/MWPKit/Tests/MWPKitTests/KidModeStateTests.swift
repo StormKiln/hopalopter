@@ -195,40 +195,49 @@ import Testing
 
   // MARK: Acceptance: the engine, and nothing for sync
 
-  @Test func theEngineListensAsTheKidWhateverTheSelectionIsAskedToDo() async throws {
+  /// The engine follows the selection through `ListenerSync.action`, as `AppContainer` does.
+  private func action(_ s: ListenerSelection, _ h: Harness) -> ListenerAction {
+    ListenerSync.action(
+      selected: s.selectedIds, engineListeners: h.engine.listeners, liveProfileIds: [a, b],
+      profilesLoaded: true, storyLoaded: h.engine.current != nil)
+  }
+
+  @Test func theEngineMovesToTheKidAndStaysThereWhateverTheSelectionIsAskedToDo() async throws {
     let h = try await Harness()
     let s = ListenerSelection(defaults: defaults())
     s.reconcile(with: [profile(a, 0), profile(b, 1)])
-    #expect(s.enterKidMode(profileId: a))
+    s.toggle(a)
     s.toggle(b)
     await h.engine.play(
       episodeId: "legends-s1-e01", listeners: s.selectedIds, reason: .userSelected)
-    #expect(h.engine.listeners == [a])
-    s.toggle(b)
-    s.toggle(a)
+    #expect(h.engine.listeners == [a, b])
+
+    #expect(s.enterKidMode(profileId: b))
+    #expect(action(s, h) == .change([b]))
     await h.engine.changeListeners(s.selectedIds)
-    #expect(h.engine.listeners == [a])
+    #expect(h.engine.listeners == [b])
+
+    s.toggle(a)
+    s.toggle(b)
+    #expect(action(s, h) == .none)
+    #expect(h.engine.listeners == [b])
   }
 
-  @Test func theStateStaysOnTheDeviceAndMakesNoSyncOp() async throws {
-    let h = try await Harness()
+  /// No sync op and no outbox row: `KidModeState` and `ListenerSelection` have no store or
+  /// outbox, so this holds by construction. What can be checked is where the state does live:
+  /// per-device defaults, under its own key next to the grown-ups' selection.
+  @Test func theStateLivesInDefaultsUnderItsOwnKey() {
     let d = defaults()
     let s = ListenerSelection(defaults: d)
-    s.reconcile(with: [profile(a, 0), profile(b, 1)])
-    s.toggle(b)
-    #expect(s.enterKidMode(profileId: a))
-    s.toggle(b)
-    s.reconcile(with: [profile(a, 0, deleted: true), profile(b, 1)])
-    s.kidMode.acknowledgeRemoved()
-    #expect(s.enterKidMode(profileId: b))
-    s.exitKidMode()
-    #expect(await h.outbox.appended.isEmpty)
-    #expect(try await h.store.profiles().isEmpty)
-    // Only per-device defaults hold it.
+    s.reconcile(with: family())
+    s.toggle(theo)
+    #expect(s.enterKidMode(profileId: ivy))
+    #expect(d.string(forKey: KidModeState.defaultsKey) == ivy)
+    #expect(d.stringArray(forKey: ListenerSelection.defaultsKey) == [theo])
     let keys = Set(d.dictionaryRepresentation().keys.filter { $0.hasPrefix("mwp.") })
-    #expect(
-      keys.isSubset(of: [
-        ListenerSelection.defaultsKey, KidModeState.defaultsKey, KidModeState.removedNoticeKey,
-      ]))
+    #expect(keys == [ListenerSelection.defaultsKey, KidModeState.defaultsKey])
+    s.reconcile(with: family(deleted: [ivy]))
+    #expect(d.string(forKey: KidModeState.defaultsKey) == nil)
+    #expect(d.bool(forKey: KidModeState.removedNoticeKey))
   }
 }

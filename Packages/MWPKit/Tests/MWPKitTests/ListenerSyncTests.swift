@@ -19,6 +19,14 @@ import Testing
         profilesLoaded: true, storyLoaded: true) == .none)
   }
 
+  /// Kid mode: the selection is the one child and the engine already plays as them.
+  @Test func kidModeSelectionMatchingTheEngineDoesNothing() {
+    #expect(
+      ListenerSync.action(
+        selected: ["a"], engineListeners: ["a"], liveProfileIds: live, profilesLoaded: true,
+        storyLoaded: true) == .none)
+  }
+
   @Test func changedSetFollowsSelection() {
     #expect(
       ListenerSync.action(

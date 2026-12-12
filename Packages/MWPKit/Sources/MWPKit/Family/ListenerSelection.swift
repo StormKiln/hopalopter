@@ -19,7 +19,7 @@ public final class ListenerSelection {
   private var order: [String] = []
   private let defaults: UserDefaults
 
-  public init(defaults: UserDefaults = .standard) {
+  public init(defaults: UserDefaults) {
     self.defaults = defaults
     self.kidMode = KidModeState(defaults: defaults)
     self.grownUpIds = defaults.stringArray(forKey: Self.defaultsKey) ?? []
@@ -47,6 +47,7 @@ public final class ListenerSelection {
 
   /// Starts kid mode for one existing profile. False (nothing changes) when the profile is not
   /// among the profiles last reconciled. The grown-ups' selection is kept for when it ends.
+  /// Callers must have passed a grown-up gate (`GrownUpGate`): nothing here checks one.
   @discardableResult
   public func enterKidMode(profileId: String) -> Bool {
     guard order.contains(profileId) else { return false }
@@ -55,6 +56,7 @@ public final class ListenerSelection {
   }
 
   /// Ends kid mode; the grown-ups' previous selection is back.
+  /// Callers must have passed a grown-up gate (`GrownUpGate`): nothing here checks one.
   public func exitKidMode() { kidMode.exit() }
 
   public func buttonTitle(names: [String]) -> String {

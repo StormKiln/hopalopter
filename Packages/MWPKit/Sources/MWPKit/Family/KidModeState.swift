@@ -26,7 +26,7 @@ public final class KidModeState {
   public private(set) var removedNoticePending: Bool
   @ObservationIgnored private let defaults: UserDefaults
 
-  public init(defaults: UserDefaults = .standard) {
+  public init(defaults: UserDefaults) {
     self.defaults = defaults
     if let id = defaults.string(forKey: Self.defaultsKey), !id.isEmpty {
       mode = .on(profileId: id)
