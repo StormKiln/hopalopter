@@ -138,6 +138,52 @@ final class SmokeTests: XCTestCase {
     }
   }
 
+  /// Waits until `element` has finished arriving: it exists, its frame is real (not the
+  /// `{inf, inf}` of an element mid-transition, nor empty), it is hittable unless `hittable` is
+  /// false, and the frame has not moved for three polls. `waitForExistence` alone returns while a
+  /// zoom or push transition is still running, and a tap or a coordinate computed from the frame
+  /// then lands where the element no longer is (CI run 48899289212: the heart's frame was
+  /// `{{inf, inf}, {0, 0}}` when tapped; "More did not expand" tapped a frame still moving).
+  @discardableResult
+  private func waitUntilSettled(
+    _ element: XCUIElement, hittable: Bool = true, timeout: TimeInterval = 10,
+    file: StaticString = #filePath, line: UInt = #line
+  ) -> CGRect {
+    let deadline = Date().addingTimeInterval(timeout)
+    var last: CGRect?
+    var steady = 0
+    while Date() < deadline {
+      if element.exists {
+        let frame = element.frame
+        let real = !frame.isNull && !frame.isInfinite && !frame.isEmpty
+        if real, !hittable || element.isHittable {
+          steady = (frame == last) ? steady + 1 : 0
+          last = frame
+          if steady >= 3 { return frame }
+        } else {
+          steady = 0
+          last = nil
+        }
+      } else {
+        steady = 0
+        last = nil
+      }
+      RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+    }
+    XCTFail(
+      "\(element) did not settle within \(timeout) s (last frame \(String(describing: last)))",
+      file: file, line: line)
+    return element.frame
+  }
+
+  /// Taps the mini player and waits until Now Playing has finished presenting.
+  private func presentNowPlaying(_ app: XCUIApplication) {
+    let mini = element(app, "mini.title")
+    waitUntilSettled(mini)
+    mini.tap()
+    waitUntilSettled(element(app, "nowplaying.title"))
+  }
+
   /// Waits until `element` is gone (e.g. the previous screen has finished fading out).
   private func waitForDisappearance(_ element: XCUIElement, timeout: TimeInterval = 10) {
     let gone = XCTNSPredicateExpectation(
@@ -164,19 +210,29 @@ final class SmokeTests: XCTestCase {
     let mini = element(app, "mini.title")
     XCTAssertTrue(mini.label.contains("The Lantern Path"), "mini player: \(mini.label)")
 
-    mini.tap()
+    presentNowPlaying(app)
     let title = element(app, "nowplaying.title")
-    XCTAssertTrue(title.waitForExistence(timeout: 5))
     XCTAssertEqual(title.label, "The Lantern Path")
+
+    // Let the story get well into its 30 s first. Reading the clock after Next takes a while on a
+    // slow runner (CI run 48899289212: 5 s from the tap to the title change, 3 s on the clock
+    // when read), so "restarted" is judged against where the first story had got to, not a fixed
+    // 2 s: a restart reads far less than that, a story that carried on reads at least as much.
+    let clock = element(app, "nowplaying.elapsed")
+    let advancedFirst = XCTNSPredicateExpectation(
+      predicate: NSPredicate(block: { _, _ in self.seconds(of: clock) >= 12 }), object: nil)
+    XCTAssertEqual(
+      XCTWaiter().wait(for: [advancedFirst], timeout: 25), .completed, "the first story did not play")
+    let before = seconds(of: clock)
 
     app.buttons["nowplaying.next"].tap()
     let changed = XCTNSPredicateExpectation(
       predicate: NSPredicate(format: "label == %@", "The Quiet Pond"), object: title)
     XCTAssertEqual(XCTWaiter().wait(for: [changed], timeout: 10), .completed)
 
-    // Next always starts the story at the beginning: read right when the title changes.
-    let first = seconds(of: element(app, "nowplaying.elapsed"))
-    XCTAssertLessThanOrEqual(first, 2, "next did not restart at 0:00")
+    // Next always starts the story at the beginning: read as soon as the title changes.
+    let first = seconds(of: clock)
+    XCTAssertLessThan(first, before, "next did not restart: \(before) s before, \(first) s after")
     XCTAssertEqual(app.buttons["nowplaying.play"].label, "Pause", "next left playback stopped")
 
     // ...and it keeps playing: the clock moves on.
@@ -203,8 +259,7 @@ final class SmokeTests: XCTestCase {
   private func openNowPlaying(_ app: XCUIApplication) {
     chooseListeners(app)
     startFirstStory(app)
-    element(app, "mini.title").tap()
-    XCTAssertTrue(element(app, "nowplaying.title").waitForExistence(timeout: 5))
+    presentNowPlaying(app)
   }
 
   /// The fixture stories last 30 s and playback moves on to the next one, so on a slow runner the
@@ -315,7 +370,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(mini.waitForExistence(timeout: 10))
     app.tabBars.buttons["Family"].tap()
     XCTAssertFalse(element(app, "collection.title").exists, "still on the collection")
-    mini.tap()
+    presentNowPlaying(app)
     pauseNowPlaying(app)
     let link = app.buttons["nowplaying.season"]
     XCTAssertTrue(link.waitForExistence(timeout: 5))
@@ -383,7 +438,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(text.label.contains("glowing lantern"), text.label)
     try audit(app, "Now Playing")
 
-    let collapsed = text.frame.height
+    let collapsed = waitUntilSettled(text, hittable: false).height
     tapMoreLess(app, under: text, centered: true)
     let expanded = XCTNSPredicateExpectation(
       predicate: NSPredicate(block: { _, _ in text.frame.height > collapsed + 4 }), object: nil)
@@ -406,11 +461,19 @@ final class SmokeTests: XCTestCase {
     waitForDisappearance(text)
   }
 
-  /// Leaves Now Playing by swiping it down.
+  /// Leaves Now Playing by swiping it down. The swipe is only sent once the page has finished
+  /// presenting, and is sent again (twice at most) if the page is still up after a few seconds:
+  /// a swipe that arrives mid-transition is swallowed (CI run 48899289212).
   private func closeNowPlaying(_ app: XCUIApplication) {
     let title = element(app, "nowplaying.title")
-    title.swipeDown()
-    waitForDisappearance(title)
+    waitUntilSettled(title)
+    for _ in 1...3 {
+      title.swipeDown()
+      let gone = XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "exists == false"), object: title)
+      if XCTWaiter().wait(for: [gone], timeout: 4) == .completed { return }
+    }
+    XCTFail("Now Playing did not close after three swipes")
   }
 
   /// Hearting the playing story on Now Playing fills the heart (for both listeners) and puts it
@@ -421,7 +484,7 @@ final class SmokeTests: XCTestCase {
     chooseListeners(app)
     XCTAssertFalse(element(app, "home.favourites.header").exists, "Favourites shows with no hearts")
     startFirstStory(app)
-    element(app, "mini.title").tap()
+    presentNowPlaying(app)
     let heart = app.buttons["nowplaying.heart"]
     XCTAssertTrue(heart.waitForExistence(timeout: 5), "Now Playing has no heart")
     XCTAssertEqual(heart.label, "Add to favourites")
@@ -445,7 +508,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(
       element(app, "home.favourites.tile.tests-s1-e01").exists, "the hearted story is not in it")
 
-    element(app, "mini.title").tap()
+    presentNowPlaying(app)
     XCTAssertTrue(heart.waitForExistence(timeout: 5))
     heart.tap()
     let cleared = XCTNSPredicateExpectation(
@@ -573,7 +636,7 @@ final class SmokeTests: XCTestCase {
     app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Story 1'")).firstMatch.tap()
     let mini = element(app, "mini.title")
     XCTAssertTrue(mini.waitForExistence(timeout: 10))
-    mini.tap()
+    presentNowPlaying(app)
     XCTAssertTrue(app.buttons["nowplaying.next"].waitForExistence(timeout: 5))
     XCTAssertTrue(element(app, "nowplaying.elapsed").exists)
     try audit(app, "Now Playing")
@@ -654,7 +717,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(mini.waitForExistence(timeout: 10))
     // Pause at once, so the clock read below is where the story started, not where it got to.
     app.buttons["Pause"].tap()
-    mini.tap()
+    presentNowPlaying(app)
     let elapsed = element(app, "nowplaying.elapsed")
     XCTAssertTrue(elapsed.waitForExistence(timeout: 5))
     let place = seconds(of: elapsed)
@@ -666,7 +729,9 @@ final class SmokeTests: XCTestCase {
   private func tapMoreLess(
     _ app: XCUIApplication, under text: XCUIElement, centered: Bool = false
   ) {
-    let frame = text.frame
+    // The text may still be arriving (a push or zoom transition, a layout pass after the audit):
+    // a position taken from a moving frame misses the control.
+    let frame = waitUntilSettled(text, hittable: false)
     app.coordinate(withNormalizedOffset: .zero)
       .withOffset(CGVector(dx: centered ? frame.midX : frame.minX + 16, dy: frame.maxY + 14)).tap()
   }
@@ -686,7 +751,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(text.label.contains("Jerome the bat"), text.label)
     XCTAssertFalse(element(app, "search.result.tests-s1-e02").exists)
 
-    let collapsed = text.frame.height
+    let collapsed = waitUntilSettled(text, hittable: false).height
     tapMoreLess(app, under: text)
     let expanded = XCTNSPredicateExpectation(
       predicate: NSPredicate(block: { _, _ in text.frame.height > collapsed + 4 }), object: nil)
@@ -720,7 +785,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(element(app, "story.description.tests-s1-e02.text").exists)
     XCTAssertFalse(element(app, "story.description.tests-s1-e03.text").exists, "no description")
 
-    let collapsed = long.frame.height
+    let collapsed = waitUntilSettled(long, hittable: false).height
     tapMoreLess(app, under: long)
     let expanded = XCTNSPredicateExpectation(
       predicate: NSPredicate(block: { _, _ in long.frame.height > collapsed + 4 }), object: nil)
@@ -859,7 +924,7 @@ final class SmokeTests: XCTestCase {
     listen.tap()
 
     startFirstStory(app)
-    element(app, "mini.title").tap()
+    presentNowPlaying(app)
     let play = app.buttons["nowplaying.play"]
     XCTAssertTrue(play.waitForExistence(timeout: 5))
     XCTAssertTrue(play.isHittable, "Play is clipped at the largest text size")
@@ -894,7 +959,7 @@ final class SmokeTests: XCTestCase {
     ])
     chooseListeners(app)
     startFirstStory(app)
-    element(app, "mini.title").tap()
+    presentNowPlaying(app)
     let heart = app.buttons["nowplaying.heart"]
     XCTAssertTrue(heart.waitForExistence(timeout: 5), "Now Playing has no heart")
     XCTAssertTrue(heart.isHittable, "the heart is clipped at the largest text size")

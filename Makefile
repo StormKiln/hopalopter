@@ -116,12 +116,14 @@ app-test-one: app-generate app-uitestfixture
 
 # The same test(s) N times in a row, whatever the outcome (xcodebuild -test-iterations, no retry),
 # to measure a flake: make app-test-repeat ONLY=SmokeTests/testSearchFindsStoryAndPlaysIt N=10
-# Prints "<passed> of <total>" per test from the result bundle (build/app-test-repeat.xcresult).
+# (ONLY may list several tests, space separated, quoted).
+# Prints the passed and failed runs of each test (full log: build/app-test-repeat.log).
 N ?= 10
 app-test-repeat: app-generate app-uitestfixture app-sim-info
 	@test -n "$(ONLY)" || { echo "usage: make app-test-repeat ONLY=<Class>[/<method>] [N=10]" >&2; exit 2; }
 	mkdir -p build && rm -rf build/app-test-repeat.xcresult
-	set -o pipefail; xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) -only-testing:MagicWoodsPlayerUITests/$(ONLY) $(if $(filter-out 1,$(N)),-test-iterations $(N)) -resultBundlePath build/app-test-repeat.xcresult 2>&1 | tee build/app-test-repeat.log | grep -E "^Test [Cc]ase .* (passed|failed)|\*\* TEST" || true
+	set -o pipefail; xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) $(foreach t,$(ONLY),-only-testing:MagicWoodsPlayerUITests/$(t)) $(if $(filter-out 1,$(N)),-test-iterations $(N)) -resultBundlePath build/app-test-repeat.xcresult 2>&1 | tee build/app-test-repeat.log | grep -E "^Test [Cc]ase .* (passed|failed)|\*\* TEST" || true
+	@grep -oE "^Test [Cc]ase .*\]' (passed|failed)" build/app-test-repeat.log | sed -E "s/^Test [Cc]ase '-\[[A-Za-z.]+ //; s/\]' / /" | sort | uniq -c
 	@echo "passed: $$(grep -cE "^Test [Cc]ase .* passed" build/app-test-repeat.log)  failed: $$(grep -cE "^Test [Cc]ase .* failed" build/app-test-repeat.log)  (of $(N) per test)"
 
 # Copy built content (`make content-build` output in content/) into the Debug app's DevContent.
