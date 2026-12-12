@@ -45,15 +45,24 @@ import SwiftData
   }
 
   public func upsert(_ p: EpisodeProgress) async throws {
-    if let old = try fetchProgress(p.profileId, p.episodeId) {
-      guard Merge.wins((p.updatedAt, p.deviceId), over: (old.updatedAt, old.deviceId)) else {
-        return
+    try await upsert([p])
+  }
+
+  /// One transaction for the whole batch (one fetch per place, one save).
+  public func upsert(_ ps: [EpisodeProgress]) async throws {
+    var changed = false
+    for p in ps {
+      if let old = try fetchProgress(p.profileId, p.episodeId) {
+        guard Merge.wins((p.updatedAt, p.deviceId), over: (old.updatedAt, old.deviceId)) else {
+          continue
+        }
+        old.apply(p)
+      } else {
+        modelContext.insert(ProgressRecord(p))
       }
-      old.apply(p)
-    } else {
-      modelContext.insert(ProgressRecord(p))
+      changed = true
     }
-    try modelContext.save()
+    if changed { try modelContext.save() }
   }
 
   public func state(profileId: String) async throws -> ProfileState? {

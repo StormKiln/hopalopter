@@ -61,6 +61,9 @@ struct RootView: View {
     // The volume popup for the speaker only shows while the app is in front.
     .onChange(of: scenePhase, initial: true) { _, phase in
       app.castVolume.isForeground = phase == .active
+      // In the background no view shows the place: the player's ticks stop re-rendering them
+      // (battery, #116).
+      app.engine.livePosition = phase != .background
     }
   }
 }

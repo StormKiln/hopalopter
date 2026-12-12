@@ -33,6 +33,47 @@ private actor RecordingOutbox: Outbox {
     appended.append(op)
     try await inner.append(op)
   }
+  /// Batches written (`append(contentsOf:)`): one per save, however many listeners.
+  private(set) var batches: [[SyncOp]] = []
+  func append(contentsOf ops: [SyncOp]) async throws {
+    batches.append(ops)
+    for op in ops { try await append(op) }
+  }
+}
+
+/// Counts the store's progress writes: one batch per save.
+private actor CountingStore: FamilyStore {
+  private let inner = InMemoryFamilyStore()
+  private(set) var progressBatches = 0
+  private(set) var singleProgressWrites = 0
+  func profiles() async throws -> [Profile] { try await inner.profiles() }
+  func upsert(_ p: Profile) async throws { try await inner.upsert(p) }
+  func progress(profileId: String, episodeId: String) async throws -> EpisodeProgress? {
+    try await inner.progress(profileId: profileId, episodeId: episodeId)
+  }
+  func upsert(_ p: EpisodeProgress) async throws {
+    singleProgressWrites += 1
+    try await inner.upsert(p)
+  }
+  func upsert(_ ps: [EpisodeProgress]) async throws {
+    progressBatches += 1
+    try await inner.upsert(ps)
+  }
+  func state(profileId: String) async throws -> ProfileState? {
+    try await inner.state(profileId: profileId)
+  }
+  func upsert(_ s: ProfileState) async throws { try await inner.upsert(s) }
+  func favourite(profileId: String, episodeId: String) async throws -> Favourite? {
+    try await inner.favourite(profileId: profileId, episodeId: episodeId)
+  }
+  func setFavourite(_ f: Favourite) async throws { try await inner.setFavourite(f) }
+  func favourites(profileId: String) async throws -> [Favourite] {
+    try await inner.favourites(profileId: profileId)
+  }
+  func insert(_ e: ListenEvent) async throws { try await inner.insert(e) }
+  func listenCount(profileId: String, episodeId: String) async throws -> Int {
+    try await inner.listenCount(profileId: profileId, episodeId: episodeId)
+  }
 }
 
 private func makeEpisode(duration: Double) -> Episode {
@@ -77,12 +118,12 @@ private struct Rig {
     let r = try await rig.recorder(["p1", "p2"])
     rig.clock.set(1000)
     try await r.tick(position: 0)
-    rig.clock.set(1002)
-    try await r.tick(position: 2)
-    rig.clock.set(1006)
-    try await r.tick(position: 6)
+    rig.clock.set(1010)
+    try await r.tick(position: 10)
+    rig.clock.set(1020)
+    try await r.tick(position: 20)
     for p in ["p1", "p2"] {
-      #expect(try await rig.store.progress(profileId: p, episodeId: "e900")?.positionSec == 6)
+      #expect(try await rig.store.progress(profileId: p, episodeId: "e900")?.positionSec == 20)
     }
     let progressOps = await rig.outbox.appended.filter {
       if case .progress = $0 { true } else { false }
@@ -90,6 +131,42 @@ private struct Rig {
     #expect(progressOps.count == 4)  // 2 saves x 2 listeners
     let pending = await rig.outbox.ops.filter { if case .progress = $0 { true } else { false } }
     #expect(pending.count == 2)  // the outbox keeps only the latest per listener
+  }
+
+  /// Battery: a place is saved every 20 s of playback (plus every flush), not every 5 s. Each
+  /// save is a database transaction per store, so it is the main cost of playing in the
+  /// background after the audio itself.
+  @Test func savesAPlaceEvery20SecondsOfTicks() async throws {
+    let rig = Rig()
+    let r = try await rig.recorder()
+    for second in 0...60 {
+      rig.clock.set(1000 + Double(second))
+      try await r.tick(position: Double(second))
+    }
+    let saves = await rig.outbox.appended.filter {
+      if case .progress = $0 { true } else { false }
+    }
+    // At 0, 20, 40 and 60 s: four saves in a minute, not thirteen.
+    #expect(saves.count == 4)
+    #expect(try await rig.store.progress(profileId: "p1", episodeId: "e900")?.positionSec == 60)
+  }
+
+  @Test func aSaveWritesEveryListenerInOneBatch() async throws {
+    let store = CountingStore()
+    let outbox = RecordingOutbox()
+    let clock = FakeClock()
+    let r = try await PlaybackRecorder(
+      episode: makeEpisode(duration: 900), listeners: ["p1", "p2", "p3"], deviceId: "d1",
+      store: store, outbox: outbox, clock: clock)
+    try await r.flush(position: 42)
+    #expect(await store.progressBatches == 1)
+    #expect(await store.singleProgressWrites == 0)  // never one listener at a time
+    let batches = await outbox.batches
+    #expect(batches.count == 1)
+    #expect(batches.first?.count == 3)
+    for p in ["p1", "p2", "p3"] {
+      #expect(try await store.progress(profileId: p, episodeId: "e900")?.positionSec == 42)
+    }
   }
 
   @Test func throttledTickDoesNotSave() async throws {

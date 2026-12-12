@@ -98,7 +98,13 @@ extension SyncOp {
   }
 
   public func append(_ op: SyncOp) async throws {
-    let payload = try SyncOp.encoder.encode(op)
+    try await append(contentsOf: [op])
+  }
+
+  /// One transaction for the whole batch: each op compacts and takes the next `seq` as a single
+  /// append would, then everything is saved at once.
+  public func append(contentsOf ops: [SyncOp]) async throws {
+    guard !ops.isEmpty else { return }
     let counter: OutboxCounterRecord
     if let c = try modelContext.fetch(FetchDescriptor<OutboxCounterRecord>()).first {
       counter = c
@@ -106,6 +112,12 @@ extension SyncOp {
       counter = OutboxCounterRecord()
       modelContext.insert(counter)
     }
+    for op in ops { try queue(op, counter: counter) }
+    try modelContext.save()
+  }
+
+  private func queue(_ op: SyncOp, counter: OutboxCounterRecord) throws {
+    let payload = try SyncOp.encoder.encode(op)
     let seq = counter.nextSeq
     counter.nextSeq = seq + 1
     let key = op.compactionKey
@@ -123,7 +135,6 @@ extension SyncOp {
       }
     }
     modelContext.insert(OutboxRecord(seq: seq, payload: payload, compactionKey: key))
-    try modelContext.save()
   }
 
   public func pending(limit: Int, holding: Set<String>) async throws -> [(

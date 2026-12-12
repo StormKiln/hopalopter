@@ -62,6 +62,23 @@ private func profile(
 
 @Suite struct FamilyStoreContractTests {
   @Test(arguments: storeFactories)
+  func aBatchOfPlacesMergesEachLikeSingleUpserts(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(prog(pos: 50, at: t(10), dev: "a", profile: "p1"))
+    try await s.upsert(
+      [
+        prog(pos: 20, at: t(5), dev: "b", profile: "p1"),  // older: loses
+        prog(pos: 30, at: t(5), dev: "b", profile: "p2"),
+        prog(pos: 40, at: t(6), dev: "b", profile: "p3", episode: "e2"),
+      ])
+    #expect(try await s.progress(profileId: "p1", episodeId: "e1")?.positionSec == 50)
+    #expect(try await s.progress(profileId: "p2", episodeId: "e1")?.positionSec == 30)
+    #expect(try await s.progress(profileId: "p3", episodeId: "e2")?.positionSec == 40)
+    try await s.upsert([EpisodeProgress]())  // nothing to write
+    #expect(try await s.progress(profileId: "p2", episodeId: "e1")?.positionSec == 30)
+  }
+
+  @Test(arguments: storeFactories)
   func olderProgressDoesNotOverwrite(make: StoreFactory) async throws {
     let s = try make()
     try await s.upsert(prog(pos: 50, at: t(10), dev: "a"))

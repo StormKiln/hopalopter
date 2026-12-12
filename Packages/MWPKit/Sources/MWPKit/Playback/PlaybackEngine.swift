@@ -90,7 +90,35 @@ public struct ListenerHandOver: Equatable, Sendable {
 
   public private(set) var current: Episode?
   public private(set) var isPlaying = false
-  public private(set) var position: Double = 0
+  /// Where the story is, in seconds: always the latest place for whoever reads it. Observers
+  /// hear every tick of the player only while `livePosition` is on.
+  public private(set) var position: Double {
+    get {
+      access(keyPath: \.position)
+      return storedPosition
+    }
+    set {
+      withMutation(keyPath: \.position) { storedPosition = newValue }
+      announcedPosition = newValue
+    }
+  }
+  @ObservationIgnored private var storedPosition: Double = 0
+  /// The place observers last heard.
+  @ObservationIgnored private var announcedPosition: Double = 0
+  /// Whether observers of `position` hear every tick of the player (about once a second). On
+  /// while something on screen shows the place. The app turns it off in the background (#116),
+  /// where every tick would re-render views nobody sees: ticks then move `position` silently,
+  /// and observers hear the place only when it changes for a reason (a story starting, a seek,
+  /// a pause, a handover) and every `quietPositionStep` seconds of story (the lock screen's
+  /// drift check). Turning it on again tells them the place at once.
+  @ObservationIgnored public var livePosition = true {
+    didSet {
+      if livePosition, !oldValue { position = storedPosition }
+    }
+  }
+  /// How far the story moves between position updates observers hear while `livePosition` is
+  /// off.
+  public static let quietPositionStep: Double = 30
   public private(set) var listeners: [String] = []
   /// See `ListenerHandOver`. Ends when it is applied, when the listeners are set explicitly (a
   /// story chosen, `changeListeners`) and when the story is stopped or unloaded.
@@ -1156,7 +1184,11 @@ public struct ListenerHandOver: Equatable, Sendable {
     switch event {
     case .time(let t):
       guard t.isFinite else { return }
-      position = t
+      if livePosition || abs(t - announcedPosition) >= Self.quietPositionStep {
+        position = t
+      } else {
+        storedPosition = t  // the place moves on; nobody is told (see `livePosition`)
+      }
       applyFade(at: t)
       if let recorder {
         do { try await recorder.tick(position: t) } catch { log.error("tick failed: \(error)") }
@@ -1415,9 +1447,11 @@ public struct ListenerHandOver: Equatable, Sendable {
     position = seconds
     // Back to full volume, unless the new place is itself inside a bedtime's last minute.
     applyFade(at: seconds)
+    // Saved at once: the recorder only saves every 20 s on its own, and a seek is a choice
+    // worth keeping if the app is killed straight after.
     if let recorder {
-      do { try await recorder.tick(position: seconds) } catch {
-        log.error("tick after seek failed: \(error)")
+      do { try await recorder.flush(position: seconds) } catch {
+        log.error("save after seek failed: \(error)")
       }
     }
   }

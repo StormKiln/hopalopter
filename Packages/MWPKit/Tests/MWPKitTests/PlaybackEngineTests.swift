@@ -223,13 +223,14 @@ final class GatedStore: FamilyStore {
   func fireLast() async { await pending.last?.fire() }
 }
 
-/// Advances 10 s on every read, so every recorder tick is due for a save.
+/// Advances 30 s on every read (more than `PlaybackRecorder.defaultSaveInterval`), so every
+/// recorder tick is due for a save.
 final class TickingClock: WallClock, @unchecked Sendable {
   private let lock = NSLock()
   private var t = Date(timeIntervalSince1970: 1_800_000_000)
   func now() -> Date {
     lock.withLock {
-      t += 10
+      t += 30
       return t
     }
   }
@@ -272,7 +273,8 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     isOnline: @escaping @MainActor () -> Bool = { true },
     catalogDirectory: URL? = nil, bedtimeStore: (any BedtimeRunStoring)? = nil,
     bedtimeNow: @escaping @MainActor () -> Date = { Date() },
-    random: any RandomNumberGenerator = SystemRandomNumberGenerator()
+    random: any RandomNumberGenerator = SystemRandomNumberGenerator(),
+    clock: any WallClock = TickingClock()
   ) async throws {
     let fixtureDir =
       try catalogDirectory
@@ -292,7 +294,7 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
       player: player, catalog: catalog,
       endpoint: endpointProvider ?? FixedProvider(endpoint: contentEndpoint),
       files: files, prefetcher: prefetcher, store: store, outbox: outbox, deviceId: deviceId,
-      clock: TickingClock(),
+      clock: clock,
       sleepTimer: SleepTimer(scheduler: scheduler, store: bedtimeStore, now: bedtimeNow),
       isOnline: isOnline, random: random)
   }
@@ -1243,9 +1245,18 @@ extension PlaybackEngineStopTests {
 actor JournalOutbox: Outbox {
   private let inner = InMemoryOutbox()
   private(set) var appended: [SyncOp] = []
+  /// Writes made: one per `append`, one per `append(contentsOf:)` (a transaction each, in the
+  /// app's SwiftData outbox).
+  private(set) var writes = 0
   func append(_ op: SyncOp) async throws {
+    writes += 1
     appended.append(op)
     try await inner.append(op)
+  }
+  func append(contentsOf ops: [SyncOp]) async throws {
+    writes += 1
+    appended += ops
+    for op in ops { try await inner.append(op) }
   }
   func pending(limit: Int) async throws -> [(seq: Int, op: SyncOp)] {
     try await inner.pending(limit: limit)

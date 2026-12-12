@@ -9,7 +9,18 @@ public struct SystemClock: WallClock {
 }
 
 /// Durable queue of local writes awaiting sync.
-public protocol Outbox: Sendable { func append(_ op: SyncOp) async throws }
+public protocol Outbox: Sendable {
+  func append(_ op: SyncOp) async throws
+  /// Queues `ops` in order, as `append` would one by one. A persistent outbox writes them in one
+  /// transaction (the recorder saves every listener's place at once).
+  func append(contentsOf ops: [SyncOp]) async throws
+}
+
+extension Outbox {
+  public func append(contentsOf ops: [SyncOp]) async throws {
+    for op in ops { try await append(op) }
+  }
+}
 
 public enum RecorderError: Error, Equatable { case noListeners }
 
@@ -27,6 +38,12 @@ public enum RecorderError: Error, Equatable { case noListeners }
 /// `alreadyCredited` carries listeners over from an earlier recorder of the same play-through
 /// (e.g. the listener set changed past the listen threshold): they get no second listen.
 public actor PlaybackRecorder {
+  /// How often `tick` saves the place while playing. A save is a transaction in the store and
+  /// one in the outbox, so this is most of what playing costs the app in the background; pause,
+  /// seek, stop, the end of the story and the app leaving the screen save at once (`flush`),
+  /// so at most this much is lost if the app is killed mid-play.
+  public static let defaultSaveInterval: TimeInterval = 20
+
   private let episode: Episode
   private let listeners: [String]
   private let deviceId: String
@@ -47,7 +64,7 @@ public actor PlaybackRecorder {
 
   public init(
     episode: Episode, listeners: [String], deviceId: String, store: any FamilyStore,
-    outbox: any Outbox, clock: any WallClock, saveInterval: TimeInterval = 5,
+    outbox: any Outbox, clock: any WallClock, saveInterval: TimeInterval = defaultSaveInterval,
     listenThreshold: Double = 0.9, alreadyCredited: Set<String> = []
   ) async throws {
     var seen = Set<String>()
@@ -78,7 +95,7 @@ public actor PlaybackRecorder {
   /// This recorder crossed the listen threshold (or finished) and started crediting listens.
   public var hasCreditedListen: Bool { listenCompletedAt != nil }
 
-  /// Called by the player about once a second and on seek.
+  /// Called by the player about once a second; saves at most every `saveInterval`.
   public func tick(position rawPosition: Double) async throws {
     guard !isFinished, let position = sanitized(rawPosition) else { return }
     let due =
@@ -161,15 +178,16 @@ public actor PlaybackRecorder {
     }
   }
 
+  /// Every listener's place in one store write and one outbox write.
   private func save(position: Double) async throws {
     let now = stamp()
     lastSaveClockMs = epochMillis(clock.now())
-    for id in listeners {
-      let progress = EpisodeProgress(
-        profileId: id, episodeId: episode.id, positionSec: position, updatedAt: now,
+    let places = listeners.map {
+      EpisodeProgress(
+        profileId: $0, episodeId: episode.id, positionSec: position, updatedAt: now,
         deviceId: deviceId)
-      try await store.upsert(progress)
-      try await outbox.append(.progress(progress))
     }
+    try await store.upsert(places)
+    try await outbox.append(contentsOf: places.map { .progress($0) })
   }
 }

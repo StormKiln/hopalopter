@@ -4,9 +4,10 @@ import Network
 import Observation
 
 /// Feeds the sync engine its background triggers (plan "Sync triggers"): network regained,
-/// playback save points (pause, stop, story change) and every 30 s while playing. Launch,
-/// foreground, profile edits and "Sync now" are requested by `AppContainer` directly. The
-/// engine coalesces everything into at most one run plus one follow-up.
+/// playback save points (pause, stop, story change) and every `SyncTriggerPolicy.playingInterval`
+/// while playing. Launch, foreground, profile edits and "Sync now" are requested by
+/// `AppContainer` directly. The engine coalesces everything into at most one run plus one
+/// follow-up. While a story plays, the ticker wakes only when a playing sync is due (#116).
 @MainActor final class SyncTriggers {
   private let engine: PlaybackEngine
   private let request: @MainActor (SyncReason) -> Void
@@ -15,8 +16,6 @@ import Observation
   private var ticker: Task<Void, Never>?
   private var pathTask: Task<Void, Never>?
   private var started = false
-  /// How often the playing cadence is checked; the policy decides when 30 s have passed.
-  static let tickInterval: Duration = .seconds(5)
 
   init(engine: PlaybackEngine, request: @escaping @MainActor (SyncReason) -> Void) {
     self.engine = engine
@@ -42,7 +41,7 @@ import Observation
   }
 
   private func pathChanged(satisfied: Bool) {
-    if let reason = policy.pathChanged(satisfied: satisfied) { request(reason) }
+    if let reason = policy.pathChanged(satisfied: satisfied, now: Date()) { request(reason) }
   }
 
   // MARK: Playback
@@ -65,7 +64,8 @@ import Observation
       guard ticker == nil else { return }
       ticker = Task { [weak self] in
         while !Task.isCancelled {
-          try? await Task.sleep(for: Self.tickInterval)
+          guard let wait = self?.policy.secondsUntilNextTick(now: Date()) else { return }
+          try? await Task.sleep(for: .seconds(wait))
           guard let self, !Task.isCancelled else { return }
           self.tick()
         }
