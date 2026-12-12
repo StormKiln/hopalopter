@@ -47,6 +47,8 @@ import os
   let files: FileStore
   let downloads: DownloadManager
   let resumer: DownloadResumer
+  /// Keeps each listener's next stories downloaded ("Keep the next stories ready").
+  let autoDownloads: AutoDownloader
   let engine: PlaybackEngine
   let audio: AppAudio
   let profiles: ProfileService
@@ -190,6 +192,7 @@ import os
     #if DEBUG
       try DebugLaunch.simulateStoreFailureOnce()
       DebugLaunch.seedKidModeIfRequested(defaults)
+      DebugLaunch.seedAutoDownloadIfRequested(defaults)
     #endif
     let stack = try SwiftDataStack.make(url: storage.storeURL)
     store = stack.store
@@ -228,7 +231,15 @@ import os
       removedCollections: RemovedCollections(defaults: defaults),
       removedStories: RemovedCollections(defaults: defaults, key: RemovedCollections.storiesKey))
     downloads.allowCellular = defaults.bool(forKey: Self.allowCellularKey)
-    resumer = DownloadResumer(downloads: downloads)
+    downloads.freeSpace = { [files] in VolumeSpace.read(at: files.root)?.available }
+    // Finishing interrupted and failed stories is the resumer's job; a collection that is only
+    // partly downloaded is what the next-stories window leaves behind, not an interrupted one.
+    resumer = DownloadResumer(downloads: downloads, resumesCollections: false)
+    autoDownloads = AutoDownloader(
+      queue: downloads, files: files, store: store, defaults: defaults,
+      index: { [catalog] in catalog.index },
+      isLowPowerMode: { ProcessInfo.processInfo.isLowPowerModeEnabled },
+      space: { [files] in Self.volumeSpace(at: files.root) })
     let localPlayer = AVQueueAudioPlayer()
     let reachability = NetworkReachability()  // kept alive by the closures below
     #if DEBUG
@@ -245,10 +256,12 @@ import os
     }
     engine = PlaybackEngine(
       player: localPlayer, catalog: catalog, endpoint: provider, files: files,
-      prefetcher: downloads, store: store, outbox: outbox, deviceId: deviceId, clock: clock,
+      prefetcher: nil, store: store, outbox: outbox, deviceId: deviceId, clock: clock,
       sleepTimer: SleepTimer(store: UserDefaultsBedtimeRunStore(defaults: defaults)),
       isOnline: { reachability.isOnline })
     downloads.isInUse = { [engine] id in engine.episodesInUse.contains(id) }
+    // The next stories follow the listeners: a story starting or ending moves a place.
+    engine.onPlaceChanged = { [autoDownloads] in autoDownloads.requestRun() }
     audio = AppAudio(engine: engine, catalog: catalog)
     profiles = ProfileService(store: store, outbox: outbox, deviceId: deviceId, clock: clock)
     favourites = FavouritesService(
@@ -281,6 +294,24 @@ import os
     voice.isCarPlayActive = { [weak self] in self?.isCarPlayConnected ?? false }
     wireSync()
     wireCast()
+    watchLowPowerMode()
+  }
+
+  private static func volumeSpace(at root: URL) -> VolumeSpace? {
+    #if DEBUG
+      if let fake = DebugLaunch.fixtureVolumeSpace { return fake }
+    #endif
+    return VolumeSpace.read(at: root)
+  }
+
+  /// Low Power Mode stops automatic downloads; leaving it starts them again.
+  private func watchLowPowerMode() {
+    // The container lives as long as the app, so the observer is never removed.
+    _ = NotificationCenter.default.addObserver(
+      forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+    ) { [autoDownloads] _ in
+      Task { @MainActor in autoDownloads.requestRun() }
+    }
   }
 
   // MARK: Voice search
@@ -371,7 +402,11 @@ import os
         self.log.error("profile read after sync failed: \(error)")
       }
       await self.listenersChanged()
+      self.autoDownloads.requestRun()  // someone's place may have moved
     }
+    // The first run has settled what the family has: only now is a profile or place that is not
+    // here really missing (see `AutoDownloader.syncFinished`).
+    sync.onRunFinished = { [weak self] in self?.autoDownloads.syncFinished() }
   }
 
   /// The CDN or audio key changed (pairing, rotation, disconnect): reload the catalog with it
@@ -380,6 +415,7 @@ import os
     await catalog.reloadEndpoint()
     updateSiriVocabulary()
     if let index = catalog.index { await resumer.resume(index: index) }
+    autoDownloads.requestRun()
     await refreshModels()
   }
 
@@ -508,6 +544,7 @@ import os
   func reloadCatalog() async {
     await catalog.load()
     updateSiriVocabulary()
+    autoDownloads.requestRun()
   }
 
   /// After every catalog load: Siri hears the stories' names (see `SiriVocabulary`).
@@ -527,9 +564,10 @@ import os
     return isReady
   }
 
-  /// Re-attaches to background downloads that kept running while the app was closed and
-  /// finishes interrupted collections (never ones the user removed).
+  /// Re-attaches to background downloads that kept running while the app was closed, finishes
+  /// interrupted stories (never ones the user removed) and keeps the next stories ready.
   private func adoptDownloads() {
+    autoDownloads.requestRun()
     guard let index = catalog.index else { return }
     Task { await resumer.resume(index: index) }
   }
@@ -538,6 +576,7 @@ import os
   func didBecomeActive() {
     guard started, isReady else { return }
     requestSync(.foreground)
+    autoDownloads.requestRun()  // Low Power Mode or space may have changed while away
     guard let index = catalog.index else { return }
     Task { await resumer.resumeIfDue(index: index) }
   }

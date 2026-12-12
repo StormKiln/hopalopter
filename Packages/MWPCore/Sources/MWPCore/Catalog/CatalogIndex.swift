@@ -39,6 +39,9 @@ public struct CatalogIndex: Sendable {
     collectionsByID.values.sorted { ($0.order, $0.id) < ($1.order, $1.id) }
   }
 
+  /// The catalog lists no stories at all (an empty or failed load, not a real library).
+  public var hasNoEpisodes: Bool { episodesByID.isEmpty }
+
   public func episode(_ id: String) -> Episode? { episodesByID[id] }
   public func season(_ id: String) -> Season? { seasonsByID[id] }
   public func collection(_ id: String) -> StoryCollection? { collectionsByID[id] }

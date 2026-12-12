@@ -67,6 +67,10 @@ public struct StuckOp: Equatable, Sendable {
 
   /// Called after a run that applied at least one change made by another device.
   @ObservationIgnored public var onRemoteChanges: (@MainActor () async -> Void)?
+  /// Called when every run asked for so far is over, whatever the outcome (also on a device that
+  /// is not paired, where it ends at once), after `onAudioKeyChanged` and `onRemoteChanges`. The
+  /// first call is the moment the store holds whatever the family had to say, as far as it can.
+  @ObservationIgnored public var onRunFinished: (@MainActor () -> Void)?
   /// Called when `/sync` returns an audio key different from the stored one (already saved).
   @ObservationIgnored public var onAudioKeyChanged: (@MainActor (ContentEndpoint) -> Void)?
   /// Called during `pair` with the server-issued device id, before the first sync. The app
@@ -160,6 +164,7 @@ public struct StuckOp: Equatable, Sendable {
     if let endpoint { onAudioKeyChanged?(endpoint) }
     // The store changed even if a run then failed or was cancelled: let the app refresh.
     if remote, let onRemoteChanges { await onRemoteChanges() }
+    onRunFinished?()
   }
 
   // MARK: Pairing

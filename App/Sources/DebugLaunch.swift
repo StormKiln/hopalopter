@@ -20,6 +20,10 @@
   ///   `-UITestFixture` or `-SeedProfiles`), as if a grown-up had started it from Family.
   /// - `-KidModeAskToLeave`: with `-KidMode`, the kid screen asks "Leave kid mode?" as soon as it
   ///   shows, as VoiceOver's "Leave kid mode" action does.
+  /// - `-LowDiskSpace`: with `-UITestFixture`, the disk reads as nearly full (0.5 GB free of 8), so
+  ///   "Keep the next stories ready" says "Not enough free space". Without it the fixture's disk
+  ///   reads as roomy, whatever the machine running the tests has left.
+  /// - `-NoAutoDownload`: with `-UITestFixture`, "Keep the next stories ready" starts switched off.
   /// - `-SimulateStoreFailure`: the first attempt to open the family store fails (Retry works).
   /// - `-PairLink <mwp://pair?…>`: opens Family → Connect with that link, as if it had been
   ///   opened from outside. Under `-UITestFixture` the grown-up check is skipped and Join is
@@ -65,6 +69,22 @@
       guard isUITestFixture, ProcessInfo.processInfo.arguments.contains("-SeedKidModeRemoved")
       else { return }
       defaults.set("missing-id", forKey: KidModeState.defaultsKey)
+    }
+
+    /// The disk the fixture pretends to have; nil outside `-UITestFixture`.
+    static var fixtureVolumeSpace: VolumeSpace? {
+      guard isUITestFixture else { return nil }
+      let gb: Int64 = 1_000_000_000
+      return ProcessInfo.processInfo.arguments.contains("-LowDiskSpace")
+        ? VolumeSpace(available: gb / 2, total: 8 * gb)
+        : VolumeSpace(available: 100 * gb, total: 200 * gb)
+    }
+
+    /// `-NoAutoDownload`: called before `AutoDownloader` reads its defaults.
+    static func seedAutoDownloadIfRequested(_ defaults: UserDefaults) {
+      guard isUITestFixture, ProcessInfo.processInfo.arguments.contains("-NoAutoDownload")
+      else { return }
+      defaults.set(false, forKey: AutoDownloader.enabledKey)
     }
 
     static func apply(to app: AppContainer) async {

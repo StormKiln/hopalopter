@@ -148,7 +148,8 @@ struct FamilyView: View {
   }
 }
 
-/// Storage used, Download everything, mobile data, and per-collection removal.
+/// Storage used, Download everything, mobile data, keeping the next stories ready, and
+/// per-collection removal.
 private struct DownloadsSection: View {
   let unlocked: Bool
   @Environment(AppContainer.self) private var app
@@ -191,6 +192,8 @@ private struct DownloadsSection: View {
         .padding(.horizontal, 16)
         .frame(minHeight: 64)
         .disabled(!unlocked)
+        divider
+        keepReadyRows
         ForEach(app.catalog.index?.collections ?? []) { collection in
           divider
           collectionRow(collection)
@@ -223,6 +226,80 @@ private struct DownloadsSection: View {
       }
     } message: { _ in
       Text("Stories will stream until they download again.")
+    }
+  }
+
+  /// "Keep the next stories ready" and how many; with the reason when it is held back.
+  @ViewBuilder private var keepReadyRows: some View {
+    @Bindable var auto = app.autoDownloads
+    Toggle(isOn: $auto.isEnabled) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Keep the next stories ready").font(.sans(17, .semibold)).foregroundStyle(palette.ink)
+        Text("Downloads each listener's story and the ones after it.")
+          .font(.sans(13, .regular, .footnote))
+          .foregroundStyle(palette.inkSoft)
+      }
+    }
+    .tint(palette.firefly)
+    .padding(.horizontal, 16)
+    .frame(minHeight: 64)
+    .disabled(!unlocked)
+    .accessibilityIdentifier("downloads.keepReady")
+    if auto.isEnabled {
+      divider
+      VStack(alignment: .leading, spacing: 8) {
+        Text("Stories ready for each listener")
+          .font(.sans(17, .semibold)).foregroundStyle(palette.ink)
+        HStack(spacing: 8) {
+          ForEach(Array(AutoDownloader.windowRange), id: \.self) { n in
+            let selected = auto.window == n
+            Button {
+              auto.window = n
+            } label: {
+              Text("\(n)")
+                .font(.sans(17, .bold, .body))
+                .foregroundStyle(palette.ink)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(
+                  RoundedRectangle(cornerRadius: 12)
+                    .fill(selected ? palette.firefly : palette.bg)
+                )
+                .overlay(
+                  RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(
+                      selected ? palette.ink : palette.line, lineWidth: selected ? 2 : 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(n == 1 ? "1 story" : "\(n) stories")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("downloads.window.\(n)")
+          }
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 12)
+      .disabled(!unlocked)
+    }
+    if let reason = Self.reason(for: auto.status) {
+      divider
+      Label(reason, systemImage: "exclamationmark.circle")
+        .font(.sans(15, .semibold, .subheadline))
+        .foregroundStyle(palette.berry)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .padding(.horizontal, 16)
+        .accessibilityIdentifier("downloads.autoStatus")
+    }
+    divider
+  }
+
+  /// Why the next stories are not being fetched, when it is not the user's own doing.
+  private static func reason(for status: AutoDownloadStatus) -> String? {
+    switch status {
+    case .off, .ready: nil
+    case .lowPowerMode: "Paused while Low Power Mode is on"
+    case .notEnoughSpace: "Not enough free space"
     }
   }
 

@@ -145,9 +145,10 @@ written to every selected profile. (Alternatives: selected-profile-only; a "Fami
 
 ## 8. Downloads [call]
 
-- When a profile first plays from a collection, the whole collection downloads automatically in
-  the background (Wi-Fi by default; cellular allowed via a setting). Settings → "Download
-  everything" and per-season remove; storage summary.
+- ~~When a profile first plays from a collection, the whole collection downloads automatically in
+  the background.~~ Replaced (#73, see section 16): the device keeps each listener's current story
+  and the next few downloaded (Wi-Fi by default; cellular allowed via a setting). Settings →
+  "Download everything" and per-season remove; storage summary.
 - Anything not yet downloaded streams from CloudFront (cellular allowed for streaming, so the car
   always works).
 
@@ -224,3 +225,4 @@ AWS account credentials.
 - **Leaving a story at or past 90%** (Next, choosing another story, or it being unloaded) counts as finishing it: the listen is credited once and its saved place goes back to 0:00. Changing who's listening never credits anyone twice in one play-through; someone who joins at or past 90% is credited.
 - **Visual design approved:** `docs/design/screens-approved.html` — Morning/Night palettes, Young Serif + Atkinson Hyperlegible Next, arched lantern window, tabs Home / Stories / Family.
 - **Sync & hosting:** AWS sync service and pairing as built in Plan 2 (`docs/sync-wire-contract.md` is the contract); app learns API URL from the pairing QR and `cdnBase` + `audioKey` from the API.
+- **Downloads follow the listeners, not the collection (#73).** Playing a story no longer downloads its whole collection. "Keep the next stories ready" (on by default; 1 to 5 stories, default 3, in Family → Downloads behind the grown-up check) downloads, for every listener, the story they are on and the next few (`AutoDownloadPlanner`), after launch, after a sync, when a story starts or ends, and when the app comes back. It holds off in Low Power Mode and when less than 1 GB or 10% of the disk would be left, and says why. "Download everything" and removing a collection stay the user's to use. A story or collection the user removed is not refilled, except that a story inside a listener's window is fetched (a story you are about to hear wins). Details and device checks: `docs/testing/auto-downloads.md`.

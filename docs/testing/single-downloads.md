@@ -2,7 +2,7 @@
 
 `DownloadManager` can fetch and remove one story at a time (#72), and it remembers what it was
 asked to fetch until the file is installed. There is no screen for it yet (the Storage screen and
-"Keep the next stories ready" are #74 and #73), so the unit tests carry most of the checking. This
+"Keep the next stories ready" is #73, see `auto-downloads.md`), so the unit tests carry most of the checking. This
 note lists what they cover and what only a real device can show.
 
 Unit tests (MWPKit, `make kit-test`): `DownloadManagerTests` in `DownloadTests.swift`
@@ -28,8 +28,8 @@ this file open").
   app's defaults) until the user downloads it again with `download(episodes:)` or "Download
   everything". `resumeIfIncomplete`, `prefetchUnlessRemoved` and `ensureCollection` skip it, so
   playback streams it; a collection whose only gap is removed stories counts as complete.
-  `download(episodes:)` clears the mark, so an automatic downloader (#73) must not call it for
-  stories the user removed. `resumePending` forgets pending records of marked stories and marks of
+  `download(episodes:)` clears the mark, so the automatic downloader uses
+  `downloadAutomatically(episodes:)` instead, which leaves marks alone (`auto-downloads.md`). `resumePending` forgets pending records of marked stories and marks of
   stories that left the catalog, and adoption cancels a running task of a marked story.
 - A story is saved to `pending.json` next to the audio manifest when it is queued, and the
   failure is saved with it when it fails (network, HTTP 403 from a rotated audio key, bad
@@ -38,15 +38,20 @@ this file open").
   calls `resumePending`, which queues every saved story that is still in the catalog and has no
   file. Stories that left the catalog are forgotten. Network and HTTP failures (403 included) are
   retried every time; a bad checksum only once the catalog's sha for the story has changed; a
-  storage failure at the next launch (TODO #73: also when free space grows). The collection pass
-  (`resumeIfIncomplete`) follows the same rules: such stories are neither counted as failed nor
-  queued again.
+  storage failure at the next launch, or once free space has grown by the story's size since it
+  failed. The collection pass (`resumeIfIncomplete`, `shouldRetry` too) follows the same rules:
+  such stories are neither counted as failed nor queued again. The app no longer runs the
+  collection pass (see `auto-downloads.md`). An empty catalog prunes nothing (neither the pending
+  list nor the removal marks). A download that was delivered after a relaunch for a story the
+  user removed is not installed.
 - Wi-Fi only: with "Allow cellular" off, nothing starts unless the connection is Wi-Fi (or
   wired); stories wait as `.queued`. A Personal Hotspot counts as cellular. They start when Wi-Fi
   arrives, or when the switch is turned on. Offline also waits. Requests also set
   `allowsExpensiveNetworkAccess` from the same switch. The app reads the path from
   `NetworkReachability`, which assumes offline until the first path update (a moment after launch).
-  Downloads already running when the connection changes are left to URLSession.
+  Downloads already running when the connection changes are left to URLSession. Turning "Allow
+  cellular" on or off stops a running download made under the other setting and queues it again
+  under the new one (a download picked up from an earlier launch can't be, and keeps its request).
 
 ## On a device
 

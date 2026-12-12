@@ -129,6 +129,7 @@ private func listen(_ ep: String, id: UUID = UUID(), device: String) -> SyncOp {
   let sleeps = SleepLog()
   let engine: SyncEngine
   var remoteChangeCalls = 0
+  var finishedRuns = 0
   var endpoints: [ContentEndpoint] = []
   var paired: [String] = []
 
@@ -143,6 +144,7 @@ private func listen(_ ep: String, id: UUID = UUID(), device: String) -> SyncOp {
       api: server.api(), credentials: self.creds, outbox: outbox, store: store,
       clock: EngineClock(), sleeper: { await sleeps.add($0) }, jitter: { jitter })
     engine.onRemoteChanges = { [unowned self] in self.remoteChangeCalls += 1 }
+    engine.onRunFinished = { [unowned self] in self.finishedRuns += 1 }
     engine.onAudioKeyChanged = { [unowned self] in self.endpoints.append($0) }
     engine.onPaired = { [unowned self] in self.paired.append($0) }
   }
@@ -165,6 +167,35 @@ private func waitUntil(_ cond: @MainActor () -> Bool) async {
 // MARK: Tests
 
 @MainActor @Suite struct SyncEngineTests {
+
+  @Test func aRunReportsWhenItIsFinishedEvenWithNothingNew() async throws {
+    let server = FakeSyncServer()
+    let d = Device(server)
+    await d.engine.syncNow()
+    #expect(d.finishedRuns == 1)
+    #expect(d.remoteChangeCalls == 0)
+    await d.engine.syncNow()
+    #expect(d.finishedRuns == 2)
+  }
+
+  @Test func aDeviceThatIsNotPairedStillReportsTheRunFinished() async throws {
+    let d = Device(FakeSyncServer(), creds: .notPaired)
+    await d.engine.syncNow()
+    #expect(d.finishedRuns == 1)
+  }
+
+  @Test func theRunIsReportedFinishedAfterTheRemoteChangesWereHandled() async throws {
+    let server = FakeSyncServer()
+    let a = Device(server)
+    let b = Device(server)
+    try await a.write(profile("ivy", "Ivy", device: a.deviceId))
+    await a.engine.syncNow()
+    var order: [String] = []
+    b.engine.onRemoteChanges = { order.append("changes") }
+    b.engine.onRunFinished = { order.append("finished") }
+    await b.engine.syncNow()
+    #expect(order == ["changes", "finished"])
+  }
 
   @Test func twoDevicesConverge() async throws {
     let server = FakeSyncServer()
