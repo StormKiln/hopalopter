@@ -55,9 +55,14 @@ Run it on a real iPhone before a TestFlight build that touches Home, the sleep t
 6. **Casting.** Connect a speaker, then tap Start bedtime: the story plays on the speaker, the tile
    reads "Story 1 of 2", and with the phone locked the speaker stops after story 2 (as
    bedtime.md step 12). Also tap it while the speaker is reconnecting: the story waits for the
-   session and then plays on the speaker, not over it on the phone.
-7. **Replacing a run.** During story 2 of a two-story run, tap Start bedtime: the story starts
-   again and the tile reads "Story 1 of 2" (it does not stop after one more story).
+   session and then plays on the speaker, not over it on the phone. If you pause (or start another
+   story) while it waits, the tap is cancelled: nothing plays and the timer stays off.
+7. **Replacing a run.** During story 2 of a two-story run, tap Start bedtime: story 2 is the
+   Continue story and is already playing, so it carries on (no restart, no jump back) and the tile
+   reads "Story 1 of 2": it is now the first of a new two-story run, so one more story follows
+   and then it stops. Pause it and tap Start bedtime again: it resumes from where it was, and the
+   tile still reads "Story 1 of 2". A story that was part-way through when you tapped counts as
+   story 1 in full; the count does not know how much of it was already heard.
 8. **VoiceOver.** The button is read "Start bedtime, 2 stories" with the hint "Plays <story>, then
    stops after 2 stories." The menu is "Bedtime options". In the sheet, the count is one element
    ("Stories, 2") that swipe up and down changes; Fewer stories and More stories are buttons.

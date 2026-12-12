@@ -298,7 +298,10 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
     defaults.set(clamped, forKey: Self.bedtimeStoriesKey)
   }
 
-  /// With no history yet: the very first story, as the Continue card invites.
+  /// With no history yet: the very first story (first season of the first collection), which the
+  /// Continue card invites and Start bedtime plays. Nil with no catalog or no story in it.
+  public var firstStoryId: String? { catalog.index.flatMap(firstStory)?.id }
+
   private func firstStory(_ index: CatalogIndex) -> Episode? {
     guard let collection = index.collections.first,
       let season = index.seasons(inCollection: collection.id).first
@@ -307,7 +310,7 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
   }
 
   /// Plays the listeners' Continue story (else the first story of the first collection) with
-  /// `play`, then sets the sleep timer to `bedtimeStories` stories with `setTimer`, so the story
+  /// `play` (true when the start ran), then sets the sleep timer to `bedtimeStories` stories with `setTimer`, so the story
   /// that is playing is story 1. Nothing else: no dimming or locking. `play` is the app's
   /// ordinary play-a-story command, so Cast (a held command, a rejoined speaker, the queue on the
   /// speaker) and the offline message are the engine's own.
@@ -318,7 +321,7 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
   /// moment after it starts, so a double tap starts one run.
   @discardableResult
   public func startBedtime(
-    play: @MainActor (_ episodeId: String) async -> Void,
+    play: @MainActor (_ episodeId: String) async -> Bool,
     setTimer: @MainActor (SleepTimerMode) -> Void
   ) async -> StartBedtimeOutcome {
     guard let index = catalog.index else { return .nothingToPlay }
@@ -338,7 +341,9 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
     }
     let errors = engine.errorCount
     // The story already playing carries on from where it is.
-    if !(engine.isPlaying && engine.current?.id == id) { await play(id) }
+    // `play` says whether the start ran: a start cancelled while held for the Cast session
+    // (a pause, or a later play) did not, even when this story is the one still loaded.
+    if !(engine.isPlaying && engine.current?.id == id), !(await play(id)) { return .notStarted }
     guard engine.current?.id == id, engine.isLoaded, engine.errorCount == errors else {
       return .notStarted
     }

@@ -73,7 +73,7 @@ struct HomeView: View {
     Group {
       if let card = home.continueCard {
         ContinueCardView(card: card, accentHex: accent(forEpisode: card.episodeId))
-      } else if let first = firstStory {
+      } else if let first = firstStory(home) {
         ContinueCardView(card: first, accentHex: accent(forEpisode: first.episodeId))
       }
     }
@@ -142,11 +142,12 @@ struct HomeView: View {
     }
   }
 
-  /// With no history yet, invite them to the very first story.
-  private var firstStory: ContinueCard? {
-    guard let index = app.catalog.index, let collection = index.collections.first,
-      let season = index.seasons(inCollection: collection.id).first,
-      let episode = index.episodes(inSeason: season.id).first
+  /// With no history yet, invite them to the very first story (the one Start bedtime plays:
+  /// `HomeModel.firstStoryId`).
+  private func firstStory(_ home: HomeModel) -> ContinueCard? {
+    guard let index = app.catalog.index, let id = home.firstStoryId, let episode = index.episode(id),
+      let season = index.season(episode.seasonId),
+      let collection = index.collection(season.collectionId)
     else { return nil }
     let name = collection.subtitle.flatMap { $0.isEmpty ? nil : $0 } ?? collection.title
     let art = [episode.artwork, season.artwork, collection.artwork].compactMap { $0 }.first

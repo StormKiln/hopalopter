@@ -648,14 +648,17 @@ import os
   // MARK: Playback
 
   /// Plays for the selected listeners; with nobody selected, asks who's listening instead.
-  func play(_ episodeId: String, reason: StartReason = .userSelected) async {
-    guard !isPairing else { return }
+  /// False when nothing was started (pairing, nobody selected, or cancelled while held for Cast).
+  @discardableResult
+  func play(_ episodeId: String, reason: StartReason = .userSelected) async -> Bool {
+    guard !isPairing else { return false }
     guard !selection.selectedIds.isEmpty else {
       needsWhoListening = true
-      return
+      return false
     }
     holdEmptySelection = false
-    await audio.play(episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
+    return await audio.play(
+      episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
   }
 
   /// Play favourites: the selected listeners' hearts in library order, or shuffled once when the

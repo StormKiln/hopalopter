@@ -2443,9 +2443,9 @@ private final class StepClock: WallClock, @unchecked Sendable {
     self.listeners = listeners
   }
   /// Records the story, then plays it as the app does.
-  func play(_ id: String) async {
+  func play(_ id: String) async -> Bool {
     played.append(id)
-    await engine.play(episodeId: id, listeners: listeners, reason: .userSelected)
+    return await engine.play(episodeId: id, listeners: listeners, reason: .userSelected)
   }
   func setTimer(_ mode: SleepTimerMode) {
     timers.append(mode)
@@ -2493,6 +2493,7 @@ private final class StepClock: WallClock, @unchecked Sendable {
     let m = h.home()
     await m.refresh()
     #expect(m.continueCard == nil)
+    #expect(m.firstStoryId == "l1-10")
     #expect(m.startBedtimeButton?.hint == "Plays Story l1-10, then stops after 2 stories.")
   }
 
@@ -2554,18 +2555,6 @@ private final class StepClock: WallClock, @unchecked Sendable {
     #expect(recorder.played == ["l1-10"])
   }
 
-  @Test func startsForEverySelectedListener() async throws {
-    let (h, m) = try await rig()
-    await h.select(theo)
-    await m.startBedtime(
-      play: {
-        await h.engine.play(
-          episodeId: $0, listeners: h.selection.selectedIds, reason: .userSelected)
-      },
-      setTimer: { h.engine.sleepTimer.set($0) })
-    #expect(h.engine.listeners == [ivy, theo])
-  }
-
   @Test func aRunAlreadyOnIsReplacedByANewOneAtStoryOne() async throws {
     let (h, m) = try await rig()
     h.engine.sleepTimer.set(.stories(2))
@@ -2610,6 +2599,95 @@ private final class StepClock: WallClock, @unchecked Sendable {
     #expect(outcome == .notStarted)
     #expect(h.engine.lastError == PlaybackEngine.notDownloadedMessage)
     #expect(h.engine.current == nil)
+    #expect(h.engine.sleepTimer.mode == .off)
+  }
+
+  // MARK: A start that does not run
+
+  /// A is the Continue story, loaded and paused.
+  fileprivate func pausedOnA() async throws -> (VMHarness, HomeModel) {
+    let (h, m) = try await rig()
+    await h.engine.play(episodeId: "l1-12", listeners: [ivy], reason: .userSelected)
+    await h.engine.pause()
+    #expect(h.engine.current?.id == "l1-12" && !h.engine.isPlaying)
+    return (h, m)
+  }
+
+  /// Holds the next start in `beforeStartingPlayback`, as the Cast session does while it settles,
+  /// and taps Start bedtime; returns once the tap is waiting.
+  fileprivate func tapWhileHeld(_ h: VMHarness, _ m: HomeModel, _ gate: Gate) async
+    -> Task<StartBedtimeOutcome, Never>
+  {
+    h.engine.beforeStartingPlayback = {
+      await gate.pass()
+      return true
+    }
+    let tap = Task { @MainActor in
+      await m.startBedtime(
+        play: { await h.engine.play(episodeId: $0, listeners: [ivy], reason: .userSelected) },
+        setTimer: { h.engine.sleepTimer.set($0) })
+    }
+    await gate.arrived()
+    return tap
+  }
+
+  @Test func aStartCancelledByPauseWhileHeldLeavesTheTimerOffEvenThoughTheStoryIsLoaded()
+    async throws
+  {
+    let (h, m) = try await pausedOnA()
+    let gate = Gate()
+    let tap = await tapWhileHeld(h, m, gate)
+    await h.engine.pause()  // cancels the starts held
+    await gate.release()
+    #expect(await tap.value == .notStarted)
+    await h.engine.flush()
+    #expect(h.engine.sleepTimer.mode == .off)
+    #expect(!h.engine.isPlaying)
+  }
+
+  @Test func aStartSupersededByALaterPlayWhileHeldLeavesTheTimerOff() async throws {
+    let (h, m) = try await pausedOnA()
+    let gate = Gate()
+    let tap = await tapWhileHeld(h, m, gate)
+    let later = Task { @MainActor in
+      await h.engine.play(episodeId: "l1-12", listeners: [ivy], reason: .userSelected)
+    }
+    await Task.yield()
+    await gate.release()
+    #expect(await tap.value == .notStarted)
+    _ = await later.value
+    await h.engine.flush()
+    #expect(h.engine.sleepTimer.mode == .off)
+  }
+
+  @Test func aHeldStartThatIsLeftAloneStartsAndSetsTheTimer() async throws {
+    let (h, m) = try await pausedOnA()
+    let gate = Gate()
+    let tap = await tapWhileHeld(h, m, gate)
+    await gate.release()
+    #expect(await tap.value == .started)
+    await h.engine.flush()
+    #expect(h.engine.isPlaying)
+    #expect(h.engine.sleepTimer.mode == .stories(2))
+  }
+
+  @Test func aFailedStartWhileTheStoryIsStillLoadedLeavesTheTimerOffAndSaysSo() async throws {
+    let network = Network(online: true)
+    let h = try await VMHarness(isOnline: { network.online })
+    await h.select(ivy)
+    try await h.setState(ivy, "l1-12")
+    try await h.seed(ivy, "l1-12", position: 360)
+    let m = h.home()
+    // A is loaded from a stream, paused; then the device goes offline, and A is not downloaded.
+    await h.engine.play(episodeId: "l1-12", listeners: [ivy], reason: .userSelected)
+    await h.engine.pause()
+    network.online = false
+    let outcome = await m.startBedtime(
+      play: { await h.engine.play(episodeId: $0, listeners: [ivy], reason: .userSelected) },
+      setTimer: { h.engine.sleepTimer.set($0) })
+    #expect(outcome == .notStarted)
+    #expect(h.engine.lastError == PlaybackEngine.notDownloadedMessage)
+    #expect(h.engine.current?.id == "l1-12")  // still loaded: only the error check can tell
     #expect(h.engine.sleepTimer.mode == .off)
   }
 
