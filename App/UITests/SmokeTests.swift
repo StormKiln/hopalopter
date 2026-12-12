@@ -476,6 +476,51 @@ final class SmokeTests: XCTestCase {
     XCTAssertFalse(element(app, "mini.title").exists, "the heart started the story")
   }
 
+  /// Hearts two stories (the later one first), then Play favourites on Home plays the earlier one:
+  /// the list is in library order. The shuffle toggle changes what VoiceOver hears and is off to
+  /// begin with. The fixture stories last 30 s and the runner can be slow, so the test pauses
+  /// first and then reads which story is the playing one.
+  func testPlayFavouritesPlaysTheFirstFavouriteInLibraryOrder() {
+    let app = launch()
+    chooseListeners(app)
+    let collection = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test Tales'"))
+      .firstMatch
+    XCTAssertTrue(collection.waitForExistence(timeout: 10))
+    XCTAssertFalse(
+      element(app, "home.favourites.play").exists, "Play favourites shows with no hearts")
+    collection.tap()
+    for id in ["tests-s1-e03", "tests-s1-e02"] {
+      let heart = app.buttons["story.heart.\(id)"]
+      XCTAssertTrue(heart.waitForExistence(timeout: 10), "\(id) has no heart")
+      heart.tap()
+      let filled = XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "label == %@", "Remove from favourites"), object: heart)
+      XCTAssertEqual(XCTWaiter().wait(for: [filled], timeout: 5), .completed)
+    }
+    XCTAssertFalse(element(app, "mini.title").exists, "a heart started a story")
+
+    app.navigationBars.buttons.firstMatch.tap()
+    let play = app.buttons["home.favourites.play"]
+    XCTAssertTrue(play.waitForExistence(timeout: 5), "Home has no Play favourites")
+    XCTAssertEqual(play.label, "Play favourites, in order")
+    XCTAssertGreaterThanOrEqual(play.frame.height, 43.5, "Play favourites is under 44 pt")
+    let shuffle = element(app, "home.favourites.shuffle")  // a switch, since it is a toggle
+    XCTAssertTrue(shuffle.exists)
+    XCTAssertEqual(shuffle.value as? String, "Off")
+    shuffle.tap()
+    XCTAssertEqual(play.label, "Play favourites, shuffled")
+    XCTAssertEqual(shuffle.value as? String, "On")
+    shuffle.tap()
+    XCTAssertEqual(play.label, "Play favourites, in order")
+
+    play.tap()
+    XCTAssertTrue(element(app, "mini.title").waitForExistence(timeout: 10))
+    pauseFromMiniPlayer(app)
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(
+      mini.label.contains("The Quiet Pond"), "Play favourites started: \(mini.label)")
+  }
+
   /// "Elapsed 0:07" -> 7.
   private func seconds(of elapsed: XCUIElement) -> Int {
     let clock = elapsed.label.replacingOccurrences(of: "Elapsed ", with: "")
@@ -801,7 +846,8 @@ final class SmokeTests: XCTestCase {
   }
 
   /// At the largest text size the heart is still on Now Playing, whole inside the window, and
-  /// a tap on it hearts the story. (Kept apart from the test above, which fails on Play.)
+  /// a tap on it hearts the story, and Home's Play favourites and Shuffle are reachable. (Kept
+  /// apart from the test above, which fails on Play.)
   func testLargeDynamicTypeKeepsTheNowPlayingHeartHittable() {
     let app = launch([
       "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
@@ -819,6 +865,20 @@ final class SmokeTests: XCTestCase {
       predicate: NSPredicate(format: "label == %@", "Remove from favourites"), object: heart)
     XCTAssertEqual(
       XCTWaiter().wait(for: [filled], timeout: 5), .completed, "the heart did not fill")
+
+    // The Favourites row's Play favourites and Shuffle are whole and hittable on Home.
+    closeNowPlaying(app)
+    let screen = app.windows.firstMatch.frame
+    for id in ["home.favourites.play", "home.favourites.shuffle"] {
+      let button = element(app, id)
+      var swipes = 0
+      func isWhole() -> Bool { button.exists && button.isHittable && screen.contains(button.frame) }
+      while !isWhole(), swipes < 6 {
+        app.swipeUp()
+        swipes += 1
+      }
+      XCTAssertTrue(isWhole(), "\(id) cannot be reached at the largest text size")
+    }
   }
 
   /// A family store that can't be opened blocks the app with an explanation and Retry

@@ -1,8 +1,8 @@
 # Play list: "play these stories in this order, then stop" (manual checks)
 
 The engine can be given a list of stories (`PlaybackEngine.play(list:shuffled:listeners:)`,
-`AppAudio.play(list:shuffled:listeners:)`). The Play favourites button (#60) is the first caller;
-until it lands there is no screen for it, so these checks need a debug hook or the button.
+`AppAudio.play(list:shuffled:listeners:)`). The Play favourites button (#60, see
+[play-favourites.md](play-favourites.md)) is the first caller, so these checks can start from it.
 
 ## The queue model (what to expect)
 

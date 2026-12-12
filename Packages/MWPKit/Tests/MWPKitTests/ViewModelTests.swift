@@ -72,7 +72,9 @@ private func testCatalog() -> Catalog {
   /// Where the catalog is served from: rewrite `catalog.json` and `catalog.load()` to change it.
   let catalogDir: URL
 
-  init(clock: any WallClock = at(12)) async throws {
+  init(
+    clock: any WallClock = at(12), random: any RandomNumberGenerator = SystemRandomNumberGenerator()
+  ) async throws {
     let dir = tempDir()
     catalogDir = dir
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -89,7 +91,7 @@ private func testCatalog() -> Catalog {
     engine = PlaybackEngine(
       player: player, catalog: catalog, endpoint: FixedProvider(endpoint: audioCDN),
       files: FakeFiles(), prefetcher: nil, store: store, outbox: InMemoryOutbox(),
-      deviceId: "dev", clock: TickingClock())
+      deviceId: "dev", clock: TickingClock(), random: random)
     for (i, (id, name, symbol, color)) in [
       (ivy, "Ivy", "🐰", "#F6D6E1"), (theo, "Theo", "🐻", "#D5E6F7"),
       (mum, "Mum", "🦊", "#FAD7A0"),
@@ -108,10 +110,13 @@ private func testCatalog() -> Catalog {
     await engine.changeListeners(selection.selectedIds)
   }
 
+  /// The suite the selection and the Home model keep their settings in.
+  var defaults: UserDefaults { UserDefaults(suiteName: defaultsName)! }
+
   func home(clock: any WallClock = at(12)) -> HomeModel {
     HomeModel(
       catalog: catalog, engine: engine, store: store, profiles: service, favourites: favourites,
-      selection: selection, calendar: utc, clock: clock)
+      selection: selection, defaults: defaults, calendar: utc, clock: clock)
   }
 
   func collection(
@@ -469,7 +474,8 @@ private actor HeldListenStore: FamilyStore {
     let store = HeldListenStore(h.store)
     let m = HomeModel(
       catalog: h.catalog, engine: h.engine, store: store, profiles: h.service,
-      favourites: h.favourites, selection: h.selection, calendar: utc, clock: at(12))
+      favourites: h.favourites, selection: h.selection, defaults: h.defaults, calendar: utc,
+      clock: at(12))
     await overlapRefreshes(h, store) { await m.refresh() }
     #expect(m.heardMost.map(\.id) == ["l1-13"])
   }
@@ -2108,6 +2114,249 @@ extension VMHarness {
     #expect(all.count == 9)
     #expect(all.count > HomeModel.maxFavouritesShown)
     #expect(all.map(\.id).first == "l1-10")
+  }
+}
+
+/// A clock the test moves by hand.
+private final class StepClock: WallClock, @unchecked Sendable {
+  private let lock = NSLock()
+  private var date = Date(timeIntervalSince1970: 1_800_000_000)
+  func now() -> Date { lock.withLock { date } }
+  func advance(_ seconds: TimeInterval) { lock.withLock { date.addTimeInterval(seconds) } }
+}
+
+/// What a "Play favourites" tap handed to the player.
+@MainActor private final class StartRecorder {
+  struct Call: Equatable {
+    var ids: [String]
+    var shuffled: Bool
+    var listeners: [String]
+  }
+  private(set) var calls: [Call] = []
+  func record(_ ids: [String], _ shuffled: Bool, _ listeners: [String]) async {
+    calls.append(Call(ids: ids, shuffled: shuffled, listeners: listeners))
+  }
+}
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct PlayFavouritesTests {
+  /// Ivy listening, with hearts on three stories set out of library order.
+  fileprivate func rig(_ random: any RandomNumberGenerator = SystemRandomNumberGenerator())
+    async throws
+    -> (VMHarness, HomeModel)
+  {
+    let h = try await VMHarness(random: random)
+    await h.select(ivy)
+    for id in ["d1", "l1-15", "l2-1"] {
+      try await h.favourites.set(true, episodeId: id, for: [ivy])
+    }
+    return (h, h.home())
+  }
+
+  // MARK: The button
+
+  @Test func isHiddenWithNoFavouritesOrNobodySelected() async throws {
+    let h = try await VMHarness()
+    let m = h.home()
+    #expect(m.playFavouritesButton == nil)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    #expect(m.playFavouritesButton == nil)  // nobody selected
+    await h.select(theo)
+    #expect(m.playFavouritesButton == nil)  // Theo has none
+    await h.select(ivy)
+    #expect(m.playFavouritesButton != nil)
+    try await h.favourites.set(false, episodeId: "l1-12", for: [ivy])
+    #expect(m.playFavouritesButton == nil)
+  }
+
+  @Test func isHiddenWhileCastingAndComesBack() async throws {
+    let (_, m) = try await rig()
+    var casting = false
+    m.isCasting = { casting }
+    #expect(m.playFavouritesButton != nil)
+    casting = true
+    #expect(m.playFavouritesButton == nil)
+    casting = false
+    #expect(m.playFavouritesButton != nil)
+  }
+
+  @Test func saysInOrderOrShuffledForVoiceOver() async throws {
+    let (_, m) = try await rig()
+    let button = try #require(m.playFavouritesButton)
+    #expect(button.label == "Play favourites, in order")
+    m.setShuffleFavourites(true)
+    #expect(m.playFavouritesButton?.label == "Play favourites, shuffled")
+    m.setShuffleFavourites(false)
+    #expect(m.playFavouritesButton?.label == "Play favourites, in order")
+  }
+
+  @Test func theShuffleChoiceDefaultsToInOrderAndIsKeptOnThisDevice() async throws {
+    let (h, m) = try await rig()
+    #expect(!m.shuffleFavourites)
+    m.setShuffleFavourites(true)
+    #expect(h.home().shuffleFavourites)  // a new model (a relaunch) reads it back
+    let other = try await VMHarness()
+    #expect(!other.home().shuffleFavourites)  // another device's settings
+    m.setShuffleFavourites(false)
+    #expect(!h.home().shuffleFavourites)
+  }
+
+  // MARK: Building the list
+
+  @Test func theListIsTheCurrentListenersFavouritesInLibraryOrder() async throws {
+    let (h, m) = try await rig()
+    try await h.favourites.set(true, episodeId: "l1-12", for: [theo])  // not selected
+    try await h.favourites.set(true, episodeId: "gone", for: [ivy])  // left the catalog
+    let recorder = StartRecorder()
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    #expect(
+      recorder.calls == [
+        .init(ids: ["l1-15", "l2-1", "d1"], shuffled: false, listeners: [ivy])
+      ])
+  }
+
+  @Test func bothListenersFavouritesAreInTheListOnceEach() async throws {
+    let (h, m) = try await rig()
+    await h.select(theo)
+    try await h.favourites.set(true, episodeId: "l2-1", for: [theo])
+    try await h.favourites.set(true, episodeId: "l1-11", for: [theo])
+    let recorder = StartRecorder()
+    _ = await m.playFavourites(using: recorder.record)
+    #expect(recorder.calls.first?.ids == ["l1-11", "l1-15", "l2-1", "d1"])
+    #expect(recorder.calls.first?.listeners == [ivy, theo])
+  }
+
+  @Test func inOrderModeThreeFavouritesPlayInLibraryOrderAndStopAfterTheThird() async throws {
+    let (h, m) = try await rig()
+    #expect(await m.playFavourites(using: h.engine.play(list:shuffled:listeners:)) == .started)
+    #expect(h.engine.current?.id == "l1-15")
+    #expect(h.engine.playList?.ids == ["l1-15", "l2-1", "d1"])
+    await h.engine.next()
+    #expect(h.engine.current?.id == "l2-1")
+    await h.engine.next()
+    #expect(h.engine.current?.id == "d1")
+    #expect(!h.engine.hasNext)  // the library's own last story is not what ends it: the list is
+    await h.engine.next()
+    #expect(h.engine.current?.id == "d1")
+  }
+
+  @Test func shuffledModeIsAPermutationFixedForTheRun() async throws {
+    let source = ["l1-15", "l2-1", "d1"]
+    let seed = try #require(
+      (1...50 as ClosedRange<UInt64>).first { seed in
+        var g = SeededGenerator(seed: seed)
+        return source.shuffled(using: &g) != source
+      })
+    var g = SeededGenerator(seed: seed)
+    let expected = source.shuffled(using: &g)
+    let (h, m) = try await rig(SeededGenerator(seed: seed))
+    m.setShuffleFavourites(true)
+    #expect(await m.playFavourites(using: h.engine.play(list:shuffled:listeners:)) == .started)
+    let list = try #require(h.engine.playList)
+    #expect(list.isShuffled)
+    #expect(list.ids == expected)
+    #expect(Set(list.ids) == Set(source))
+    var played = [try #require(h.engine.current?.id)]
+    for _ in 1..<source.count {
+      await h.engine.next()
+      played.append(try #require(h.engine.current?.id))
+    }
+    #expect(played == expected)  // the order held for the whole run
+  }
+
+  // MARK: Guards
+
+  /// The button is hidden with nobody selected (so is the Favourites row); this is a tap that
+  /// was already on its way when the last listener was taken off.
+  @Test func aStaleTapWithNobodySelectedStartsNothingAndAsksWhoIsListening() async throws {
+    let (h, m) = try await rig()
+    #expect(m.playFavouritesButton != nil)
+    await h.select(ivy)  // Ivy off: nobody is selected
+    #expect(m.playFavouritesButton == nil)
+    let recorder = StartRecorder()
+    #expect(await m.playFavourites(using: recorder.record) == .needsListeners)
+    #expect(recorder.calls.isEmpty)
+  }
+
+  @Test func castingStartsNothing() async throws {
+    let (_, m) = try await rig()
+    m.isCasting = { true }
+    let recorder = StartRecorder()
+    #expect(await m.playFavourites(using: recorder.record) == .hidden)
+    #expect(recorder.calls.isEmpty)
+  }
+
+  @Test func noFavouritesStartsNothing() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let recorder = StartRecorder()
+    #expect(await h.home().playFavourites(using: recorder.record) == .hidden)
+    #expect(recorder.calls.isEmpty)
+  }
+
+  @Test func aSecondTapRightAfterTheFirstStartsNoSecondRun() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    let clock = StepClock()
+    let m = h.home(clock: clock)
+    let recorder = StartRecorder()
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    clock.advance(0.3)
+    #expect(await m.playFavourites(using: recorder.record) == .ignored)
+    #expect(recorder.calls.count == 1)
+    clock.advance(2)  // a deliberate tap later is a new run
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    #expect(recorder.calls.count == 2)
+  }
+
+  @Test func aTapExactlyOneSecondAfterTheFirstStartsANewRun() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    let clock = StepClock()
+    let m = h.home(clock: clock)
+    let recorder = StartRecorder()
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    clock.advance(0.999)
+    #expect(await m.playFavourites(using: recorder.record) == .ignored)
+    clock.advance(0.001)  // exactly one second after the first tap
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    #expect(recorder.calls.count == 2)
+  }
+
+  @Test func aClockThatStepsBackDoesNotBlockTheNextTap() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    let clock = StepClock()
+    let m = h.home(clock: clock)
+    let recorder = StartRecorder()
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    clock.advance(-3600)  // an hour back: a time change, or the clock being set
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    #expect(recorder.calls.count == 2)
+  }
+
+  @Test func aSecondTapWhileTheFirstIsStillStartingStartsNoSecondRun() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    let clock = StepClock()
+    let m = h.home(clock: clock)
+    let recorder = StartRecorder()
+    var release: CheckedContinuation<Void, Never>?
+    let first = Task { @MainActor in
+      await m.playFavourites { ids, shuffled, listeners in
+        await withCheckedContinuation { release = $0 }
+        await recorder.record(ids, shuffled, listeners)
+      }
+    }
+    while release == nil { await Task.yield() }
+    clock.advance(5)  // well past the quick-double-tap window, but the start hasn't finished
+    #expect(await m.playFavourites(using: recorder.record) == .ignored)
+    release?.resume()
+    #expect(await first.value == .started)
+    #expect(recorder.calls.count == 1)
   }
 }
 

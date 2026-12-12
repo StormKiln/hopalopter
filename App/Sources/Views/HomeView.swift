@@ -86,6 +86,7 @@ struct HomeView: View {
     let favourites = home.favourites
     if !favourites.isEmpty {
       FavouritesHeader(count: favourites.count, names: home.listenerNames)
+      PlayFavouritesControls(identifierPrefix: "home.favourites")
       StoryRowScroller(
         tiles: Array(favourites.prefix(HomeModel.maxFavouritesShown)),
         identifierPrefix: "home.favourites.tile")

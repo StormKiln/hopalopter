@@ -45,6 +45,27 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
   public var artworkURL: URL?
 }
 
+/// What the "Play favourites" button says, when it is shown at all (see
+/// `HomeModel.playFavouritesButton`).
+public struct PlayFavouritesButton: Sendable, Equatable {
+  /// Whether a tap plays the list shuffled (the shuffle toggle is on).
+  public var isShuffled: Bool
+  /// For VoiceOver: "Play favourites, in order" or "Play favourites, shuffled".
+  public var label: String
+}
+
+/// What a tap on "Play favourites" did.
+public enum PlayFavouritesOutcome: Sendable, Equatable {
+  /// The list was handed to the player.
+  case started
+  /// The button isn't shown (no favourites, or a Cast session), so nothing was done.
+  case hidden
+  /// Nobody is selected: nothing was started; the app asks who's listening, as for a story.
+  case needsListeners
+  /// A run was started a moment ago, or is still starting: this tap is the second of a double tap.
+  case ignored
+}
+
 /// Home tab. Values are loaded by `refresh()` (they need store reads); the greeting is
 /// computed from the injected clock.
 ///
@@ -57,6 +78,10 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
   public static let maxHeardMost = 6
   /// How many Favourites tiles Home shows before "See all".
   public static let maxFavouritesShown = 6
+  /// Where the shuffle choice for "Play favourites" is kept (per device, in `UserDefaults`).
+  public static let shuffleFavouritesKey = "mwp.favourites.shuffle"
+  /// A second tap on "Play favourites" this soon after the first is the same double tap.
+  static let doubleTapWindow: TimeInterval = 1
 
   public private(set) var continueCard: ContinueCard?
   public private(set) var upNext: [StoryTile] = []
@@ -64,6 +89,12 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
   public private(set) var upNextCaption: String?
   public private(set) var collections: [CollectionTile] = []
   public private(set) var heardMost: [StoryTile] = []
+  /// The shuffle toggle next to "Play favourites": off (in order) until the person turns it on,
+  /// and kept on this device. Change it with `setShuffleFavourites(_:)`.
+  public private(set) var shuffleFavourites: Bool
+  /// Whether a Cast session exists (the app wires it to `CastSessionModel.state`). The favourites
+  /// list can't yet be followed on a speaker after a relaunch (#59), so the button is hidden then.
+  @ObservationIgnored public var isCasting: @MainActor () -> Bool = { false }
 
   @ObservationIgnored private let catalog: CatalogStore
   @ObservationIgnored private let engine: PlaybackEngine
@@ -71,13 +102,18 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
   @ObservationIgnored private let profiles: ProfileService
   @ObservationIgnored private let favouritesService: FavouritesService
   @ObservationIgnored private let selection: ListenerSelection
+  @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private let calendar: Calendar
   @ObservationIgnored private let clock: any WallClock
+  /// When "Play favourites" last started a run, and whether one is still starting.
+  @ObservationIgnored private var favouritesStartedAt: Date?
+  @ObservationIgnored private var isStartingFavourites = false
 
   public init(
     catalog: CatalogStore, engine: PlaybackEngine, store: any FamilyStore,
     profiles: ProfileService, favourites: FavouritesService, selection: ListenerSelection,
-    calendar: Calendar = .current, clock: any WallClock = SystemClock()
+    defaults: UserDefaults, calendar: Calendar = .current,
+    clock: any WallClock = SystemClock()
   ) {
     self.catalog = catalog
     self.engine = engine
@@ -85,6 +121,8 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
     self.profiles = profiles
     self.favouritesService = favourites
     self.selection = selection
+    self.defaults = defaults
+    shuffleFavourites = defaults.bool(forKey: Self.shuffleFavouritesKey)
     self.calendar = calendar
     self.clock = clock
   }
@@ -124,11 +162,7 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
   /// once. Empty when nobody is selected.
   public var favourites: [StoryTile] {
     guard let index = catalog.index else { return [] }
-    var ids = Set<String>()
-    for id in selection.selectedIds {
-      for episode in favouritesService.favourites(for: id, in: index) { ids.insert(episode.id) }
-    }
-    return index.inLibraryOrder(ids).map { episode in
+    return favouriteEpisodes(index).map { episode in
       let season = index.season(episode.seasonId)
       let collection = season.flatMap { index.collection($0.collectionId) }
       let detail =
@@ -141,6 +175,65 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
         id: episode.id, title: episode.title, detail: detail,
         artworkURL: catalog.artworkURL(Self.artworkPath(episode, season, collection)))
     }
+  }
+
+  /// The favourites row's stories (see `favourites`), as catalog episodes.
+  private func favouriteEpisodes(_ index: CatalogIndex) -> [Episode] {
+    var ids = Set<String>()
+    for id in selection.selectedIds {
+      for episode in favouritesService.favourites(for: id, in: index) { ids.insert(episode.id) }
+    }
+    return index.inLibraryOrder(ids)
+  }
+
+  // MARK: Play favourites
+
+  /// The "Play favourites" button on the Favourites row and "See all"; nil when it isn't shown:
+  /// no favourites (which includes nobody selected, as for the row itself), or a Cast session.
+  public var playFavouritesButton: PlayFavouritesButton? {
+    guard !isCasting(), let index = catalog.index, !favouriteEpisodes(index).isEmpty else {
+      return nil
+    }
+    return PlayFavouritesButton(
+      isShuffled: shuffleFavourites,
+      label: shuffleFavourites ? "Play favourites, shuffled" : "Play favourites, in order")
+  }
+
+  public func setShuffleFavourites(_ on: Bool) {
+    shuffleFavourites = on
+    defaults.set(on, forKey: Self.shuffleFavouritesKey)
+  }
+
+  /// Hands `start` the favourites in library order, whether to shuffle them, and who is
+  /// listening: the engine shuffles once, when the run starts (`PlaybackEngine.play(list:)`), so
+  /// the order holds for the run, and stops after the last story with no repeat. The app's
+  /// `start` is `AppAudio.play(list:shuffled:listeners:)`.
+  ///
+  /// A tap is ignored while the last one is still starting and for a moment after it starts, so
+  /// a double tap starts one run.
+  @discardableResult
+  public func playFavourites(
+    using start: @MainActor (_ ids: [String], _ shuffled: Bool, _ listeners: [String]) async -> Void
+  ) async -> PlayFavouritesOutcome {
+    guard !isCasting(), let index = catalog.index else { return .hidden }
+    // Nobody selected is checked first: a tap on a button that was showing when the last
+    // listener was taken off must say so, not look like there are no favourites.
+    let listeners = selection.selectedIds
+    guard !listeners.isEmpty else { return .needsListeners }
+    let ids = favouriteEpisodes(index).map(\.id)
+    guard !ids.isEmpty else { return .hidden }
+    let now = clock.now()
+    if isStartingFavourites { return .ignored }
+    // A clock that was set back makes the interval negative: that is not a double tap.
+    if let last = favouritesStartedAt {
+      let elapsed = now.timeIntervalSince(last)
+      if elapsed >= 0, elapsed < Self.doubleTapWindow { return .ignored }
+    }
+    favouritesStartedAt = now
+    isStartingFavourites = true
+    defer { isStartingFavourites = false }
+    await start(ids, shuffleFavourites, listeners)
+    return .started
   }
 
   // MARK: Loading

@@ -136,6 +136,7 @@ struct FavouritesListView: View {
             .foregroundStyle(palette.inkSoft)
             .padding(.bottom, 12)
         }
+        PlayFavouritesControls(identifierPrefix: "favourites")
         if tiles.isEmpty {
           Text("Tap the heart on a story to keep it here.")
             .font(.sans(17))
