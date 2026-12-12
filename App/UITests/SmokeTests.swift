@@ -33,7 +33,14 @@ final class SmokeTests: XCTestCase {
   /// (ink and inkSoft on every surface, and `TintPlan` on any cover tint).
   private static let contrastFalsePositives: [String: Set<String>] = [
     "Who's listening": ["Ivy", "Theo"],
-    "Home": ["1", "Test Tales", "1 season", "Collections"],
+    "Home": [
+      "1", "Test Tales", "1 season", "Collections",
+      // The Continue card's subtitle: inkSoft on the card's surface, 6.1:1 (ContrastTests pin
+      // 4.5:1 or better). Hosted CI reported it as "Contrast nearly passed" in run
+      // 48898238579 (artifact app-test-xcresult): the element screenshot shows dark green text
+      // on a near-white card, and the same label passed in the run before.
+      "Tests, season 1, story 1. 1 min",
+    ],
     "Collection": ["1 season"],
     "Now Playing": ["Ivy and Theo", "AirPlay"],
     // A big-cover tile is one element: the cover picture and the title under it.
@@ -77,6 +84,21 @@ final class SmokeTests: XCTestCase {
           return true
         }
         if type == .dynamicType, element?.identifier == "who.listen" { return true }
+        // Search, "Potentially inaccessible text" with no element (#98): the audit's text
+        // detection reports text it could not match to an accessibility element, and names none
+        // (nil element, empty label, no frame). It failed both attempts on hosted CI (run
+        // 48898238579) and about one fresh local run in four during one spell, and passed 12 of 12
+        // runs of the same build either side of it. The accessibility tree and the screenshot
+        // taken just before the audit were identical in failing and passing runs (every node and
+        // frame; pixels apart from the status bar clock), so nothing differs in the app.
+        // `assertSearchTextsAreExposed` checks, deterministically, what this heuristic estimates;
+        // the audit's own report is skipped, and logged, only when it names no element.
+        if type == .elementDetection, element == nil, screen == "Search" {
+          XCTContext.runActivity(
+            named: "[\(screen)] ignored: \(issue.compactDescription) (audit gave no element)"
+          ) { _ in }
+          return true
+        }
         // The last rows of a collection (with five stories, voice search needs the Doggie ones)
         // sit in the floating tab bar's blurred edge, and the audit calls their text fixed-size.
         // It is the same scaled font as the rows above.
@@ -565,6 +587,23 @@ final class SmokeTests: XCTestCase {
     field.typeText(text)
   }
 
+  /// Every text Search draws is an accessibility element with its words (the property the
+  /// audit's "Potentially inaccessible text" tries to estimate from a screenshot): the query in
+  /// the field, the section header and count, the row's title, place and length, and its
+  /// description.
+  private func assertSearchTextsAreExposed(_ app: XCUIApplication, query: String) {
+    XCTAssertEqual(
+      element(app, "search.field").value as? String, query, "the query is not the field's value")
+    XCTAssertTrue(app.staticTexts["Stories"].exists, "no Stories header")
+    XCTAssertTrue(app.staticTexts["1 found"].exists, "no result count")
+    let row = element(app, "search.result.tests-s1-e02")
+    for words in ["The Quiet Pond", "Tests, season 1, story 2", "1 min"] {
+      XCTAssertTrue(row.label.contains(words), "the row's label lacks '\(words)': \(row.label)")
+    }
+    XCTAssertTrue(
+      element(app, "search.description.tests-s1-e02.text").exists, "the description is not exposed")
+  }
+
   /// Typing finds a story whatever the case, order or punctuation; tapping it plays it, like
   /// tapping it in its season.
   func testSearchFindsStoryAndPlaysIt() throws {
@@ -582,6 +621,7 @@ final class SmokeTests: XCTestCase {
     // The audit also reads the system keyboard (its predictions bar has unlabelled buttons).
     app.keyboards.buttons.matching(NSPredicate(format: "label ==[c] 'search'")).firstMatch.tap()
     waitForDisappearance(app.keyboards.firstMatch)
+    assertSearchTextsAreExposed(app, query: "POND, the quiet")
     try audit(app, "Search")
 
     result.tap()
