@@ -138,46 +138,47 @@ final class SmokeTests: XCTestCase {
     }
   }
 
-  /// Waits until `element` has finished arriving: it exists, its frame is real (not the
-  /// `{inf, inf}` of an element mid-transition, nor empty) and has not moved (by more than a
-  /// point) for three polls. `waitForExistence` alone returns while a zoom or push transition is
-  /// still running, and a tap or a coordinate computed from the frame then lands where the element
-  /// no longer is (CI run 48899289212: the heart's frame was `{{inf, inf}, {0, 0}}` when tapped).
-  /// Not `isHittable`: on CI the mini player's title, whose frame was constant, never passed three
-  /// polls in a row of it (run 48921430490), and a tap goes to the frame regardless. The last
-  /// frames are in the failure.
+  /// Waits until `element` has finished arriving: it exists and two reads in a row, at least
+  /// 0.3 s apart, give the same real frame (within a point; not the `{inf, inf}` of an element
+  /// mid-transition, nor empty). `waitForExistence` alone returns while a zoom or push transition
+  /// is still running, and a tap or a coordinate computed from the frame then lands where the
+  /// element no longer is (CI run 48899289212: the heart's frame was `{{inf, inf}, {0, 0}}`).
+  ///
+  /// Two reads, not a count of polls and not one read: on the hosted runner a read costs seconds
+  /// (PR #102 run 48930136971 got one frame in 10 s), so the rule must hold with as few as two,
+  /// and two reads that far apart bracket the transition (about half a second) however slow
+  /// each is. One finite read would accept a frame that is still moving. The timeout is wall
+  /// clock (30 s) but never cuts the wait below two reads. Not `isHittable`: it never held on CI
+  /// for the mini player title, and a tap goes to the frame regardless (run 48921430490). The
+  /// last frames are in the failure.
   @discardableResult
   private func waitUntilSettled(
-    _ element: XCUIElement, timeout: TimeInterval = 10,
+    _ element: XCUIElement, timeout: TimeInterval = 30,
     file: StaticString = #filePath, line: UInt = #line
   ) -> CGRect {
     func near(_ a: CGRect, _ b: CGRect) -> Bool {
       abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.width - b.width) <= 1
         && abs(a.height - b.height) <= 1
     }
-    let deadline = Date().addingTimeInterval(timeout)
-    var last: CGRect?
+    let start = Date()
+    var previous: CGRect?
     var seen: [String] = []
-    var steady = 0
-    while Date() < deadline {
+    while true {
       if element.exists {
         let frame = element.frame
-        let real = !frame.isNull && !frame.isInfinite && !frame.isEmpty
-        seen.append("\(frame)")
-        if real {
-          steady = last.map { near($0, frame) } == true ? steady + 1 : 0
-          last = frame
-          if steady >= 3 { return frame }
+        seen.append("\(frame) at \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
+        if !frame.isNull, !frame.isInfinite, !frame.isEmpty {
+          if let previous, near(previous, frame) { return frame }
+          previous = frame
         } else {
-          steady = 0
-          last = nil
+          previous = nil
         }
       } else {
-        seen.append("(absent)")
-        steady = 0
-        last = nil
+        seen.append("(absent) at \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
+        previous = nil
       }
-      RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+      if seen.count >= 2, Date().timeIntervalSince(start) >= timeout { break }
+      RunLoop.current.run(until: Date().addingTimeInterval(0.3))
     }
     XCTFail(
       "\(element) did not settle within \(timeout) s; last frames: \(seen.suffix(6))",
