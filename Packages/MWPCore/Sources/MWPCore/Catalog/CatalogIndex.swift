@@ -54,6 +54,10 @@ public struct CatalogIndex: Sendable {
   /// Seasons of a collection, sorted by `order`.
   public func seasons(inCollection id: String) -> [Season] { seasonsByCollection[id] ?? [] }
 
+  /// The first story in library order: the first story of the first collection that has any;
+  /// nil for a library with no stories.
+  public var firstEpisode: Episode? { playOrder.first.flatMap { episodesByID[$0] } }
+
   /// The next story in library order: the next episode in the same season, else the first
   /// episode of the next non-empty season, else the first episode of the next collection
   /// (by `order`); nil after the library's last story.
