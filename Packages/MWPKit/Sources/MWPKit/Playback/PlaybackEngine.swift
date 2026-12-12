@@ -81,6 +81,12 @@ import os
   public private(set) var rate: Float = 1
   /// A story is loaded and hasn't ended: pause, seek and skip have an effect.
   public var isLoaded: Bool { current != nil && !itemEnded }
+  /// The story this device has open (playing or paused), whose downloaded file must not be
+  /// deleted. nil when nothing is loaded here, or the story is on a speaker (a receiver
+  /// streams from the CDN and never opens this device's files).
+  public var episodeInUse: String? {
+    activePlayerKind == .local && isLoaded ? current?.id : nil
+  }
   /// There is a story after the current one (Next would do something). In list mode, offline,
   /// Next skips stories that aren't downloaded, which this doesn't see (the check is async).
   public var hasNext: Bool {

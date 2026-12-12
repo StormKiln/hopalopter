@@ -1,0 +1,47 @@
+# Single-story downloads (manual checks)
+
+`DownloadManager` can fetch and remove one story at a time (#72), and it remembers what it was
+asked to fetch until the file is installed. There is no screen for it yet (the Storage screen and
+"Keep the next stories ready" are #74 and #73), so the unit tests carry most of the checking. This
+note lists what they cover and what only a real device can show.
+
+Unit tests (MWPKit, `make kit-test`): `DownloadManagerTests` in `DownloadTests.swift`
+(single-story downloads, remove, failures remembered, Wi-Fi rule, the pending file),
+`DownloadResumerTests` (the resumer asks for pending stories before collections) and
+`PlaybackEngineTests.theStoryPlayingFromThisDeviceIsInUseUntilItEnds` (the engine's answer to "is
+this file open").
+
+## Rules
+
+- `download(episodes:priority:)` queues stories in the order given, two at a time, each verified
+  by sha256. `.high` goes ahead of what is waiting, `.normal` behind it. Stories already on the
+  device or already queued are not fetched again. The collection calls (`ensureCollection`,
+  `prefetchUnlessRemoved`, `downloadEverything`) use it.
+- `remove(episodeId:)` cancels the story's download if it is running or queued, deletes its file
+  and manifest entry, and clears its state, so `usage()` drops by its size. It is refused
+  (`.inUse`) for the story the playback engine has open (`PlaybackEngine.episodeInUse`), playing
+  or paused on this device. A story on a speaker is not in use here.
+- A story is saved to `pending.json` next to the audio manifest when it is queued, and the
+  failure is saved with it when it fails (network, HTTP 403 from a rotated audio key, bad
+  checksum, storage). It is dropped when the file installs or the story is removed. At launch, when
+  the app becomes active (at most every five minutes) and when the audio key changes, the resumer
+  calls `resumePending`, which queues every saved story that is still in the catalog and has no
+  file. Stories that left the catalog are forgotten.
+- Wi-Fi only: with "Allow cellular" off, nothing starts unless the connection is Wi-Fi (or
+  wired); stories wait as `.queued`. A Personal Hotspot counts as cellular. They start when Wi-Fi
+  arrives, or when the switch is turned on. Offline also waits. The app reads the path from
+  `NetworkReachability`, which assumes offline until the first path update (a moment after launch).
+  Downloads already running when the connection changes are left to URLSession.
+
+## On a device
+
+1. **Interrupted.** Start "Download everything" (Family tab), force-quit the app right away, and
+   open it again. The downloads continue, and Family shows the storage total growing. Stories that
+   had finished stay.
+2. **Wi-Fi only.** Turn "Allow cellular" off, switch Wi-Fi off (cellular on) and start a download:
+   nothing is fetched (no cellular data used in Settings). Switch Wi-Fi on: it starts at once.
+   Turn cellular allowed on while on cellular: it starts at once.
+3. **Rotated key.** Pair, start downloads, then rotate the audio key from the admin side. Failed
+   stories (HTTP 403) come back once the new key arrives, without relaunching.
+4. **Playing story.** Remove has no screen yet; its refusal for the open story is covered by the
+   unit test only.

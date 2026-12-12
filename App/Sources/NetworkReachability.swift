@@ -1,18 +1,33 @@
 import Foundation
+import MWPKit
 import Network
 
-/// Whether the device has a usable network path right now, for the player (an undownloaded story
-/// can't be played without one). Assumes online until the first path update, which arrives within
-/// moments of `init`, so a slow start never blocks streaming.
+/// The device's network path right now: for the player (an undownloaded story can't be played
+/// without a path) and for downloads (which wait for Wi-Fi unless cellular is allowed).
+/// `isOnline` assumes online until the first path update, which arrives within moments of
+/// `init`, so a slow start never blocks streaming; `link` assumes offline until then, so a
+/// Wi-Fi-only download never starts over a connection that turns out to be cellular.
 final class NetworkReachability: @unchecked Sendable {
   private let monitor = NWPathMonitor()
   private let lock = NSLock()
   private var online = true
+  private var currentLink = DownloadLink.offline
+  private var changed: (@Sendable () -> Void)?
 
   init() {
     monitor.pathUpdateHandler = { [weak self] path in
       guard let self else { return }
-      self.lock.withLock { self.online = path.status == .satisfied }
+      let link: DownloadLink =
+        path.status != .satisfied ? .offline
+        // Cellular, or a Personal Hotspot: either way, someone's data plan.
+        : path.isExpensive ? .cellular : .wifi
+      let notify = self.lock.withLock { () -> (@Sendable () -> Void)? in
+        self.online = path.status == .satisfied
+        let moved = self.currentLink != link
+        self.currentLink = link
+        return moved ? self.changed : nil
+      }
+      notify?()
     }
     monitor.start(queue: DispatchQueue(label: "mwp.player.path"))
   }
@@ -20,4 +35,12 @@ final class NetworkReachability: @unchecked Sendable {
   deinit { monitor.cancel() }
 
   var isOnline: Bool { lock.withLock { online } }
+
+  /// The connection downloads would use.
+  var link: DownloadLink { lock.withLock { currentLink } }
+
+  /// Called (on a background queue) when `link` changes.
+  func onLinkChange(_ handler: @escaping @Sendable () -> Void) {
+    lock.withLock { changed = handler }
+  }
 }

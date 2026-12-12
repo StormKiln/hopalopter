@@ -13,11 +13,15 @@ final class DownloadStub: URLProtocol, @unchecked Sendable {
   nonisolated(unsafe) static var active = 0
   nonisolated(unsafe) static var maxActive = 0
   nonisolated(unsafe) static var delay: TimeInterval = 0
+  nonisolated(unsafe) static var statuses: [String: Int] = [:]  // per path; default 200
   private static let lock = NSLock()
 
-  static func reset(_ bodies: [String: [Data]], delay: TimeInterval = 0) {
+  static func reset(
+    _ bodies: [String: [Data]], delay: TimeInterval = 0, statuses: [String: Int] = [:]
+  ) {
     lock.withLock {
       self.bodies = bodies
+      self.statuses = statuses
       hits = [:]
       order = []
       active = 0
@@ -34,7 +38,7 @@ final class DownloadStub: URLProtocol, @unchecked Sendable {
 
   override func startLoading() {
     let url = request.url!
-    let (body, delay) = Self.lock.withLock { () -> (Data?, TimeInterval) in
+    let (body, delay, status) = Self.lock.withLock { () -> (Data?, TimeInterval, Int) in
       let path = url.path
       let n = Self.hits[path, default: 0]
       Self.hits[path] = n + 1
@@ -42,7 +46,7 @@ final class DownloadStub: URLProtocol, @unchecked Sendable {
       Self.active += 1
       Self.maxActive = max(Self.maxActive, Self.active)
       let list = Self.bodies[path]
-      return (list.map { $0[min(n, $0.count - 1)] }, Self.delay)
+      return (list.map { $0[min(n, $0.count - 1)] }, Self.delay, Self.statuses[path] ?? 200)
     }
     DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
       Self.lock.withLock { Self.active -= 1 }
@@ -50,7 +54,7 @@ final class DownloadStub: URLProtocol, @unchecked Sendable {
         self.client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
         return
       }
-      let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+      let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
       self.client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
       self.client?.urlProtocol(self, didLoad: body)
       self.client?.urlProtocolDidFinishLoading(self)
@@ -110,6 +114,15 @@ struct WaitTimeout: Error, CustomStringConvertible {
 @MainActor private func waitFor(_ what: String = "", _ cond: () -> Bool) async throws {
   for _ in 0..<500 {
     if cond() { return }
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  throw WaitTimeout(description: "timed out waiting for \(what)")
+}
+
+/// Like `waitFor`, for conditions that read an actor.
+@MainActor func waitUntil(_ what: String = "", _ cond: () async -> Bool) async throws {
+  for _ in 0..<500 {
+    if await cond() { return }
     try await Task.sleep(for: .milliseconds(10))
   }
   throw WaitTimeout(description: "timed out waiting for \(what)")
@@ -863,5 +876,343 @@ func freshDefaults() -> UserDefaults {
     }
     #expect(try String(contentsOf: url, encoding: .utf8) == "TAMPERED")
     #expect(!FileManager.default.fileExists(atPath: url.appendingPathExtension("old").path))
+  }
+}
+
+/// Single-story downloads and removal, failures that survive a relaunch, and the Wi-Fi rule.
+// An extension, not a suite of its own: suites run in parallel and share `DownloadStub`.
+extension DownloadManagerTests {
+  fileprivate func makeSingle(files: FileStore? = nil) -> (DownloadManager, FileStore) {
+    let (m, files, _) = make(files: files)
+    return (m, files)
+  }
+
+  private func stories(_ n: Int) -> (episodes: [Episode], bodies: [String: [Data]]) {
+    let datas = (1...n).map { body("story-\($0)") }
+    let eps = datas.enumerated().map {
+      episode("e\($0.offset + 1)", order: $0.offset + 1, body: $0.element)
+    }
+    let bodies = Dictionary(
+      uniqueKeysWithValues: eps.enumerated().map { ("/audio/\($1.id).m4a", [datas[$0]]) })
+    return (eps, bodies)
+  }
+
+  private func isFailed(_ s: DownloadState?) -> Bool {
+    if case .failed = s { true } else { false }
+  }
+
+  // MARK: Download
+
+  @Test func downloadsTheGivenStoriesInOrderTwoAtATimeAndVerifiesThem() async throws {
+    let (eps, bodies) = stories(4)
+    DownloadStub.reset(bodies, delay: 0.1)
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("done") { eps.allSatisfy { m.state[$0.id] == .done } }
+    let snap = DownloadStub.snapshot()
+    #expect(snap.maxActive == 2)
+    #expect(Set(snap.order.prefix(2)) == ["/audio/e1.m4a", "/audio/e2.m4a"])
+    #expect(Set(snap.order.suffix(2)) == ["/audio/e3.m4a", "/audio/e4.m4a"])
+    for e in eps { #expect(await files.localURL(for: e) != nil) }
+    #expect(await files.usage() == eps.reduce(0) { $0 + $1.sizeBytes })
+  }
+
+  @Test func aStoryThatIsAlreadyDownloadedIsNotFetchedAgain() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (m, _) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("done") { m.state["e1"] == .done }
+    m.download(episodes: eps, priority: .high)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == 1)
+  }
+
+  @Test func highPriorityJumpsAheadOfWhatIsQueued() async throws {
+    let (eps, bodies) = stories(5)
+    DownloadStub.reset(bodies, delay: 0.1)
+    let (m, _) = makeSingle()
+    m.download(episodes: Array(eps.prefix(4)), priority: .normal)
+    try await Task.sleep(for: .milliseconds(30))  // e1, e2 running; e3, e4 queued
+    m.download(episodes: [eps[4]], priority: .high)
+    try await waitFor("done") { eps.allSatisfy { m.state[$0.id] == .done } }
+    let order = DownloadStub.snapshot().order
+    let i5 = try #require(order.firstIndex(of: "/audio/e5.m4a"))
+    #expect(i5 < order.firstIndex(of: "/audio/e3.m4a")!)
+  }
+
+  @Test func collectionCallsGoThroughTheSingleStoryQueue() async throws {
+    let (eps, bodies) = stories(2)
+    DownloadStub.reset(bodies)
+    let (m, files) = makeSingle()
+    let index = makeIndex(eps)
+    m.ensureCollection("c1", index: index)
+    try await waitFor("done") { eps.allSatisfy { m.state[$0.id] == .done } }
+    await m.remove(collectionId: "c1", index: index)
+    #expect(await files.usage() == 0)
+    #expect(await files.pendingDownloads().isEmpty)
+  }
+
+  // MARK: Remove
+
+  @Test func removeDeletesTheFileTheManifestEntryTheStateAndTheUsage() async throws {
+    let (eps, bodies) = stories(2)
+    DownloadStub.reset(bodies)
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("done") { eps.allSatisfy { m.state[$0.id] == .done } }
+    let before = await files.usage()
+    let url = try #require(await files.localURL(for: eps[0]))
+
+    let outcome = await m.remove(episodeId: "e1")
+
+    #expect(outcome == .removed)
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    #expect(await files.localURL(for: eps[0]) == nil)
+    #expect(m.state["e1"] == nil)
+    #expect(await files.usage() == before - eps[0].sizeBytes)
+    #expect(await files.localURL(for: eps[1]) != nil)  // the other story is untouched
+    #expect(m.state["e2"] == .done)
+  }
+
+  @Test func removeIsRefusedForTheStoryThatIsPlaying() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("done") { m.state["e1"] == .done }
+    m.isInUse = { $0 == "e1" }
+
+    #expect(await m.remove(episodeId: "e1") == .inUse)
+    #expect(await files.localURL(for: eps[0]) != nil)
+    #expect(m.state["e1"] == .done)
+
+    m.isInUse = { _ in false }
+    #expect(await m.remove(episodeId: "e1") == .removed)
+    #expect(await files.localURL(for: eps[0]) == nil)
+  }
+
+  @Test func removeCancelsARunningDownloadAndItDoesNotComeBack() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies, delay: 0.3)
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("downloading") {
+      if case .downloading = m.state["e1"] { true } else { false }
+    }
+    #expect(await m.remove(episodeId: "e1") == .removed)
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(m.state["e1"] == nil)
+    #expect(await files.localURL(for: eps[0]) == nil)
+    #expect(await files.pendingDownloads().isEmpty)
+  }
+
+  @Test func removeDropsAQueuedStoryWithoutStartingIt() async throws {
+    let (eps, bodies) = stories(3)
+    DownloadStub.reset(bodies, delay: 0.2)
+    let (m, _) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await Task.sleep(for: .milliseconds(30))  // e3 is waiting
+    #expect(await m.remove(episodeId: "e3") == .removed)
+    try await waitFor("others done") { m.state["e1"] == .done && m.state["e2"] == .done }
+    #expect(DownloadStub.snapshot().hits["/audio/e3.m4a"] == nil)
+    #expect(m.state["e3"] == nil)
+  }
+
+  @Test func aRemovedStoryCanBeDownloadedAgain() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("done") { m.state["e1"] == .done }
+    await m.remove(episodeId: "e1")
+    m.download(episodes: eps, priority: .high)
+    try await waitFor("done again") { m.state["e1"] == .done }
+    #expect(await files.localURL(for: eps[0]) != nil)
+  }
+
+  // MARK: Failures are remembered
+
+  @Test func aFailureIsSavedAndClearedWhenTheStoryInstalls() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset([:])
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("failed") { isFailed(m.state["e1"]) }
+    try await waitUntil("saved") { await files.pendingDownloads().first?.failure != nil }
+    #expect(await files.pendingDownloads().map(\.episodeId) == ["e1"])
+
+    DownloadStub.reset(bodies)
+    let index = makeIndex(eps)
+    await m.resumePending(index: index)
+    try await waitFor("done") { m.state["e1"] == .done }
+    try await waitUntil("cleared") { await files.pendingDownloads().isEmpty }
+  }
+
+  @Test func aStoryThatWasNeverFinishedIsQueuedAgainAfterARelaunch() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies, delay: 0.4)
+    let (first, files) = makeSingle()
+    first.download(episodes: eps, priority: .normal)
+    try await waitUntil("saved") {
+      await files.pendingDownloads().map(\.episodeId) == ["e1"]
+    }
+    #expect(await files.localURL(for: eps[0]) == nil)  // force-quit here: nothing installed
+
+    // Relaunch: a new manager over the same folder, no in-memory state.
+    DownloadStub.reset(bodies)
+    let (relaunched, _) = makeSingle(files: files)
+    await relaunched.resumePending(index: makeIndex(eps))
+    try await waitFor("done") { relaunched.state["e1"] == .done }
+    #expect(await files.localURL(for: eps[0]) != nil)
+  }
+
+  @Test func aFailureSurvivesARelaunchAndIsRetried() async throws {
+    let (eps, bodies) = stories(2)
+    DownloadStub.reset(["/audio/e1.m4a": bodies["/audio/e1.m4a"]!])  // e2 fails
+    let (first, files) = makeSingle()
+    first.download(episodes: eps, priority: .normal)
+    try await waitFor("e1 done, e2 failed") {
+      first.state["e1"] == .done && isFailed(first.state["e2"])
+    }
+    try await waitUntil("saved") {
+      await files.pendingDownloads().first?.failure != nil
+    }
+
+    DownloadStub.reset(bodies)
+    let (relaunched, _) = makeSingle(files: files)
+    await relaunched.resumePending(index: makeIndex(eps))
+    try await waitFor("e2 done") { relaunched.state["e2"] == .done }
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == nil)  // e1 was not fetched again
+  }
+
+  @Test func aStoryThatLeftTheCatalogIsForgottenInsteadOfRetried() async throws {
+    let (eps, bodies) = stories(2)
+    DownloadStub.reset([:])
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("failed") { isFailed(m.state["e1"]) && isFailed(m.state["e2"]) }
+
+    DownloadStub.reset(bodies)
+    await m.resumePending(index: makeIndex([eps[0]]))  // e2 is gone
+    try await waitFor("e1 done") { m.state["e1"] == .done }
+    try await waitUntil("forgotten") {
+      await files.pendingDownloads().isEmpty
+    }
+    #expect(DownloadStub.snapshot().hits["/audio/e2.m4a"] == nil)
+  }
+
+  @Test func aStoryRemovedByTheUserIsNotRetriedAfterARelaunch() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset([:])
+    let (first, files) = makeSingle()
+    first.download(episodes: eps, priority: .normal)
+    try await waitFor("failed") { isFailed(first.state["e1"]) }
+    await first.remove(episodeId: "e1")
+
+    DownloadStub.reset(bodies)
+    let (relaunched, _) = makeSingle(files: files)
+    await relaunched.resumePending(index: makeIndex(eps))
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(DownloadStub.snapshot().hits.isEmpty)
+    #expect(relaunched.state["e1"] == nil)
+  }
+
+  @Test func aRejectedAudioKeyIsRetriedOnceTheKeyIsRefreshed() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies, statuses: ["/audio/e1.m4a": 403])
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("failed") { m.state["e1"] == .failed("HTTP 403") }
+    #expect(await files.localURL(for: eps[0]) == nil)
+
+    // The app refreshes the key and asks the resumer to run again.
+    DownloadStub.reset(bodies)
+    await m.resumePending(index: makeIndex(eps))
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(await files.localURL(for: eps[0]) != nil)
+  }
+
+  @Test func unsafeStoriesAreNeverRemembered() async throws {
+    let data = body("x")
+    let bad = episode("../etc", order: 1, body: data)
+    DownloadStub.reset([:])
+    let (m, files) = makeSingle()
+    m.download(episodes: [bad], priority: .normal)
+    try await waitFor("invalid") { m.state["../etc"] == .failed("invalid") }
+    #expect(await files.pendingDownloads().isEmpty)
+  }
+
+  // MARK: Wi-Fi only
+
+  @Test func withoutWiFiAndCellularOffTheStoryIsQueuedAndNotStarted() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (m, _) = makeSingle()
+    m.allowCellular = false
+    m.link = { .cellular }
+    m.download(episodes: eps, priority: .normal)
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(m.state["e1"] == .queued)
+    #expect(DownloadStub.snapshot().hits.isEmpty)
+
+    m.link = { .wifi }  // Wi-Fi arrives
+    m.networkChanged()
+    try await waitFor("done") { m.state["e1"] == .done }
+  }
+
+  @Test func withCellularOnTheStoryStartsOverCellular() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (m, _) = makeSingle()
+    m.allowCellular = true
+    m.link = { .cellular }
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("done") { m.state["e1"] == .done }
+  }
+
+  @Test func turningCellularOnStartsWhatWasWaiting() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (m, _) = makeSingle()
+    m.link = { .cellular }
+    m.download(episodes: eps, priority: .normal)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(m.state["e1"] == .queued)
+    m.allowCellular = true
+    try await waitFor("done") { m.state["e1"] == .done }
+  }
+
+  @Test func offlineKeepsTheStoryQueued() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (m, _) = makeSingle()
+    m.allowCellular = true
+    m.link = { .offline }
+    m.download(episodes: eps, priority: .normal)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(m.state["e1"] == .queued)
+    #expect(DownloadStub.snapshot().hits.isEmpty)
+  }
+
+  // MARK: Pending file
+
+  @Test func pendingSurvivesANewFileStoreAndTheSweep() async throws {
+    let root = tempDir().appendingPathComponent("Audio")
+    let a = FileStore(root: root)
+    await a.markPending(["e1", "e2"])
+    await a.recordFailure(episodeId: "e2", message: "network")
+    let b = FileStore(root: root)
+    _ = await b.usage()  // runs the sweep
+    #expect(
+      await b.pendingDownloads()
+        == [
+          PendingDownload(episodeId: "e1", failure: nil),
+          PendingDownload(episodeId: "e2", failure: "network"),
+        ])
+    await b.markPending(["e2"])  // queued again: the old failure is forgotten
+    #expect(await b.pendingDownloads().last == PendingDownload(episodeId: "e2", failure: nil))
+    await b.recordFailure(episodeId: "gone", message: "x")  // never queued: not added
+    #expect(await b.pendingDownloads().count == 2)
   }
 }

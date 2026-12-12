@@ -10,6 +10,28 @@ public enum DownloadState: Sendable, Equatable {
   case failed(String)
 }
 
+/// How urgently `DownloadManager.download(episodes:priority:)` fetches its stories.
+public enum DownloadPriority: Sendable {
+  /// Ahead of everything waiting (a story about to be heard).
+  case high
+  /// Behind everything waiting.
+  case normal
+}
+
+/// What `DownloadManager.remove(episodeId:)` did.
+public enum RemoveOutcome: Sendable, Equatable {
+  case removed
+  /// The story is playing from its file, so nothing was touched.
+  case inUse
+}
+
+/// The connection downloads would use right now.
+public enum DownloadLink: Sendable, Equatable {
+  case offline
+  case wifi
+  case cellular
+}
+
 /// Events forwarded from the URLSession delegate (any thread) to the manager (main actor).
 /// Each carries the task's self-describing descriptor, so no in-memory state is needed to act.
 enum DownloadEvent: Sendable {
@@ -120,7 +142,17 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
 /// relaunch, and surviving tasks are re-adopted into the in-flight set.
 @MainActor @Observable public final class DownloadManager: CollectionPrefetcher, DownloadResuming {
   public private(set) var state: [String: DownloadState] = [:]
-  public var allowCellular = false
+  /// Whether downloads may start over cellular. Turning it on starts what was waiting for Wi-Fi.
+  public var allowCellular = false {
+    didSet { if allowCellular, !oldValue { pump() } }
+  }
+  /// The connection right now. With `allowCellular` off, nothing starts unless this is `.wifi`;
+  /// stories wait in the queue (`.queued`) until `networkChanged()`. The app supplies the real
+  /// path; without one, downloads are assumed to be on Wi-Fi.
+  @ObservationIgnored public var link: @MainActor () -> DownloadLink = { .wifi }
+  /// Whether the story is playing from its file (the playback engine answers). Such a story is
+  /// not removed.
+  @ObservationIgnored public var isInUse: @MainActor (String) -> Bool = { _ in false }
 
   public static let maxConcurrent = 2
   public static let backgroundIdentifier = "mwp.downloads"
@@ -147,6 +179,8 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
   @ObservationIgnored private var retried: Set<String> = []
   @ObservationIgnored private var adoption: Task<Void, Never>?
   @ObservationIgnored private var chain: Task<Void, Never>?
+  /// Writes of `FileStore`'s pending list, in order (see `persist`).
+  @ObservationIgnored private var persisting: Task<Void, Never>?
   @ObservationIgnored private var backgroundCompletion: (() -> Void)?
   /// Verify/install work started from finished downloads, keyed by a running counter. The
   /// background completion handler waits for all of it (the app may be suspended right after).
@@ -204,20 +238,54 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
   /// so it is no longer "removed".
   public func ensureCollection(_ collectionId: String, index: CatalogIndex) {
     removedCollections.remove(collectionId)
-    enqueue(Self.storyOrder(collectionId, index), prioritize: true)
+    download(episodes: Self.storyOrder(collectionId, index), priority: .high)
   }
 
   /// Like `ensureCollection`, for playback that ran on into the collection by itself: a
   /// collection the user removed is left alone, and stays removed.
   public func prefetchUnlessRemoved(_ collectionId: String, index: CatalogIndex) {
     guard !removedCollections.contains(collectionId) else { return }
-    enqueue(Self.storyOrder(collectionId, index), prioritize: true)
+    download(episodes: Self.storyOrder(collectionId, index), priority: .high)
   }
 
   public func downloadEverything(index: CatalogIndex) {
     removedCollections.removeAll()
-    enqueue(index.collections.flatMap { Self.storyOrder($0.id, index) }, prioritize: false)
+    download(
+      episodes: index.collections.flatMap { Self.storyOrder($0.id, index) }, priority: .normal)
   }
+
+  /// Queues the stories, in the order given, behind (`.normal`) or ahead of (`.high`) everything
+  /// waiting. Stories already on the device or already queued or running are not fetched again;
+  /// failed ones are tried again. Downloads run two at a time, each verified by sha256, and
+  /// start only when the connection allows it (`link`, `allowCellular`). Until the story
+  /// installs, it is remembered (`FileStore.pendingDownloads`), so a relaunch queues it again.
+  public func download(episodes: [Episode], priority: DownloadPriority) {
+    enqueue(episodes, prioritize: priority == .high)
+  }
+
+  /// Queues the stories that were asked for and never installed: interrupted by a quit, or
+  /// failed (network, a rejected audio key, a bad checksum). Run it at launch and whenever the
+  /// audio key is refreshed. Stories that left the catalog, or that the user removed, are
+  /// forgotten rather than fetched.
+  public func resumePending(index: CatalogIndex) async {
+    _ = session
+    await drainPersistence()
+    var episodes: [Episode] = []
+    var gone: [String] = []
+    for record in await files.pendingDownloads() {
+      if let episode = index.episode(record.episodeId) {
+        episodes.append(episode)
+      } else {
+        gone.append(record.episodeId)
+      }
+    }
+    if !gone.isEmpty { persist { [gone] in await $0.clearPending(gone) } }
+    guard !episodes.isEmpty else { return }
+    enqueue(episodes, prioritize: false)
+  }
+
+  /// The connection changed (Wi-Fi arrived or went): start what is waiting if it may start now.
+  public func networkChanged() { pump() }
 
   /// Finishes a collection that has failed or partly-downloaded stories, unless the user
   /// removed it. Never-downloaded and complete collections are left alone. Always opens the
@@ -249,6 +317,26 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
   public func remove(collectionId: String, index: CatalogIndex) async {
     let ids = Set(Self.storyOrder(collectionId, index).map(\.id))
     removedCollections.insert(collectionId)
+    await cancel(ids)
+    await files.remove(collectionId: collectionId, index: index)
+    pump()
+  }
+
+  /// Deletes one story's file and forgets its state, cancelling its download first if it is
+  /// running or queued. Refused while the story is playing from its file (`isInUse`).
+  @discardableResult
+  public func remove(episodeId: String) async -> RemoveOutcome {
+    guard !isInUse(episodeId) else { return .inUse }
+    await cancel([episodeId])
+    await files.remove(episodeId: episodeId)
+    pump()
+    return .removed
+  }
+
+  /// Stops and forgets the stories' downloads. Synchronous up to the first await, so a
+  /// completion already queued behind it can't bring them back (`removedIds`), and ordered
+  /// after earlier pending-list writes, so those can't bring them back either.
+  private func cancel(_ ids: Set<String>) async {
     removedIds.formUnion(ids)
     queue.removeAll { ids.contains($0.descriptor.episodeId) }
     for id in ids {
@@ -260,8 +348,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         task.cancel()
       }
     }
-    await files.remove(collectionId: collectionId, index: index)
-    pump()
+    await drainPersistence()
   }
 
   public func handleEventsForBackgroundURLSession(_ id: String, completion: @escaping () -> Void) {
@@ -308,6 +395,8 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
 
   private func process(_ episodes: [Episode], prioritize: Bool) async {
     var fresh: [Item] = []
+    var wanted: [String] = []
+    var installed: [String] = []
     for episode in episodes {
       let d = DownloadDescriptor(episode)
       guard d.isValid else {
@@ -316,6 +405,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
       }
       if await files.localURL(for: episode) != nil {
         state[d.episodeId] = .done
+        installed.append(d.episodeId)
         continue
       }
       if inFlight[d.episodeId] != nil { continue }
@@ -327,8 +417,11 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
       removedIds.remove(d.episodeId)
       retried.remove(d.episodeId)
       state[d.episodeId] = .queued
+      wanted.append(d.episodeId)
       fresh.append(Item(descriptor: d, audioPath: episode.audioPath))
     }
+    if !wanted.isEmpty { persist { [wanted] in await $0.markPending(wanted) } }
+    if !installed.isEmpty { persist { [installed] in await $0.clearPending(installed) } }
     if prioritize {
       queue.insert(contentsOf: fresh, at: 0)
     } else {
@@ -337,7 +430,17 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
     pump()
   }
 
+  /// Whether a download may start on the current connection.
+  private var mayStart: Bool {
+    switch link() {
+    case .offline: false
+    case .wifi: true
+    case .cellular: allowCellular
+    }
+  }
+
   private func pump() {
+    guard mayStart else { return }
     while inFlight.count < Self.maxConcurrent, !queue.isEmpty {
       let item = queue.removeFirst()
       inFlight[item.descriptor.episodeId] = item
@@ -410,6 +513,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
       try? FileManager.default.removeItem(at: staged)
       return
     }
+    await drainPersistence()  // an earlier "wanted" write must not land after the install
     let result = await files.install(staged: staged, descriptor: d)
     await afterInstall?()
     if isRemoved(id) {
@@ -434,11 +538,11 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         again.taskId = nil
         queue.insert(again, at: 0)
       } else {
-        state[id] = .failed("checksum")
+        remember(failure: "checksum", for: id)
         log("download failed \(id): checksum")
       }
     case .ioError(let reason):
-      state[id] = .failed(reason == "invalid" ? "invalid" : "storage")
+      remember(failure: reason == "invalid" ? "invalid" : "storage", for: id)
       log("download failed \(id): \(reason)")
     }
     pump()
@@ -448,8 +552,28 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
     if let task, isSuperseded(id, by: task) { return }
     if isRemoved(id) { return }
     inFlight[id] = nil
-    state[id] = .failed(message)
+    remember(failure: message, for: id)
     log("download failed \(id): \(message)")
     pump()
   }
+
+  /// Marks the story failed and saves why, so a relaunch (or the next audio key) retries it.
+  private func remember(failure message: String, for id: String) {
+    state[id] = .failed(message)
+    persist { await $0.recordFailure(episodeId: id, message: message) }
+  }
+
+  // MARK: Pending list
+
+  /// Runs a write of `FileStore`'s pending list after the previous one: the writes are
+  /// fire-and-forget from synchronous code, and must land in the order they were made.
+  private func persist(_ write: @escaping @Sendable (FileStore) async -> Void) {
+    let previous = persisting
+    persisting = Task { [files] in
+      await previous?.value
+      await write(files)
+    }
+  }
+
+  private func drainPersistence() async { await persisting?.value }
 }

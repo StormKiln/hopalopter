@@ -346,6 +346,17 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     #expect(h.engine.listeners == [a, b])
   }
 
+  @Test func theStoryPlayingFromThisDeviceIsInUseUntilItEnds() async throws {
+    let h = try await Harness()
+    #expect(h.engine.episodeInUse == nil)
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    #expect(h.engine.episodeInUse == "legends-s1-e01")
+    await h.engine.pause()
+    #expect(h.engine.episodeInUse == "legends-s1-e01")  // paused, still open
+    await h.engine.stop()
+    #expect(h.engine.episodeInUse == nil)
+  }
+
   @Test func nextOverwritesNextStorysSavedPlace() async throws {
     let h = try await Harness()
     try await h.seed(a, "legends-s1-e02", 300)

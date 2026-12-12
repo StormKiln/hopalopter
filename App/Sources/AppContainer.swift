@@ -224,12 +224,25 @@ import os
     downloads.allowCellular = defaults.bool(forKey: Self.allowCellularKey)
     resumer = DownloadResumer(downloads: downloads)
     let localPlayer = AVQueueAudioPlayer()
-    let reachability = NetworkReachability()  // kept alive by the engine's closure
+    let reachability = NetworkReachability()  // kept alive by the closures below
+    #if DEBUG
+      // The UI-test fixture serves its audio from the bundle, whatever the network is doing.
+      let gatesDownloadsOnNetwork = !DebugLaunch.isUITestFixture
+    #else
+      let gatesDownloadsOnNetwork = true
+    #endif
+    if gatesDownloadsOnNetwork {
+      downloads.link = { reachability.link }
+      reachability.onLinkChange { [downloads] in
+        Task { @MainActor in downloads.networkChanged() }
+      }
+    }
     engine = PlaybackEngine(
       player: localPlayer, catalog: catalog, endpoint: provider, files: files,
       prefetcher: downloads, store: store, outbox: outbox, deviceId: deviceId, clock: clock,
       sleepTimer: SleepTimer(store: UserDefaultsBedtimeRunStore(defaults: defaults)),
       isOnline: { reachability.isOnline })
+    downloads.isInUse = { [engine] id in engine.episodeInUse == id }
     audio = AppAudio(engine: engine, catalog: catalog)
     profiles = ProfileService(store: store, outbox: outbox, deviceId: deviceId, clock: clock)
     favourites = FavouritesService(
