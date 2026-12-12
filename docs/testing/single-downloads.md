@@ -28,6 +28,9 @@ this file open").
   app's defaults) until the user downloads it again with `download(episodes:)` or "Download
   everything". `resumeIfIncomplete`, `prefetchUnlessRemoved` and `ensureCollection` skip it, so
   playback streams it; a collection whose only gap is removed stories counts as complete.
+  `download(episodes:)` clears the mark, so an automatic downloader (#73) must not call it for
+  stories the user removed. `resumePending` forgets pending records of marked stories and marks of
+  stories that left the catalog, and adoption cancels a running task of a marked story.
 - A story is saved to `pending.json` next to the audio manifest when it is queued, and the
   failure is saved with it when it fails (network, HTTP 403 from a rotated audio key, bad
   checksum, storage). It is dropped when the file installs or the story is removed. At launch, when

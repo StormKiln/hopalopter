@@ -1402,9 +1402,17 @@ extension DownloadManagerTests {
     #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == nil)
   }
 
+  /// The stories the user removed one by one, as saved in `defaults`.
+  private func removedMarks(_ defaults: UserDefaults) -> Set<String> {
+    RemovedCollections(defaults: defaults, key: RemovedCollections.storiesKey).ids
+  }
+
   @Test func askingForTheStoryAgainBringsItBack() async throws {
-    let (m, files, eps, _) = try await twoStoriesOneRemoved()
+    let defaults = freshDefaults()
+    let (m, files, eps, _) = try await twoStoriesOneRemoved(defaults: defaults)
+    #expect(removedMarks(defaults) == ["e1"])
     m.download(episodes: [eps[0]], priority: .high)
+    #expect(removedMarks(defaults).isEmpty)  // the mark goes as soon as it is asked for
     try await waitFor("done") { m.state["e1"] == .done }
     #expect(await files.localURL(for: eps[0]) != nil)
     // It is an ordinary story again: removing and resuming no longer treat it specially.
@@ -1413,8 +1421,11 @@ extension DownloadManagerTests {
   }
 
   @Test func downloadEverythingBringsBackRemovedStories() async throws {
-    let (m, files, eps, _) = try await twoStoriesOneRemoved()
+    let defaults = freshDefaults()
+    let (m, files, eps, _) = try await twoStoriesOneRemoved(defaults: defaults)
+    #expect(removedMarks(defaults) == ["e1"])
     m.downloadEverything(index: makeIndex(eps))
+    #expect(removedMarks(defaults).isEmpty)
     try await waitFor("done") { m.state["e1"] == .done }
     #expect(await files.localURL(for: eps[0]) != nil)
   }
@@ -1500,9 +1511,9 @@ extension DownloadManagerTests {
     DownloadStub.reset(bodies)
     let (m, files) = makeSingle()
     let gate = WriteGate()
-    m.beforeLocalLookup = { await gate.wait() }
+    m.afterLocalLookup = { _ in await gate.wait() }
     m.download(episodes: eps, priority: .normal)
-    try await Task.sleep(for: .milliseconds(100))  // the request waits at the lookup
+    try await Task.sleep(for: .milliseconds(100))  // the request waits, holding a stale answer
     #expect(await m.remove(episodeId: "e1") == .removed)
     gate.open()
     try await Task.sleep(for: .milliseconds(250))
@@ -1511,10 +1522,28 @@ extension DownloadManagerTests {
     #expect(await files.pendingDownloads().isEmpty)
   }
 
+  @Test func aStoryRemovedWhileALaterStoryOfTheSameRequestIsLookedUpIsNotFetched() async throws {
+    let (eps, bodies) = stories(2)
+    DownloadStub.reset(bodies)
+    let (m, files) = makeSingle()
+    let gate = WriteGate()
+    m.afterLocalLookup = { id in if id == "e2" { await gate.wait() } }
+    m.download(episodes: eps, priority: .normal)
+    try await Task.sleep(for: .milliseconds(100))  // e1 is accepted, e2's lookup waits
+    #expect(await m.remove(episodeId: "e1") == .removed)
+    gate.open()
+    try await waitFor("e2 done") { m.state["e2"] == .done }
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == nil)
+    #expect(m.state["e1"] == nil)
+    #expect(await files.localURL(for: eps[0]) == nil)
+    #expect(await files.pendingDownloads().isEmpty)
+  }
+
   @Test func aStoryThatStartsPlayingDuringARemovalIsKept() async throws {
     let (eps, bodies) = stories(1)
     DownloadStub.reset(bodies)
-    let (m, files) = makeSingle()
+    let defaults = freshDefaults()
+    let (m, files, _) = make(defaults: defaults)
     m.download(episodes: eps, priority: .normal)
     try await waitFor("done") { m.state["e1"] == .done }
     var asked = 0
@@ -1525,10 +1554,68 @@ extension DownloadManagerTests {
     #expect(await m.remove(episodeId: "e1") == .inUse)
     #expect(await files.localURL(for: eps[0]) != nil)
     #expect(m.state["e1"] == .done)
+    #expect(removedMarks(defaults).isEmpty)  // our own mark is taken back
     m.isInUse = { _ in false }
-    #expect(await m.resumeIfIncomplete("c1", index: makeIndex(eps)) == false)  // not "removed"
-    m.download(episodes: eps, priority: .normal)
+    #expect(await m.resumeIfIncomplete("c1", index: makeIndex(eps)) == false)
     #expect(await m.remove(episodeId: "e1") == .removed)
+    #expect(removedMarks(defaults) == ["e1"])
+  }
+
+  @Test func aStoryStillDownloadingWhenItStartsPlayingIsStillRemoved() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies, delay: 0.3)
+    let defaults = freshDefaults()
+    let (m, files, _) = make(defaults: defaults)
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("downloading") {
+      if case .downloading = m.state["e1"] { true } else { false }
+    }
+    var asked = 0
+    m.isInUse = { _ in
+      asked += 1
+      return asked > 1
+    }
+    #expect(await m.remove(episodeId: "e1") == .removed)  // no file to keep: the removal completes
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(await files.localURL(for: eps[0]) == nil)
+    #expect(removedMarks(defaults) == ["e1"])
+  }
+
+  // MARK: Marks and the pending list
+
+  @Test func resumingPendingForgetsMarkedStoriesAndMarksOfStoriesThatLeftTheCatalog() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let defaults = freshDefaults()
+    let marks = RemovedCollections(defaults: defaults, key: RemovedCollections.storiesKey)
+    marks.insert("e1")  // removed on purpose...
+    marks.insert("left-the-catalog")
+    let (m, files, _) = make(defaults: defaults)
+    await files.markPending([DownloadDescriptor(eps[0])])  // ...but a record outlived the removal
+    await m.resumePending(index: makeIndex(eps))
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(DownloadStub.snapshot().hits.isEmpty)
+    #expect(await files.pendingDownloads().isEmpty)
+    #expect(removedMarks(defaults) == ["e1"])  // the other mark has nothing left to guard
+  }
+
+  @Test func aRunningDownloadOfARemovedStoryIsCancelledWhenAdopted() async throws {
+    let data = body("x")
+    let e = episode("e1", order: 1, body: data)
+    DownloadStub.reset(["/audio/e1.m4a": [data]], delay: 0.3)
+    let defaults = freshDefaults()
+    let marks = RemovedCollections(defaults: defaults, key: RemovedCollections.storiesKey)
+    marks.insert("e1")
+    let (m, files, _) = make(defaults: defaults)
+    let task = m.session.downloadTask(
+      with: URL(string: "https://cdn.example.com/audio/e1.m4a")!)
+    task.taskDescription = DownloadDescriptor(e).json
+    task.resume()
+    await m.adoptExistingTasks()
+    #expect(m.state["e1"] == nil)
+    try await waitFor("cancelled") { task.state == .completed }
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(await files.localURL(for: e) == nil)
   }
 
   // MARK: Wi-Fi only requests

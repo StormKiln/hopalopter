@@ -200,8 +200,9 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
   @ObservationIgnored private var removedAt: [String: Int] = [:]
   /// Test seam: runs after an install finishes, before the manager acts on the result.
   @ObservationIgnored var afterInstall: (() async -> Void)?
-  /// Test seam: runs before each lookup of a story's file while requests are processed.
-  @ObservationIgnored var beforeLocalLookup: (@Sendable () async -> Void)?
+  /// Test seam: runs, with the story's id, right after the lookup of its file while requests are
+  /// processed (the lookup's answer is then already stale if the story is removed here).
+  @ObservationIgnored var afterLocalLookup: (@Sendable (String) async -> Void)?
   /// Test seam: runs in `resumePending` after the pending list was read.
   @ObservationIgnored var afterPendingRead: (@Sendable () async -> Void)?
   /// Test seam: runs before each write of the pending list, so a test can hold the writes back.
@@ -282,7 +283,9 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
   /// failed ones are tried again. Downloads run two at a time, each verified by sha256, and
   /// start only when the connection allows it (`link`, `allowCellular`). Until the story
   /// installs, it is remembered (`FileStore.pendingDownloads`), so a relaunch queues it again.
-  /// Asking for a story is the one thing that brings back a story the user removed.
+  /// Asking for a story is the one thing that brings back a story the user removed: this clears
+  /// the user's removal marks for these stories. An automatic downloader (#73) must therefore not
+  /// call it for stories the user removed.
   public func download(episodes: [Episode], priority: DownloadPriority) {
     for episode in episodes { removedStories.remove(episode.id) }
     enqueue(episodes, prioritize: priority == .high)
@@ -301,12 +304,17 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
     var episodes: [Episode] = []
     var gone: [String] = []
     for record in await files.pendingDownloads() {
-      guard let episode = index.episode(record.episodeId) else {
+      // Left the catalog, or removed by the user (a record should not outlive the removal).
+      guard let episode = index.episode(record.episodeId),
+        !removedStories.contains(record.episodeId)
+      else {
         gone.append(record.episodeId)
         continue
       }
       if shouldRetry(record, episode) { episodes.append(episode) }
     }
+    // A removal mark for a story that left the catalog has nothing left to guard.
+    for id in removedStories.ids where index.episode(id) == nil { removedStories.remove(id) }
     await afterPendingRead?()
     if !gone.isEmpty { persist { [gone] in await $0.clearPending(gone) } }
     guard !episodes.isEmpty else { return }
@@ -376,12 +384,14 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
   public func remove(episodeId: String) async -> RemoveOutcome {
     guard !isInUse(episodeId) else { return .inUse }
     let before = state[episodeId]
+    let wasMarked = removedStories.contains(episodeId)
     removedStories.insert(episodeId)
     await cancel([episodeId])
-    // It may have started playing while the cancel waited: keep it, as if never asked.
-    if isInUse(episodeId) {
-      removedStories.remove(episodeId)
-      if before == .done { state[episodeId] = .done }
+    // A downloaded story may have started playing while the cancel waited: keep it, as if never
+    // asked. (One that was still downloading has no file to keep.)
+    if before == .done, isInUse(episodeId) {
+      if !wasMarked { removedStories.remove(episodeId) }
+      state[episodeId] = .done
       return .inUse
     }
     await files.remove(episodeId: episodeId)
@@ -428,6 +438,10 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         let d = DownloadDescriptor.decode(task.taskDescription),
         inFlight[d.episodeId] == nil, state[d.episodeId] != .done
       else { continue }
+      if removedStories.contains(d.episodeId) {  // removed by the user: not wanted any more
+        task.cancel()
+        continue
+      }
       if case .failed = state[d.episodeId] { continue }
       inFlight[d.episodeId] = Item(
         descriptor: d, audioPath: nil, taskId: task.taskIdentifier)
@@ -451,6 +465,11 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
     }
   }
 
+  /// Whether the story was removed after the request with this number was made.
+  private func removedSince(_ request: Int, _ id: String) -> Bool {
+    removedAt[id].map { request < $0 } ?? false
+  }
+
   private func nextRequest() -> Int {
     defer { requestCount += 1 }
     return requestCount
@@ -466,10 +485,10 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         state[episode.id] = .failed("invalid")
         continue
       }
-      await beforeLocalLookup?()
       let onDisk = await files.localURL(for: episode) != nil
-      // Removed since this request was made (checked after the await: it can happen there).
-      if let removed = removedAt[d.episodeId], request < removed { continue }
+      await afterLocalLookup?(d.episodeId)
+      // Removed since this request was made (checked after the awaits: it can happen there).
+      if removedSince(request, d.episodeId) { continue }
       if onDisk {
         state[d.episodeId] = .done
         installed.append(d.episodeId)
@@ -487,6 +506,10 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
       wanted.append(d)
       fresh.append(Item(descriptor: d, audioPath: episode.audioPath))
     }
+    // The awaits above may have let a removal in for a story accepted earlier in the loop.
+    fresh.removeAll { removedSince(request, $0.descriptor.episodeId) }
+    wanted.removeAll { removedSince(request, $0.episodeId) }
+    installed.removeAll { removedSince(request, $0) }
     if !wanted.isEmpty { persist { [wanted] in await $0.markPending(wanted) } }
     if !installed.isEmpty { persist { [installed] in await $0.clearPending(installed) } }
     if prioritize {
