@@ -338,11 +338,19 @@ private struct TransportControls: View {
           .foregroundStyle(palette.surface)
           .contentTransition(.symbolEffect(.replace))
           .frame(width: 92, height: 92)
+          .opacity(app.cast.isHoldingCommand ? 0.25 : 1)
+          .overlay {
+            // A tap is waiting for the Cast session (reconnecting to the speaker).
+            if app.cast.isHoldingCommand {
+              ProgressView().tint(palette.surface).accessibilityIdentifier("nowplaying.holding")
+            }
+          }
           .background(Circle().fill(palette.ink))
           .contentShape(Circle())
       }
       .buttonStyle(SquishButtonStyle(scale: 0.92))
       .accessibilityLabel(playing ? "Pause" : "Play")
+      .accessibilityValue(app.cast.isHoldingCommand ? "Reconnecting" : "")
       .accessibilityIdentifier("nowplaying.play")
       .sensoryFeedback(.impact(weight: .medium), trigger: playing)
       Spacer(minLength: 0)

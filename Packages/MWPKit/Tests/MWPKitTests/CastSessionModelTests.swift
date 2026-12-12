@@ -45,7 +45,9 @@ import Testing
 
     init(
       castPlayer custom: (any RemoteAudioPlayer)? = nil, receiverWait: Duration = .seconds(60),
-      commandHold: Duration = .seconds(60), bedtimeStore: (any BedtimeRunStoring)? = nil,
+      commandHold: Duration = .seconds(60), rejoinRetry: Duration = .milliseconds(10),
+      lostWindow: Duration = .seconds(300), launchHold: Duration = .milliseconds(1),
+      resumeMarker: (any CastResumeMarking)? = nil, bedtimeStore: (any BedtimeRunStoring)? = nil,
       bedtimeNow: @escaping @MainActor () -> Date = { Date() }
     ) async throws {
       let provider = SwitchableProvider(audioCDN)
@@ -58,7 +60,8 @@ import Testing
         engine: h.engine, castPlayer: custom ?? castPlayer,
         endpoint: provider, catalog: h.catalog, receiverWait: receiverWait,
         moveRetryDelay: .seconds(60),  // tests send `.moveRetryElapsed` themselves
-        commandHold: commandHold)
+        commandHold: commandHold, rejoinRetry: rejoinRetry, lostWindow: lostWindow,
+        launchHold: launchHold, resumeMarker: resumeMarker)
       hooks.endSession = { [unowned self] in self.endSessionCalls += 1 }
       hooks.deactivateLocalAudio = { [unowned self] in self.deactivations += 1 }
       hooks.savePoint = { [unowned self] in self.savePoints += 1 }
