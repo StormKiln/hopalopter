@@ -307,7 +307,7 @@ import Testing
     let rig = try await casting(lostWindow: .milliseconds(50))
     await lose(rig)
     #expect(rig.model.notice == lostNotice)
-    try await Task.sleep(for: .milliseconds(200))
+    try await waitFor { rig.model.notice == nil }
     #expect(rig.model.notice == nil)
     await rig.h.engine.next()  // the next morning: nothing is cast to anywhere
     #expect(rig.sessionStarts.isEmpty)
@@ -434,11 +434,12 @@ import Testing
     await lose(rig)
     rig.startSessionResult = false  // discovery hasn't found it again
     let next = await start { await rig.h.engine.next() }
-    try await Task.sleep(for: .milliseconds(100))
+    try await waitFor { rig.sessionStarts.count > 2 }
     #expect(rig.sessionStarts.count > 2, "tried again")
     #expect(!rig.h.player.isPlaying)
+    let failedTries = rig.sessionStarts.count
     rig.startSessionResult = true  // found
-    try await Task.sleep(for: .milliseconds(100))
+    try await waitFor { rig.sessionStarts.count > failedTries }
     let tries = rig.sessionStarts.count
     #expect(rig.model.isRejoining)
     await rejoined(rig, on: e01)
@@ -822,5 +823,16 @@ import Testing
     #expect(rig.model.notice != nil)
     await rig.send(.starting)  // the user picked the speaker in the chooser
     #expect(rig.model.notice == nil)
+  }
+}
+
+/// Polls `condition` on the real clock until it holds, for timers the model runs in real time
+/// (retries, expiry). Generous on purpose: a loaded CI runner can delay a 10 ms timer a lot.
+@MainActor private func waitFor(
+  within limit: Duration = .seconds(10), _ condition: @MainActor () -> Bool
+) async throws {
+  let deadline = ContinuousClock.now + limit
+  while !condition(), ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
   }
 }
