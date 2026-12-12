@@ -3,10 +3,8 @@ import MWPKit
 import SwiftUI
 
 /// Family tab: listeners, family sync and downloads. Changes sit behind a grown-up check: press
-/// and hold the page for 2 seconds to unlock editing for 5 minutes.
+/// and hold the page for 2 seconds to unlock editing for 5 minutes (`GrownUpCheck.swift`).
 struct FamilyView: View {
-  static let unlockDuration: TimeInterval = 5 * 60
-
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
   @State private var editing: Profile?
@@ -15,7 +13,7 @@ struct FamilyView: View {
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 10)) { context in
-      let unlocked = (app.grownUpUntil ?? .distantPast) > context.date
+      let unlocked = app.familyGate.isUnlocked()
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
           Text("Family")
@@ -25,16 +23,19 @@ struct FamilyView: View {
             .padding(.bottom, 14)
             .accessibilityAddTraits(.isHeader)
 
-          GrownUpBanner(unlocked: unlocked)
+          GrownUpCard(gate: Bindable(app).familyGate)
 
           if !unlocked, app.pendingPairingURL != nil {
-            Text("To join your family, press and hold the box above for 2 seconds.")
-              .font(.sans(15, .semibold, .subheadline))
-              .foregroundStyle(palette.ink)
-              .fixedSize(horizontal: false, vertical: true)
-              .padding(.horizontal, 16)
-              .padding(.top, 12)
-              .accessibilityIdentifier("family.pendingLink")
+            Text(
+              "To join your family, press and hold the box above for "
+                + "\(GrownUpGate.spoken(app.familyGate.holdDuration))."
+            )
+            .font(.sans(15, .semibold, .subheadline))
+            .foregroundStyle(palette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .accessibilityIdentifier("family.pendingLink")
           }
 
           SectionHeader(title: "Listeners")
@@ -107,15 +108,8 @@ struct FamilyView: View {
         .frame(maxWidth: 720)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        .simultaneousGesture(
-          LongPressGesture(minimumDuration: 2).onEnded { _ in
-            withAnimation(.spring) {
-              app.grownUpUntil = Date().addingTimeInterval(Self.unlockDuration)
-            }
-          }
-        )
+        .grownUpHold(Bindable(app).familyGate)
       }
-      .sensoryFeedback(.success, trigger: unlocked) { _, now in now }
     }
     .background(palette.bg.ignoresSafeArea())
     .toolbar(.hidden, for: .navigationBar)
@@ -124,7 +118,7 @@ struct FamilyView: View {
     .sheet(isPresented: $addingDevice) { AddDeviceView() }
     .onAppear(perform: takePendingLink)
     .onChange(of: app.pendingPairingURL) { takePendingLink() }
-    .onChange(of: app.grownUpUntil) { takePendingLink() }
+    .onChange(of: app.familyGate) { takePendingLink() }
     .onChange(of: app.isPairing) { takePendingLink() }
     #if DEBUG
       .task(id: app.sync.status) {
@@ -138,7 +132,7 @@ struct FamilyView: View {
 
   /// A `mwp://pair` link waits for the grown-up check, then opens Connect to confirm it.
   private func takePendingLink() {
-    guard let url = app.pendingPairingURL, (app.grownUpUntil ?? .distantPast) > Date(),
+    guard let url = app.pendingPairingURL, app.familyGate.isUnlocked(),
       !app.isPairing
     else {
       return
@@ -148,50 +142,6 @@ struct FamilyView: View {
     adding = false
     addingDevice = false
     app.connectRequest = AppContainer.ConnectRequest(url: url)
-  }
-}
-
-private struct GrownUpBanner: View {
-  let unlocked: Bool
-  @Environment(AppContainer.self) private var app
-  @Environment(\.palette) private var palette
-
-  var body: some View {
-    HStack(spacing: 14) {
-      Image(systemName: unlocked ? "lock.open.fill" : "lock.fill")
-        .font(.system(size: 22, weight: .semibold))
-        .foregroundStyle(unlocked ? palette.firefly : palette.inkSoft)
-        .frame(width: 40)
-        .contentTransition(.symbolEffect(.replace))
-      VStack(alignment: .leading, spacing: 2) {
-        Text(unlocked ? "Changes unlocked" : "For grown-ups")
-          .font(.sans(17, .bold, .headline))
-          .foregroundStyle(palette.ink)
-        Text(
-          unlocked
-            ? "Editing locks again after 5 minutes."
-            : "Press and hold here for 2 seconds to make changes."
-        )
-        .font(.sans(14, .regular, .subheadline))
-        .foregroundStyle(palette.inkSoft)
-        .fixedSize(horizontal: false, vertical: true)
-      }
-      Spacer(minLength: 0)
-      if unlocked {
-        Button("Lock") { withAnimation { app.grownUpUntil = nil } }
-          .font(.sans(15, .semibold, .subheadline))
-          .foregroundStyle(palette.ink)
-          .padding(.horizontal, 14)
-          .frame(minHeight: 44)
-          .background(Capsule().fill(palette.surface2))
-      }
-    }
-    .padding(16)
-    .background(RoundedRectangle(cornerRadius: 24).fill(palette.surface))
-    .accessibilityElement(children: .contain)
-    .accessibilityAction(named: "Unlock changes") {
-      app.grownUpUntil = Date().addingTimeInterval(FamilyView.unlockDuration)
-    }
   }
 }
 
