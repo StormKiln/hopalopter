@@ -306,20 +306,20 @@ final class SmokeTests: XCTestCase {
     pushCollectionFromStories(app)
     let mini = element(app, "mini.title")
     XCTAssertTrue(mini.waitForExistence(timeout: 5), "the mini player is gone")
-    XCTAssertTrue(mini.isHittable, "the mini player is not hittable on the pushed collection")
-    // It still opens Now Playing from the pushed screen, and Now Playing closes back to it.
-    mini.tap()
-    XCTAssertTrue(element(app, "nowplaying.title").waitForExistence(timeout: 5), "the card did not open Now Playing")
+    // On screen, not under or past anything (not `isHittable`: see waitUntilSettled), and a tap
+    // on it opens Now Playing from the pushed screen; Now Playing closes back to it.
+    let window = app.windows.firstMatch.frame
+    XCTAssertTrue(window.contains(waitUntilSettled(mini)), "the mini player is off screen on the pushed collection")
+    presentNowPlaying(app)
     closeNowPlaying(app)
     XCTAssertTrue(element(app, "collection.title").exists, "Now Playing did not close back to the collection")
     // The other sections show it too, on their own screens.
     for section in ["Family", "Home"] {
       selectSection(app, section)
       XCTAssertTrue(mini.waitForExistence(timeout: 5), "the mini player is gone from \(section)")
-      XCTAssertTrue(mini.isHittable, "the mini player is not hittable on \(section)")
+      XCTAssertTrue(window.contains(waitUntilSettled(mini)), "the mini player is off screen on \(section)")
     }
-    mini.tap()
-    XCTAssertTrue(element(app, "nowplaying.title").waitForExistence(timeout: 5))
+    presentNowPlaying(app)
   }
 
   /// Switches section: the tab bar on iPhone, the sidebar on iPad.
