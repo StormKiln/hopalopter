@@ -1447,24 +1447,27 @@ final class SmokeTests: XCTestCase {
     let app = launch(["-StartScreen", "family", "-GrownUp", "-LowDiskSpace"])
     chooseListeners(app)
     XCTAssertTrue(app.staticTexts["Not enough free space"].waitForExistence(timeout: 15))
-    // Swipe the page up (the grown-up hold is on the card only, so the page scrolls) until the
-    // window buttons are on screen, then to its end, so the card is clear of the tab bar.
-    func swipeUp() {
-      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).press(
-        forDuration: 0.05,
-        thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)),
-        withVelocity: .fast, thenHoldForDuration: 0.1)
-    }
+    // Swipe the page to its foot, so the Downloads card is whole above the floating tab bar (the
+    // audit samples the screen: a line half under the bar's blur reads as low contrast). A swipe
+    // is still moving the page when it returns, so each one is followed by a wait, and the page is
+    // at its end when a swipe no longer moves the last line. If that line is then still under the
+    // bar, the page has too little room at its end, and this fails.
+    let page = app.scrollViews.firstMatch
     let three = app.buttons["downloads.window.3"]
+    let last = app.staticTexts["0 of 5 stories downloaded"]
+    let tabBar = app.tabBars.firstMatch
+    var before = CGFloat.nan
     var swipes = 0
-    while !(three.exists && three.isHittable), swipes < 12 {
-      swipeUp()
+    while !(last.exists && last.frame.minY == before), swipes < 12 {
+      before = last.exists ? last.frame.minY : .nan
+      page.swipeUp()
+      Thread.sleep(forTimeInterval: 1.0)
       swipes += 1
     }
-    XCTAssertTrue(three.isHittable, "swiping never reached the Downloads card")
-    for _ in 0..<2 { swipeUp() }  // to the foot of the page
-    Thread.sleep(forTimeInterval: 1.5)  // the scroll has settled: the audit samples the screen
-    XCTAssertTrue(three.isHittable, "the Downloads card is not on screen")
+    XCTAssertTrue(three.isHittable, "the window buttons are not on screen at the foot of Family")
+    XCTAssertLessThanOrEqual(
+      last.frame.maxY, tabBar.frame.minY,
+      "the last line of Family is under the tab bar: line \(last.frame), tab bar \(tabBar.frame)")
     try audit(app, "Family downloads")
   }
 
