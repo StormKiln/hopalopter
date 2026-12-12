@@ -12,6 +12,7 @@ final class NetworkReachability: @unchecked Sendable {
   private let lock = NSLock()
   private var online = true
   private var currentLink = DownloadLink.offline
+  private var constrained = false
   private var changed: (@Sendable () -> Void)?
 
   init() {
@@ -23,8 +24,9 @@ final class NetworkReachability: @unchecked Sendable {
         : path.isExpensive ? .cellular : .wifi
       let notify = self.lock.withLock { () -> (@Sendable () -> Void)? in
         self.online = path.status == .satisfied
-        let moved = self.currentLink != link
+        let moved = self.currentLink != link || self.constrained != path.isConstrained
         self.currentLink = link
+        self.constrained = path.isConstrained
         return moved ? self.changed : nil
       }
       notify?()
@@ -39,7 +41,10 @@ final class NetworkReachability: @unchecked Sendable {
   /// The connection downloads would use.
   var link: DownloadLink { lock.withLock { currentLink } }
 
-  /// Called (on a background queue) when `link` changes.
+  /// Low Data Mode is on for the path (Wi-Fi or cellular): automatic downloads wait.
+  var isConstrained: Bool { lock.withLock { constrained } }
+
+  /// Called (on a background queue) when `link` or `isConstrained` changes.
   func onLinkChange(_ handler: @escaping @Sendable () -> Void) {
     lock.withLock { changed = handler }
   }

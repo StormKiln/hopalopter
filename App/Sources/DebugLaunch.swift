@@ -20,6 +20,10 @@
   ///   `-UITestFixture` or `-SeedProfiles`), as if a grown-up had started it from Family.
   /// - `-KidModeAskToLeave`: with `-KidMode`, the kid screen asks "Leave kid mode?" as soon as it
   ///   shows, as VoiceOver's "Leave kid mode" action does.
+  /// - `-LowDiskSpace`: with `-UITestFixture`, the disk reads as nearly full (0.5 GB free of 8), so
+  ///   "Keep the next stories ready" says "Not enough free space". Without it the fixture's disk
+  ///   reads as roomy, whatever the machine running the tests has left.
+  /// - `-NoAutoDownload`: with `-UITestFixture`, "Keep the next stories ready" starts switched off.
   /// - `-KidModeOneFingerHold`: with `-KidMode`, the lock corner takes a hold of ONE finger instead
   ///   of two (the same recognizer, hooks and gate), so the many UI tests that only need to leave
   ///   kid mode can use a plain `press(forDuration:)`. The two-finger hold itself is driven by
@@ -75,6 +79,22 @@
       guard isUITestFixture, ProcessInfo.processInfo.arguments.contains("-SeedKidModeRemoved")
       else { return }
       defaults.set("missing-id", forKey: KidModeState.defaultsKey)
+    }
+
+    /// The disk the fixture pretends to have; nil outside `-UITestFixture`.
+    static var fixtureVolumeSpace: VolumeSpace? {
+      guard isUITestFixture else { return nil }
+      let gb: Int64 = 1_000_000_000
+      return ProcessInfo.processInfo.arguments.contains("-LowDiskSpace")
+        ? VolumeSpace(available: gb / 2, total: 8 * gb)
+        : VolumeSpace(available: 100 * gb, total: 200 * gb)
+    }
+
+    /// `-NoAutoDownload`: called before `AutoDownloader` reads its defaults.
+    static func seedAutoDownloadIfRequested(_ defaults: UserDefaults) {
+      guard isUITestFixture, ProcessInfo.processInfo.arguments.contains("-NoAutoDownload")
+      else { return }
+      defaults.set(false, forKey: AutoDownloader.enabledKey)
     }
 
     static func apply(to app: AppContainer) async {
