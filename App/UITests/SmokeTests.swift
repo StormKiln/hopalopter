@@ -357,6 +357,14 @@ final class SmokeTests: XCTestCase {
     // subtitle is `inkSoft`), and MWPKit's ContrastTests measure ink and inkSoft at 4.5:1 or
     // better on every surface. The audit averages the element's frame, gradient and blur included.
     "Search": ["Tests \u{00B7} Season 1 \u{00B7} Story 2"],
+    // Family -> Downloads: the window control's heading, `ink` on the card. Flagged only on the
+    // hosted CI simulator (run 49003866340, both iterations; artifact app-test-xcresult). The
+    // element screenshot there has two colours only, (29, 52, 39) text on (251, 253, 248), a
+    // 13:1 ratio (WCAG 2.x), and is identical in both iterations. Not reproducible locally on the
+    // same simulator (iPhone 17, iOS 27.2): the test passed 3 of 3 alone and in a full `app-test`
+    // run, and the heading was never flagged on iPhone 18 Pro (iOS 27.0) once the fade of the
+    // locked state was moved off it. The same class as Home's "Collections" heading above.
+    "Family downloads": ["Stories ready for each listener"],
   ]
 
   /// Runs the accessibility audit; any issue fails unless it is a known false positive:
