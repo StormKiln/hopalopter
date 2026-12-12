@@ -48,12 +48,18 @@ public struct TaskSleepScheduler: SleepScheduling {
   }
 }
 
-/// A `.stories(n)` run as kept across an app relaunch (the app can be killed while a bedtime
-/// plays on a speaker, or on the phone). Contains no story titles or listener names.
+/// What is kept across an app relaunch about the queue a speaker was given (the app can be
+/// killed while a bedtime or a play list plays on a speaker): the queue's tag and the list it
+/// was built from, and, if a `.stories(n)` run is on, that run's count. `stories` is nil for a
+/// list cast with no such timer: the record then holds the queue and its list only. One record,
+/// one lifetime and one pending/grace rule serve both. Contains no story titles or listener
+/// names.
 public struct SavedBedtimeRun: Codable, Equatable, Sendable {
-  public var stories: Int
+  /// n of the `.stories(n)` run; nil: no run, only the speaker's list queue is kept.
+  public var stories: Int?
+  /// 0 without a run.
   public var storiesStarted: Int
-  /// The story `storiesStarted` counts.
+  /// The story `storiesStarted` counts; nil without a run.
   public var storyId: String?
   /// The tag of the queue last sent to a speaker (`RemoteQueueAttaching.queueNonce`): a resumed
   /// session whose item carries it still has our queue, flags and all.
@@ -62,17 +68,21 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
   /// if shuffled); nil for a queue in library order. A run saved before lists existed has no
   /// such key and decodes as nil. Ids only: no titles.
   public var listIds: [String]?
+  /// The end-of-story timer was on for this queue (its stop is on the item after `storyId`);
+  /// nil otherwise, and in anything saved before. Only kept with a list.
+  public var endOfStory: Bool?
   public var savedAt: Date
 
   public init(
-    stories: Int, storiesStarted: Int, storyId: String?, queueNonce: String?,
-    listIds: [String]? = nil, savedAt: Date
+    stories: Int?, storiesStarted: Int, storyId: String?, queueNonce: String?,
+    listIds: [String]? = nil, endOfStory: Bool = false, savedAt: Date
   ) {
     self.stories = stories
     self.storiesStarted = storiesStarted
     self.storyId = storyId
     self.queueNonce = queueNonce
     self.listIds = listIds
+    self.endOfStory = endOfStory ? true : nil
     self.savedAt = savedAt
   }
 }
@@ -126,6 +136,13 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
 /// `pendingRunGrace` without a resumed session forgets it, so an hour-old bedtime never stops
 /// an unrelated listen. A run that was only on the phone isn't kept: its audio died with the
 /// app.
+///
+/// A play list on a speaker is kept the same way, with or without a timer (with none, the record
+/// has no run in it and taking it up changes no timer). End of story is kept with the list too:
+/// the record names the story the stop follows, and a session resumed onto that queue gets the
+/// timer back only while the speaker is still on that story (else the stop already happened).
+/// `.minutes` is kept as its list only: its queue is the one story, and the timer itself is not
+/// restored, so after a relaunch the list plays on past where the minutes would have stopped it.
 @MainActor @Observable public final class SleepTimer {
   public private(set) var mode: SleepTimerMode = .off
   /// The number of the story a `.stories(n)` run is on: 0 until one has started, then 1 and up
@@ -166,9 +183,9 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
     self.store = store
     self.now = now
     guard let store, let run = store.load() else { return }
-    if now().timeIntervalSince(run.savedAt) < Self.savedRunLifetime,
-      SleepTimerMode.storyRange.contains(run.stories), run.storiesStarted >= 0,
-      run.queueNonce != nil
+    if now().timeIntervalSince(run.savedAt) < Self.savedRunLifetime, run.storiesStarted >= 0,
+      run.stories.map({ SleepTimerMode.storyRange.contains($0) }) ?? true,
+      run.queueNonce != nil, run.stories != nil || run.listIds?.isEmpty == false
     {
       pendingRun = run
       pendingGrace = scheduler.schedule(after: Self.pendingRunGrace) { [weak self] in
@@ -183,11 +200,27 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
   func applyPendingRun() {
     guard let run = pendingRun else { return }
     forgetPending()
-    mode = .stories(run.stories)
-    storiesStarted = run.storiesStarted
-    runStoryId = run.storyId
     queueNonce = run.queueNonce
     queueListIds = run.listIds
+    if let n = run.stories {
+      mode = .stories(n)
+      storiesStarted = run.storiesStarted
+      runStoryId = run.storyId
+    } else if run.endOfStory == true {
+      mode = .endOfStory
+      runStoryId = run.storyId
+    }
+    persist()
+    if mode != .off { onChange?() }  // no timer taken up: nothing for the queue to follow
+  }
+
+  /// The End of story timer taken up again (`applyPendingRun`) found its stop already past: it is
+  /// off, but unlike `set(.off)` the queue on the speaker stays ours (its tag and list are kept),
+  /// so the engine can adopt it as it is.
+  func endStopPassed() {
+    guard mode == .endOfStory else { return }
+    mode = .off
+    runStoryId = nil
     persist()
     onChange?()
   }
@@ -247,6 +280,11 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
 
   /// `episodeId` started (or became the one the speaker is on): see `storyNumber`.
   func storyStarted(_ episodeId: String, steps: Int = 1) {
+    if mode == .endOfStory {  // only the story its stop follows, for a relaunch
+      runStoryId = episodeId
+      persist()
+      return
+    }
     guard case .stories = mode else { return }
     storiesStarted = storyNumber(afterStarting: episodeId, steps: steps)
     runStoryId = episodeId
@@ -266,9 +304,11 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
   }
 
   /// The queue now on the speaker carries `nonce` (nil: none, e.g. playing here) and was built
-  /// from the play list `listIds` (nil: library order).
+  /// from the play list `listIds` (nil: library order). Kept for a relaunch if it is a list
+  /// queue or a `.stories` run's.
   func queueSent(nonce: String?, listIds: [String]?) {
-    guard case .stories = mode, nonce != queueNonce || listIds != queueListIds else { return }
+    guard nonce != queueNonce || listIds != queueListIds else { return }
+    discardPendingRun()  // a queue is being sent: whatever was saved is not the speaker's now
     queueNonce = nonce
     queueListIds = listIds
     persist()
@@ -281,6 +321,14 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
         SavedBedtimeRun(
           stories: n, storiesStarted: storiesStarted, storyId: runStoryId,
           queueNonce: queueNonce, listIds: queueListIds, savedAt: now()))
+    } else if queueNonce != nil, queueListIds != nil, mode != .endOfStory || runStoryId != nil {
+      // `.minutes` is saved as its list only (see the class comment); End of story also names the
+      // story its stop follows.
+      store.save(
+        SavedBedtimeRun(
+          stories: nil, storiesStarted: 0, storyId: mode == .endOfStory ? runStoryId : nil,
+          queueNonce: queueNonce, listIds: queueListIds, endOfStory: mode == .endOfStory,
+          savedAt: now()))
     } else {
       store.save(nil)
     }

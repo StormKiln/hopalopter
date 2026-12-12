@@ -21,6 +21,7 @@ Needs Xcode 27 and XcodeGen (`brew install xcodegen`).
 make app-generate   # create MagicWoodsPlayer.xcodeproj
 make app-build      # build for the simulator (SIM="iPhone 17" by default; override with SIM=...)
 make app-test       # UI smoke test in the simulator
+make app-test-ipad  # the mini player UI tests on an iPad simulator (split layout)
 make kit-test       # MWPKit unit tests (macOS, no simulator)
 make kit-lint       # swift format lint for MWPKit
 make core-test core-lint

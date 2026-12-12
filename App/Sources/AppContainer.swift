@@ -98,8 +98,9 @@ import os
     let id = UUID()
     let place: StoryPlace
   }
-  /// Family edits are unlocked until this time (the grown-up check).
-  var grownUpUntil: Date?
+  /// Family's grown-up check: its edits are unlocked while this is open. Each guarded thing has its
+  /// own gate; this one belongs to Family alone.
+  var familyGate = GrownUpGate()
   /// Bumped when Home should reload (selection, playback or profile changes).
   private(set) var modelsVersion = 0
   /// Set by DEBUG `-StartScreen`; read once by the main view.
@@ -257,8 +258,6 @@ import os
       resumeMarker: UserDefaultsCastResumeMarker(defaults: defaults))
     audio.isPairing = { [weak self] in self?.isPairing ?? false }
     voice.isCarPlayActive = { [weak self] in self?.isCarPlayConnected ?? false }
-    // Any Cast session: a favourites list isn't followed on a speaker after a relaunch (#59).
-    home.isCasting = { [weak self] in self.map { $0.cast.state != .idle } ?? false }
     wireSync()
     wireCast()
   }
@@ -706,6 +705,6 @@ enum StartScreen: String {
 #if DEBUG
   extension AppContainer {
     /// Unlocks the grown-up check (DEBUG launch arguments only).
-    func debugUnlock() { grownUpUntil = Date().addingTimeInterval(FamilyView.unlockDuration) }
+    func debugUnlock() { familyGate.unlock() }
   }
 #endif

@@ -168,6 +168,48 @@ struct RowButtonStyle: ButtonStyle {
   }
 }
 
+extension EnvironmentValues {
+  /// How far the iPad's floating mini player card reaches up from the bottom of the window, 0
+  /// when it isn't showing (and always 0 on iPhone, where the tab bar's accessory insets the
+  /// screens itself). Every screen's vertical ScrollView adds it as bottom content margin
+  /// (`clearsMiniPlayer`), so its last row can scroll to above the card. The system does not
+  /// do this here: the card sits over the split view, and neither the root screens nor the
+  /// screens pushed on them get a safe-area inset for it.
+  @Entry var miniPlayerClearance: CGFloat = 0
+}
+
+extension View {
+  /// For a screen's vertical ScrollView: room at the end for the mini player card.
+  func clearsMiniPlayer() -> some View { modifier(ClearsMiniPlayer()) }
+}
+
+private struct ClearsMiniPlayer: ViewModifier {
+  @Environment(\.miniPlayerClearance) private var clearance
+  func body(content: Content) -> some View {
+    content.contentMargins(.bottom, clearance, for: .scrollContent)
+  }
+}
+
+/// The navigation bar of a root screen (Home, Stories, Family). The screens draw their own
+/// headers, so on iPhone there is no bar. On iPad's split layout the bar stays, empty, clear and
+/// inline, because the system's sidebar toggle lives in it: with the sidebar hidden (by the user,
+/// or by the system in a narrow window) it is the way back, and the system keeps it clear of
+/// the window controls and handles an overlay sidebar.
+struct RootNavigationBar: ViewModifier {
+  @Environment(\.horizontalSizeClass) private var sizeClass
+
+  func body(content: Content) -> some View {
+    content
+      .toolbar(sizeClass == .regular ? .visible : .hidden, for: .navigationBar)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbarBackground(.hidden, for: .navigationBar)
+  }
+}
+
+extension View {
+  func rootNavigationBar() -> some View { modifier(RootNavigationBar()) }
+}
+
 /// Zooms Now Playing out of the mini player; a plain sheet with Reduce Motion.
 struct NowPlayingZoom: ViewModifier {
   let namespace: Namespace.ID

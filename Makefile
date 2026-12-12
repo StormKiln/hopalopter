@@ -1,4 +1,4 @@
-.PHONY: app-test-repeat config-pull content-import app-icon app-generate app-build app-check-plist app-build-release app-test app-test-ci app-test-one app-sim-info app-sim-boot ci-app-tools app-devcontent app-devfixture app-uitestfixture app-run kit-test kit-lint
+.PHONY: app-test-repeat config-pull content-import app-icon app-generate app-build app-check-plist app-build-release app-test app-test-ci app-test-one app-test-ipad app-sim-info app-sim-boot ci-app-tools app-devcontent app-devfixture app-uitestfixture app-run kit-test kit-lint
 
 # Any installed iOS 27 simulator works (`xcrun simctl list devices available`).
 SIM ?= iPhone 17
@@ -6,6 +6,8 @@ SIM ?= iPhone 17
 # the newest installed iOS 27 runtime unless overridden (`make app-test SIM_OS=27.1`).
 SIM_OS ?= $(shell xcrun simctl list runtimes | grep -o 'iOS 27\.[0-9.]*' | cut -d' ' -f2 | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
 APP_DEST := platform=iOS Simulator,name=$(SIM),OS=$(SIM_OS)
+IPAD_SIM ?= iPad Pro 13-inch (M5)
+IPAD_DEST := platform=iOS Simulator,name=$(IPAD_SIM),OS=$(SIM_OS)
 APP_DERIVED := build/DerivedData
 # Deployment-specific identifiers (Apple team, API host, AWS bucket names, ...) are GitHub Actions
 # variables on this repo, never committed. `make config-pull` writes the gitignored
@@ -125,6 +127,13 @@ app-test-repeat: app-generate app-uitestfixture app-sim-info
 	set -o pipefail; xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(APP_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) $(foreach t,$(ONLY),-only-testing:MagicWoodsPlayerUITests/$(t)) $(if $(filter-out 1,$(N)),-test-iterations $(N)) -resultBundlePath build/app-test-repeat.xcresult 2>&1 | tee build/app-test-repeat.log | grep -E "^Test [Cc]ase .* (passed|failed)|\*\* TEST" || true
 	@grep -oE "^Test [Cc]ase .*\]' (passed|failed)" build/app-test-repeat.log | sed -E "s/^Test [Cc]ase '-\[[A-Za-z.]+ //; s/\]' / /" | sort | uniq -c
 	@echo "passed: $$(grep -cE "^Test [Cc]ase .* passed" build/app-test-repeat.log)  failed: $$(grep -cE "^Test [Cc]ase .* failed" build/app-test-repeat.log)  (of $(N) per test)"
+
+# The mini player UI tests on an iPad simulator (the split layout's floating card):
+#   make app-test-ipad [IPAD_SIM="iPad Air 11-inch (M4)"] [SIM_OS=27.2]
+# The rest of the suite drives the iPhone tab bar, so app-test stays on SIM.
+IPAD_TESTS := SmokeTests/testMiniPlayerStaysOnAPushedCollection SmokeTests/testLastRowClearsTheMiniPlayerCardOnIPad SmokeTests/testMiniPlayerCardStaysClearOfTheSidebarOnIPad SmokeTests/testShowSidebarInANarrowWindowOnIPad
+app-test-ipad: app-generate app-uitestfixture
+	xcodebuild test -project MagicWoodsPlayer.xcodeproj -scheme MagicWoodsPlayer -destination '$(IPAD_DEST)' -derivedDataPath $(APP_DERIVED) -onlyUsePackageVersionsFromResolvedFile $(SIM_SIGNING) $(APP_TEST_FLAGS) $(addprefix -only-testing:MagicWoodsPlayerUITests/,$(IPAD_TESTS))
 
 # Copy built content (`make content-build` output in content/) into the Debug app's DevContent.
 app-devcontent:

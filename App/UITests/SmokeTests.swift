@@ -138,46 +138,47 @@ final class SmokeTests: XCTestCase {
     }
   }
 
-  /// Waits until `element` has finished arriving: it exists, its frame is real (not the
-  /// `{inf, inf}` of an element mid-transition, nor empty) and has not moved (by more than a
-  /// point) for three polls. `waitForExistence` alone returns while a zoom or push transition is
-  /// still running, and a tap or a coordinate computed from the frame then lands where the element
-  /// no longer is (CI run 48899289212: the heart's frame was `{{inf, inf}, {0, 0}}` when tapped).
-  /// Not `isHittable`: on CI the mini player's title, whose frame was constant, never passed three
-  /// polls in a row of it (run 48921430490), and a tap goes to the frame regardless. The last
-  /// frames are in the failure.
+  /// Waits until `element` has finished arriving: it exists and two reads in a row, at least
+  /// 0.3 s apart, give the same real frame (within a point; not the `{inf, inf}` of an element
+  /// mid-transition, nor empty). `waitForExistence` alone returns while a zoom or push transition
+  /// is still running, and a tap or a coordinate computed from the frame then lands where the
+  /// element no longer is (CI run 48899289212: the heart's frame was `{{inf, inf}, {0, 0}}`).
+  ///
+  /// Two reads, not a count of polls and not one read: on the hosted runner a read costs seconds
+  /// (PR #102 run 48930136971 got one frame in 10 s), so the rule must hold with as few as two,
+  /// and two reads that far apart bracket the transition (about half a second) however slow
+  /// each is. One finite read would accept a frame that is still moving. The timeout is wall
+  /// clock (30 s) but never cuts the wait below two reads. Not `isHittable`: it never held on CI
+  /// for the mini player title, and a tap goes to the frame regardless (run 48921430490). The
+  /// last frames are in the failure.
   @discardableResult
   private func waitUntilSettled(
-    _ element: XCUIElement, timeout: TimeInterval = 10,
+    _ element: XCUIElement, timeout: TimeInterval = 30,
     file: StaticString = #filePath, line: UInt = #line
   ) -> CGRect {
     func near(_ a: CGRect, _ b: CGRect) -> Bool {
       abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.width - b.width) <= 1
         && abs(a.height - b.height) <= 1
     }
-    let deadline = Date().addingTimeInterval(timeout)
-    var last: CGRect?
+    let start = Date()
+    var previous: CGRect?
     var seen: [String] = []
-    var steady = 0
-    while Date() < deadline {
+    while true {
       if element.exists {
         let frame = element.frame
-        let real = !frame.isNull && !frame.isInfinite && !frame.isEmpty
-        seen.append("\(frame)")
-        if real {
-          steady = last.map { near($0, frame) } == true ? steady + 1 : 0
-          last = frame
-          if steady >= 3 { return frame }
+        seen.append("\(frame) at \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
+        if !frame.isNull, !frame.isInfinite, !frame.isEmpty {
+          if let previous, near(previous, frame) { return frame }
+          previous = frame
         } else {
-          steady = 0
-          last = nil
+          previous = nil
         }
       } else {
-        seen.append("(absent)")
-        steady = 0
-        last = nil
+        seen.append("(absent) at \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
+        previous = nil
       }
-      RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+      if seen.count >= 2, Date().timeIntervalSince(start) >= timeout { break }
+      RunLoop.current.run(until: Date().addingTimeInterval(0.3))
     }
     XCTFail(
       "\(element) did not settle within \(timeout) s; last frames: \(seen.suffix(6))",
@@ -264,6 +265,308 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(element(app, "mini.title").isHittable)
   }
 
+  /// The grown-up check on Family: a short press does nothing, holding for 2 seconds anywhere on
+  /// the page (here the Listeners header, not the card) unlocks, and Lock puts it back. The gate's
+  /// rules are unit tested in MWPKit; this is the gesture itself, including release before 2 s.
+  func testGrownUpHoldUnlocksFamilyAndLockLocksAgain() {
+    let app = launch(["-StartScreen", "family"])
+    chooseListeners(app)
+    let locked = app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label BEGINSWITH 'For grown-ups'")).firstMatch
+    XCTAssertTrue(locked.waitForExistence(timeout: 10), "the grown-up card did not show")
+    let unlocked = app.staticTexts["Changes unlocked"]
+
+    locked.press(forDuration: 1)
+    XCTAssertFalse(unlocked.waitForExistence(timeout: 2), "a 1 second press unlocked changes")
+
+    let header = app.staticTexts["Listeners"].firstMatch
+    XCTAssertTrue(header.exists, "no Listeners header to hold")
+    header.press(forDuration: 2.5)
+    XCTAssertTrue(unlocked.waitForExistence(timeout: 5), "holding for 2 seconds did not unlock")
+
+    app.buttons["Lock"].tap()
+    XCTAssertTrue(locked.waitForExistence(timeout: 5), "Lock did not lock again")
+  }
+
+  /// Taps Stories' tile for the fixture's collection, pushing it onto Stories' stack.
+  private func pushCollectionFromStories(_ app: XCUIApplication) {
+    selectSection(app, "Stories")
+    let tile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test Tales'")).firstMatch
+    XCTAssertTrue(tile.waitForExistence(timeout: 5), "Stories has no collection tile")
+    tile.tap()
+    XCTAssertTrue(
+      element(app, "collection.title").waitForExistence(timeout: 5), "the collection did not open")
+  }
+
+  /// The mini player stays on screen when a collection is pushed (on iPad it used to vanish
+  /// under any pushed screen), and still opens Now Playing from there.
+  func testMiniPlayerStaysOnAPushedCollection() {
+    let app = launch()
+    chooseListeners(app)
+    startFirstStory(app)
+    pushCollectionFromStories(app)
+    let mini = element(app, "mini.title")
+    XCTAssertTrue(mini.waitForExistence(timeout: 5), "the mini player is gone")
+    // On screen, not under or past anything (not `isHittable`: see waitUntilSettled), and a tap
+    // on it opens Now Playing from the pushed screen; Now Playing closes back to it.
+    let window = app.windows.firstMatch.frame
+    XCTAssertTrue(window.contains(waitUntilSettled(mini)), "the mini player is off screen on the pushed collection")
+    presentNowPlaying(app)
+    closeNowPlaying(app)
+    XCTAssertTrue(element(app, "collection.title").exists, "Now Playing did not close back to the collection")
+    // The other sections show it too, on their own screens.
+    for section in ["Family", "Home"] {
+      selectSection(app, section)
+      XCTAssertTrue(mini.waitForExistence(timeout: 5), "the mini player is gone from \(section)")
+      XCTAssertTrue(window.contains(waitUntilSettled(mini)), "the mini player is off screen on \(section)")
+    }
+    presentNowPlaying(app)
+  }
+
+  /// Switches section: the tab bar on iPhone, the sidebar on iPad.
+  private func selectSection(_ app: XCUIApplication, _ name: String) {
+    let tab = app.tabBars.buttons[name]
+    let row = app.cells.staticTexts[name]
+    if tab.exists {
+      tab.tap()
+    } else {
+      XCTAssertTrue(row.waitForExistence(timeout: 5), "no \(name) in the sidebar")
+      row.tap()
+    }
+  }
+
+  /// iPad: the pushed collection's last row scrolls to above the mini player card instead of
+  /// ending underneath it. (On iPhone the system's tab bar accessory does the insetting.)
+  func testLastRowClearsTheMiniPlayerCardOnIPad() throws {
+    try XCTSkipUnless(
+      UIDevice.current.userInterfaceIdiom == .pad, "the floating card is iPad-only")
+    // Larger text makes the five rows taller than the screen, so the list has to scroll.
+    let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+    chooseListeners(app)
+    startFirstStory(app)
+    pushCollectionFromStories(app)
+    let card = element(app, "mini.card")
+    XCTAssertTrue(card.waitForExistence(timeout: 5), "the mini player is gone")
+    let last = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Story 5, '")).firstMatch
+    // Swipes in the right-hand part of the window: the middle of a narrow one is the sidebar.
+    func swipeUp() {
+      let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.75))
+      from.press(
+        forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.25)),
+        withVelocity: .slow, thenHoldForDuration: 0.2)
+    }
+    var swipes = 0
+    // The list is lazy: the last row isn't there until the page has scrolled to it.
+    while !(last.exists && last.isHittable), swipes < 8 {
+      swipeUp()
+      swipes += 1
+    }
+    // Keep going until the list is at its end: a swipe that moves nothing.
+    var end = last.frame
+    for _ in 0..<10 {
+      swipeUp()
+      Thread.sleep(forTimeInterval: 0.7)  // the swipe's momentum
+      if last.frame == end { break }
+      end = last.frame
+    }
+    XCTAssertTrue(last.isHittable, "cannot reach the last story")
+    XCTAssertLessThanOrEqual(
+      last.frame.maxY, card.frame.minY, "the last row ends under the mini player card")
+  }
+
+  /// The sidebar's right edge on screen, or 0 while it is hidden.
+  private func sidebarEdge(_ app: XCUIApplication) -> CGFloat {
+    guard app.cells.staticTexts["Home"].exists else { return 0 }
+    let sidebar = app.collectionViews["Sidebar"]
+    return sidebar.exists ? max(0, sidebar.frame.maxX) : 0
+  }
+
+  /// Waits for `condition`, e.g. for the sidebar's slide to finish.
+  private func wait(_ what: String, _ condition: @escaping () -> Bool) {
+    let done = XCTNSPredicateExpectation(
+      predicate: NSPredicate(block: { _, _ in condition() }), object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [done], timeout: 5), .completed, what)
+  }
+
+  /// The card is whole on screen, clear of the sidebar (if it is showing) and centred in the
+  /// column to its right, or in the window when there is no sidebar.
+  private func assertCardClearOfSidebar(_ app: XCUIApplication, sidebarShown: Bool, _ context: String) {
+    let card = element(app, "mini.card")
+    let window = app.windows.firstMatch.frame
+    wait("\(context): sidebar \(sidebarShown ? "did not show" : "did not hide")") {
+      (self.sidebarEdge(app) > 0) == sidebarShown
+    }
+    let edge = sidebarEdge(app)
+    let column = CGRect(x: edge, y: 0, width: window.width - edge, height: window.height)
+    // The card's offset follows the sidebar's one frame late: wait for it to settle.
+    wait("\(context): the card is not centred in the detail column (card \(card.frame), column \(column))") {
+      card.exists && abs(card.frame.midX - column.midX) <= 3
+    }
+    XCTAssertGreaterThanOrEqual(card.frame.minX, edge, "\(context): the card overlaps the sidebar")
+    XCTAssertLessThanOrEqual(card.frame.maxX, window.maxX, "\(context): the card runs off screen")
+    XCTAssertTrue(app.windows.firstMatch.frame.contains(card.frame), "\(context): the card is not whole on screen")
+  }
+
+  /// The system's Hide / Show Sidebar button: the sidebar's own bar has the first, and every
+  /// detail screen's bar the second once the sidebar is away. (Root screens keep an empty bar
+  /// on iPad for it.)
+  private func toggleSidebar(_ app: XCUIApplication, showing: Bool) {
+    let label = showing ? "Show Sidebar" : "Hide Sidebar"
+    // An overlay sidebar leaves the detail's button underneath as well: tap the one in reach.
+    let buttons = app.buttons.matching(identifier: label)
+    XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 5), "no \(label) button")
+    var target: XCUIElement?
+    wait("the \(label) button is covered") {
+      target = buttons.allElementsBoundByIndex.first { $0.isHittable }
+      return target != nil
+    }
+    target?.tap()
+  }
+
+  /// With the sidebar hidden, the Show Sidebar button is on screen, tappable and clear of the
+  /// screen's own header text.
+  private func assertShowSidebarClearOfHeader(_ app: XCUIApplication, _ context: String) {
+    let button = app.buttons["Show Sidebar"]
+    XCTAssertTrue(button.waitForExistence(timeout: 5), "\(context): no way back to the sidebar")
+    XCTAssertTrue(button.isHittable, "\(context): Show Sidebar is covered")
+    let frame = button.frame
+    XCTAssertTrue(app.windows.firstMatch.frame.contains(frame), "\(context): Show Sidebar is off screen")
+    for text in app.staticTexts.allElementsBoundByIndex where text.exists && text.isHittable {
+      XCTAssertFalse(
+        text.frame.intersects(frame),
+        "\(context): Show Sidebar covers '\(text.label)' (\(text.frame) vs \(frame))")
+    }
+  }
+
+  /// iPad: hiding and showing the sidebar on each root screen and on a pushed collection, in both
+  /// orientations. The card follows the detail column (never over the sidebar, centred under what
+  /// is left), and with the sidebar away every screen has the system's Show Sidebar button, clear
+  /// of its header text.
+  func testMiniPlayerCardStaysClearOfTheSidebarOnIPad() throws {
+    try XCTSkipUnless(
+      UIDevice.current.userInterfaceIdiom == .pad, "the sidebar is iPad-only")
+    let app = launch()
+    chooseListeners(app)
+    startFirstStory(app)
+    XCUIDevice.shared.orientation = .portrait
+    defer { XCUIDevice.shared.orientation = .portrait }
+    for (name, orientation) in [
+      ("portrait", UIDeviceOrientation.portrait), ("landscape", .landscapeLeft),
+    ] {
+      XCUIDevice.shared.orientation = orientation
+      for section in ["Home", "Stories", "Family"] {
+        let context = "\(name), \(section)"
+        selectSection(app, section)
+        // Whether the sidebar starts out showing depends on the size; make it show.
+        if sidebarEdge(app) == 0 { toggleSidebar(app, showing: true) }
+        assertCardClearOfSidebar(app, sidebarShown: true, "\(context)")
+
+        toggleSidebar(app, showing: false)
+        assertCardClearOfSidebar(app, sidebarShown: false, "\(context), sidebar hidden")
+        assertShowSidebarClearOfHeader(app, context)
+        toggleSidebar(app, showing: true)
+        assertCardClearOfSidebar(app, sidebarShown: true, "\(context), shown again")
+      }
+
+      // On a pushed collection too, and back to the root with the sidebar still away.
+      selectSection(app, "Stories")
+      pushCollectionFromStories(app)
+      toggleSidebar(app, showing: false)
+      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), pushed, sidebar hidden")
+      assertShowSidebarClearOfHeader(app, "\(name), pushed")
+      toggleSidebar(app, showing: true)
+      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), pushed, shown again")
+      toggleSidebar(app, showing: false)
+      app.buttons["BackButton"].tap()
+      assertCardClearOfSidebar(app, sidebarShown: false, "\(name), back at the root")
+      assertShowSidebarClearOfHeader(app, "\(name), back at the root")
+      toggleSidebar(app, showing: true)
+      assertCardClearOfSidebar(app, sidebarShown: true, "\(name), root, shown")
+    }
+  }
+
+  /// Drags the window's bottom-right corner (iPadOS windowing resizes from both sides at once).
+  /// Returns false when the window did not change width.
+  @discardableResult
+  private func resizeWindow(_ app: XCUIApplication, by dx: CGFloat) -> Bool {
+    let window = app.windows.firstMatch
+    let before = window.frame.width
+    let w = window.frame
+    let corner = app.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: w.maxX - 4, dy: w.maxY - 4))
+    corner.press(forDuration: 0.5, thenDragTo: corner.withOffset(CGVector(dx: dx, dy: 0)))
+    // Not an assertion: at the smallest or largest size nothing changes.
+    for _ in 0..<10 where window.frame.width == before { Thread.sleep(forTimeInterval: 0.2) }
+    return window.frame.width != before
+  }
+
+  /// iPad, narrow window: the system collapses the sidebar by itself. The root screens still
+  /// have the system's Show Sidebar button, clear of the window controls and of their header
+  /// text, and the sidebar it brings back can be put away again.
+  func testShowSidebarInANarrowWindowOnIPad() throws {
+    try XCTSkipUnless(
+      UIDevice.current.userInterfaceIdiom == .pad, "the sidebar is iPad-only")
+    let app = launch()
+    chooseListeners(app)
+    startFirstStory(app)
+    XCUIDevice.shared.orientation = .landscapeLeft
+    defer { XCUIDevice.shared.orientation = .portrait }
+    let window = app.windows.firstMatch
+    wait("the window did not rotate") { window.frame.width > window.frame.height }
+    let originalWidth = window.frame.width
+    // The simulator keeps a scene's size between launches, and a window left narrow hangs later
+    // launches: put it back whatever happens, and fail if that did not work.
+    defer {
+      var steps = 0
+      var misses = 0
+      while window.frame.width < originalWidth - 1, steps < 80, misses < 4 {
+        if resizeWindow(app, by: 25) { steps += 1; misses = 0 } else { misses += 1 }
+      }
+      XCTAssertGreaterThanOrEqual(
+        window.frame.width, originalWidth - 1, "the window was left narrow (\(window.frame.width) of \(originalWidth))")
+    }
+    var steps = 0
+    var misses = 0
+    // A drag now and then does not take (rotation, load): only give up after a few in a row.
+    while app.cells.staticTexts["Home"].exists, steps < 60, misses < 4 {
+      if resizeWindow(app, by: -25) { steps += 1; misses = 0 } else { misses += 1 }
+    }
+    XCTAssertGreaterThan(steps, 0, "the window could not be resized at all")
+    XCTAssertFalse(app.cells.staticTexts["Home"].exists, "the sidebar did not collapse at \(window.frame.width) pt")
+    XCTAssertFalse(app.tabBars.firstMatch.exists, "the window went compact (\(window.frame.width) pt) before the sidebar collapsed")
+
+    // Each root in turn: the way back, then the next section from the sidebar, then away again.
+    let sections = ["Home", "Stories", "Family"]
+    for (i, section) in sections.enumerated() {
+      assertShowSidebarClearOfHeader(app, "narrow, \(section)")
+      // The window's own controls (close, minimise, zoom) sit at its top left.
+      XCTAssertGreaterThanOrEqual(
+        app.buttons["Show Sidebar"].frame.minX - window.frame.minX, 70,
+        "narrow, \(section): Show Sidebar is under the window controls")
+      let card = element(app, "mini.card")
+      wait("narrow, \(section): the card is not centred in the window") {
+        abs(card.frame.midX - window.frame.midX) <= 3
+      }
+      toggleSidebar(app, showing: true)
+      XCTAssertTrue(
+        app.cells.staticTexts[section].waitForExistence(timeout: 5), "narrow, \(section): the sidebar did not open")
+      // Opened over the screen (the window is too narrow to put it beside): the card is to the
+      // right of it, not under it.
+      let sidebarMaxX = app.collectionViews["Sidebar"].frame.maxX
+      wait("narrow, \(section): the card is over the sidebar (sidebar to \(sidebarMaxX), card \(card.frame))") {
+        card.frame.minX >= sidebarMaxX - 1 && card.frame.maxX <= window.frame.maxX + 1
+      }
+      if i + 1 < sections.count { app.cells.staticTexts[sections[i + 1]].tap() }
+      // Selecting may or may not close an overlay sidebar; either way it can be put away.
+      for _ in 0..<10 where app.cells.staticTexts["Home"].exists { Thread.sleep(forTimeInterval: 0.2) }
+      if app.cells.staticTexts["Home"].exists { toggleSidebar(app, showing: false) }
+      wait("narrow, \(section): the sidebar did not go away") { !app.cells.staticTexts["Home"].exists }
+      wait("narrow, \(section): the card did not come back to the middle") {
+        abs(card.frame.midX - window.frame.midX) <= 3
+      }
+    }
+  }
+
   /// Opens Now Playing on the first story of the fixture.
   private func openNowPlaying(_ app: XCUIApplication) {
     chooseListeners(app)
@@ -343,11 +646,8 @@ final class SmokeTests: XCTestCase {
     let number = try storyNumber(inLink: link)
     link.tap()
     assertShowsTheStoryInItsCollection(app, number: number)
-    // The player is still there, in the mini player. (Not checked on iPad: its mini player
-    // disappears under any pushed collection, with or without this link.)
-    if app.tabBars.firstMatch.exists {
-      XCTAssertTrue(element(app, "mini.title").waitForExistence(timeout: 5))
-    }
+    // The player is still there, in the mini player.
+    XCTAssertTrue(element(app, "mini.title").waitForExistence(timeout: 5))
   }
 
   /// Started on Family with the last story playing from another tab: the link goes to Home and

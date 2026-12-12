@@ -25,11 +25,12 @@ The engine can be given a list of stories (`PlaybackEngine.play(list:shuffled:li
 - A story that has left the catalog is skipped. **Offline**, a story that isn't downloaded is
   skipped too (the downloaded ones still play); the list ends quietly when none is left, and
   Next with none left says "This story isn't downloaded yet."
-- The list is **not kept across a relaunch**: Continue still offers the story that was playing,
-  and starting the list again is up to the button. One exception: with **After N stories** set
-  and the list on a speaker, the run is saved with the list's story ids, and a speaker adopted
-  after a relaunch goes on following the list (see step 13 of [cast.md](cast.md)). If one of those
-  stories has left the catalog, the speaker carries on in library order from its story instead.
+- The list is **not kept across a relaunch** on the phone: Continue still offers the story that
+  was playing, and starting the list again is up to the button. The exception is a list on a
+  speaker (with or without a sleep timer): its story ids are saved with the speaker's queue
+  tag for 6 hours, and a speaker adopted after a relaunch goes on following the list (see
+  step 13 of [cast.md](cast.md)). If one of those stories has left the catalog, the speaker
+  carries on in library order from its story instead.
 
 Unit tests: `PlayListTests`, `PlaybackListTests` (order, Next, Previous, end of list, leaving the
 list, offline, sleep timer, lock screen), `CastListTests` (the speaker's queue, catch-up) and the

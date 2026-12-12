@@ -40,11 +40,18 @@ import os
 /// directions. While this device is offline, a story that isn't downloaded is skipped too (a
 /// list is a sequence the user asked for as a whole: the downloaded ones still play), and the
 /// list ends quietly if none is left. The list is not kept across a relaunch: the Continue story
-/// is. A speaker adopted after a relaunch is the one exception: a `.stories(n)` run saved with
-/// the ids of the list its queue was built from (`SavedBedtimeRun.listIds`) gets the list back,
-/// so the speaker's queue, the count and the stop go on following it. If that list can't be
-/// restored (a story left the catalog), the run goes on in library order from the story the
-/// speaker is on, with its stop, and the speaker's queue is loaded again to match.
+/// is. A speaker adopted after a relaunch is the one exception: a list queue sent to a speaker
+/// is saved with its tag and the ids of the list (`SavedBedtimeRun.listIds`), with or without a
+/// `.stories(n)` run, and a session that resumes onto that tag gets the list back, so the
+/// speaker's queue (and the run's count and stop, if any) go on following it. The saved list is
+/// forgotten when the list ends, a story outside it is chosen, the player goes back to this
+/// device, or 6 hours pass. End of story is kept with the list, and follows the same rule as a
+/// `.stories` run: on our own tag the speaker's queue is taken over with its stop, and the timer
+/// comes back while the speaker is on the story it was set on; on another sender's queue (or one
+/// with no tag) that holds that story, our list queue is sent in its place, with the stop. A
+/// minutes timer is not restored, so the list plays on after a relaunch. If the list can't be
+/// restored (a story left the catalog), the speaker goes on in library order from the story it
+/// is on, with the run's stop if there is one, and its queue is loaded again to match.
 ///
 /// The first story of `play(list:)` is started like a story picked in the library (it resumes the
 /// earliest saved place among the listeners); Next and the auto-advance start at 0:00.
@@ -380,6 +387,9 @@ import os
   }
 
   private func doTimerChanged() async {
+    if sleepTimer.mode == .endOfStory, isLoaded, let current {
+      sleepTimer.storyStarted(current.id)
+    }
     if case .stories = sleepTimer.mode, sleepTimer.storiesStarted == 0, isLoaded, let current {
       sleepTimer.storyStarted(current.id)
     }
@@ -772,6 +782,10 @@ import os
       if ours || within == true {
         sleepTimer.applyPendingRun()
         restoredList = saved
+        // End of story kept with a list: its stop is on the item after the story it was set on.
+        // The speaker being on another story means the stop already happened: the timer is off
+        // but the queue is still ours, so a speaker that is playing isn't reloaded.
+        if sleepTimer.runStoryId != episode.id { sleepTimer.endStopPassed() }
       } else {
         sleepTimer.discardPendingRun()
       }
@@ -799,7 +813,9 @@ import os
     // and `updateUpcoming` treats a shorter capped tail as the same queue (no reload). Where the
     // two really differ (flags), the next refresh sends one reload that puts the speaker right.
     var keepQueue: String?
-    if let queueNonce, queueNonce == sleepTimer.queueNonce, case .stories = sleepTimer.mode,
+    var onARun = restoredList != nil
+    if case .stories = sleepTimer.mode { onARun = true }
+    if let queueNonce, queueNonce == sleepTimer.queueNonce, onARun,
       sleepTimer.queueListIds == nil || restoredList != nil,
       player is any RemoteQueueAttaching
     {
@@ -1106,6 +1122,8 @@ import os
     // Stops here: end of story; the last story of a bedtime run; or a run with no story left
     // (the library or the list ended before the count did: stopping there leaves nothing armed).
     let next = current.flatMap { nextInOrder(after: $0.id) }
+    // The list is over: nothing is kept of it for a relaunch.
+    if activeList != nil, next == nil { sleepTimer.queueSent(nonce: nil, listIds: nil) }
     var isStoriesRun = false
     if case .stories = sleepTimer.mode { isStoriesRun = true }
     if sleepTimer.mode == .endOfStory || sleepTimer.isOnLastStory || (isStoriesRun && next == nil) {

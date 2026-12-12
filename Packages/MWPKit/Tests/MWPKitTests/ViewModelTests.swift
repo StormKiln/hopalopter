@@ -2168,17 +2168,6 @@ private final class StepClock: WallClock, @unchecked Sendable {
     #expect(m.playFavouritesButton == nil)
   }
 
-  @Test func isHiddenWhileCastingAndComesBack() async throws {
-    let (_, m) = try await rig()
-    var casting = false
-    m.isCasting = { casting }
-    #expect(m.playFavouritesButton != nil)
-    casting = true
-    #expect(m.playFavouritesButton == nil)
-    casting = false
-    #expect(m.playFavouritesButton != nil)
-  }
-
   @Test func saysInOrderOrShuffledForVoiceOver() async throws {
     let (_, m) = try await rig()
     let button = try #require(m.playFavouritesButton)
@@ -2274,14 +2263,6 @@ private final class StepClock: WallClock, @unchecked Sendable {
     #expect(m.playFavouritesButton == nil)
     let recorder = StartRecorder()
     #expect(await m.playFavourites(using: recorder.record) == .needsListeners)
-    #expect(recorder.calls.isEmpty)
-  }
-
-  @Test func castingStartsNothing() async throws {
-    let (_, m) = try await rig()
-    m.isCasting = { true }
-    let recorder = StartRecorder()
-    #expect(await m.playFavourites(using: recorder.record) == .hidden)
     #expect(recorder.calls.isEmpty)
   }
 

@@ -180,6 +180,19 @@ struct MainView: View {
     var text: String
     var count: Int
   }
+  /// The iPad's sidebar, which the user can hide on a pushed screen (the system's button in its
+  /// navigation bar). The root screens keep an empty one on iPad for the same button.
+  @State private var columnVisibility = NavigationSplitViewVisibility.all
+  /// Where the sidebar column ends, in the split view's coordinates, and whether the sidebar is
+  /// in the window at all. The sidebar's geometry does not report when it goes away (the system
+  /// collapses it in a narrow window), but it does leave and enter the window, so `sidebarShown`
+  /// is what says whether `sidebarEdge` still holds. Shown beside the detail column or over
+  /// it (an overlay, in a narrow window), the card sits to the right of it.
+  @State private var sidebarEdge: CGFloat?
+  @State private var sidebarShown = false
+  /// The mini player card's height with its bottom padding: what the screens leave clear.
+  @State private var cardHeight: CGFloat = 0
+  private static let splitSpace = "main.split"
   @Namespace private var playerNamespace
 
   init(start: Start) {
@@ -261,7 +274,7 @@ struct MainView: View {
   }
 
   private var splitView: some View {
-    NavigationSplitView {
+    NavigationSplitView(columnVisibility: $columnVisibility) {
       List(Section.allCases, selection: Binding($section)) { s in
         Label(s.rawValue, systemImage: s.symbol)
           .font(.sans(17, .semibold))
@@ -270,24 +283,49 @@ struct MainView: View {
       .navigationTitle(Brand.displayName)
       .scrollContentBackground(.hidden)
       .background(palette.surface2.ignoresSafeArea())
+      .onGeometryChange(for: CGFloat.self) {
+        $0.frame(in: .named(Self.splitSpace)).maxX
+      } action: {
+        sidebarEdge = max(0, $0)
+      }
+      .onAppear { sidebarShown = true }
+      .onDisappear { sidebarShown = false }
     } detail: {
       stack(for: section)
         .id(section)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-          if app.nowPlaying.hasStory {
-            MiniPlayerView(namespace: playerNamespace, style: .card)
-              .padding(.horizontal, 12)
-              .padding(.bottom, 8)
-              .frame(maxWidth: 640)
-              .transition(
-                reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-          }
-        }
-        .animation(
-          reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85),
-          value: app.nowPlaying.hasStory)
     }
+    .coordinateSpace(.named(Self.splitSpace))
+    // On the split view, not on the detail column: a screen pushed in the detail column is
+    // hosted by the split view's own navigation controller, outside anything the column's
+    // content declares, so a card there is lost under every pushed screen. Here it is one card
+    // (and one Now Playing zoom source) for every screen of every section.
+    // An overlay, not a safe-area inset: no screen under it gets an inset for it here (checked
+    // with a probe on Home, Stories and a pushed collection), so each screen makes room itself
+    // from `miniPlayerClearance`.
+    .overlay(alignment: .bottom) {
+      if app.nowPlaying.hasStory {
+        MiniPlayerView(namespace: playerNamespace, style: .card)
+          .padding(.horizontal, 12)
+          .padding(.bottom, 8)
+          .frame(maxWidth: 640)
+          .frame(maxWidth: .infinity)
+          // Centred under the detail column, not across the sidebar too.
+          .padding(.leading, detailColumnStart)
+          .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+          .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+      }
+    }
+    .environment(\.miniPlayerClearance, app.nowPlaying.hasStory ? cardHeight : 0)
+    .animation(
+      reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85),
+      value: app.nowPlaying.hasStory)
     .tint(palette.ink)
+  }
+
+  /// Where the card's column starts: just right of the sidebar while it is in the window (beside
+  /// the detail column or over it), else the window's edge.
+  private var detailColumnStart: CGFloat {
+    sidebarShown && columnVisibility != .detailOnly ? sidebarEdge ?? 0 : 0
   }
 
   private func stack(for s: Section) -> some View {
