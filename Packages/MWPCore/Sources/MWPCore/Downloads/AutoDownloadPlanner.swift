@@ -11,21 +11,29 @@ import Foundation
 /// profile cost little. A deleted profile contributes nothing, and neither does a place for a
 /// profile that is not in `profiles`.
 ///
-/// A profile's window starts where `PlaybackEngine.continueTarget` would resume it:
+/// Each profile's window starts where `PlaybackEngine.continueTarget` would resume that profile
+/// alone:
 /// - no place at all (never played): the first story of the library;
 /// - the story it was on, unless it was heard to the end (a listen recorded and the saved place
 ///   back at 0:00), when the window starts at the story after it, as Continue does;
 /// - a story that has left the catalog, or has no place in the library order, gives nothing to
-///   anchor on, so the profile contributes nothing (Continue shows no card for it either);
+///   anchor on, so the profile contributes nothing (Home shows no Continue card for it either);
 /// - heard to the end of the library's last story: nothing is left, so nothing is planned.
 ///
-/// The window runs on in library order across seasons and into the next collection, as playback
-/// does, and stops at the library's end. It is `window` stories for each profile, counting a
-/// story another profile has already claimed: overlapping windows do not push the later profile
-/// further on.
+/// One exception to "as `continueTarget` would": when several listeners play together, Continue
+/// takes the story the most recent of them was on and resumes it at the earliest saved place
+/// among them (it counts as finished only if one of them has heard it and none has a place in it). The
+/// planner judges each profile on its own, so it never mixes one listener's finish with
+/// another's place.
 ///
-/// Order: profiles by `sortOrder` (then id), each profile's stories in the order they will be
-/// needed, a story listed at its first use. So the first profile's stories come first.
+/// The window runs on in library order across seasons and into the next collection, as playback
+/// does, and stops at the library's end. A story that left the catalog is skipped without
+/// shortening the window. It is `window` stories for each profile, counting a story another
+/// profile has already claimed: overlapping windows do not push the later profile further on.
+///
+/// Order: by depth, so every profile's first story (in profile order, by `sortOrder` then id)
+/// comes before anyone's second, and so on; a story is listed once, at its first use. Each
+/// listener's next story is therefore downloaded first, whoever else is waiting.
 public enum AutoDownloadPlanner {
   /// How many stories each profile has downloaded ahead, the current story included.
   public static let defaultWindow = 3
@@ -64,15 +72,20 @@ public enum AutoDownloadPlanner {
     guard let index, window > 0 else { return [] }
     let live = profiles.filter { !$0.deleted }
       .sorted { ($0.sortOrder, $0.id) < ($1.sortOrder, $1.id) }
+    let windows = live.map { profile in
+      var stories: [String] = []
+      var next = firstStory(of: places[profile.id], in: index)
+      while stories.count < window, let episode = next {
+        stories.append(episode.id)
+        next = index.nextEpisode(after: episode.id)
+      }
+      return stories
+    }
     var seen = Set<String>()
     var plan: [String] = []
-    for profile in live {
-      var next = firstStory(of: places[profile.id], in: index)
-      var taken = 0
-      while taken < window, let episode = next {
-        if seen.insert(episode.id).inserted { plan.append(episode.id) }
-        taken += 1
-        next = index.nextEpisode(after: episode.id)
+    for depth in 0..<(windows.map(\.count).max() ?? 0) {
+      for stories in windows where depth < stories.count {
+        if seen.insert(stories[depth]).inserted { plan.append(stories[depth]) }
       }
     }
     return plan

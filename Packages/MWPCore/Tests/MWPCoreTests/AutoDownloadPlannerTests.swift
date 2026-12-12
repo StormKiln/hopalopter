@@ -7,7 +7,10 @@ import Testing
 /// season 2 is a5-a8), then b1-b3 (collection B). Collection "hollow" sits between them with no
 /// stories, and so does not stop the walk.
 @Suite struct AutoDownloadPlannerTests {
-  private static let library: CatalogIndex = {
+  private static let library = makeLibrary()
+
+  /// The library above, without the stories in `omitting` (stories that have left the catalog).
+  private static func makeLibrary(omitting: Set<String> = []) -> CatalogIndex {
     func ep(_ id: String, season: String, number: Int, order: Int) -> Episode {
       Episode(
         id: id, seasonId: season, number: number, title: id, durationSec: 600,
@@ -27,8 +30,10 @@ import Testing
     for n in 5...8 { episodes.append(ep("a\(n)", season: "A2", number: n - 4, order: n - 4)) }
     for n in 1...3 { episodes.append(ep("b\(n)", season: "B1", number: n, order: n)) }
     return CatalogIndex(
-      Catalog(version: 1, collections: collections, seasons: seasons, episodes: episodes))
-  }()
+      Catalog(
+        version: 1, collections: collections, seasons: seasons,
+        episodes: episodes.filter { !omitting.contains($0.id) }))
+  }
 
   private static func profile(_ id: String, sortOrder: Int = 0, deleted: Bool = false) -> Profile {
     Profile(
@@ -137,13 +142,20 @@ import Testing
 
   static let severalCases: [Listeners] = [
     .init(
-      name: "overlapping windows list the overlap once, the first profile's stories first",
+      name: "overlapping windows list the overlap once, at its first use",
       profiles: [profile("x", sortOrder: 1), profile("y", sortOrder: 2)],
       places: ["x": on("a5"), "y": on("a6")], expected: ["a5", "a6", "a7", "a8"]),
     .init(
-      name: "the first profile's stories come first even when they are later in the library",
+      name: "every profile's next story comes before anyone's second, in profile order",
       profiles: [profile("x", sortOrder: 1), profile("y", sortOrder: 2)],
-      places: ["x": on("a5"), "y": on("a3")], expected: ["a5", "a6", "a7", "a3", "a4"]),
+      places: ["x": on("a5"), "y": on("a3")], expected: ["a5", "a3", "a6", "a4", "a7"]),
+    .init(
+      name: "three profiles interleave by depth",
+      profiles: [
+        profile("x", sortOrder: 1), profile("y", sortOrder: 2), profile("z", sortOrder: 3),
+      ],
+      places: ["x": on("a1"), "y": on("b1"), "z": on("a5")],
+      expected: ["a1", "b1", "a5", "a2", "b2", "a6", "a3", "b3", "a7"]),
     .init(
       name: "the same place twice is planned once",
       profiles: [profile("x", sortOrder: 1), profile("y", sortOrder: 2)],
@@ -156,7 +168,7 @@ import Testing
       name: "profiles follow sortOrder, not the order they were passed in",
       profiles: [profile("late", sortOrder: 2), profile("early", sortOrder: 1)],
       places: ["late": on("b1"), "early": on("a1")],
-      expected: ["a1", "a2", "a3", "b1", "b2", "b3"]),
+      expected: ["a1", "b1", "a2", "b2", "a3", "b3"]),
     .init(
       name: "equal sortOrder breaks on the profile id",
       profiles: [profile("m"), profile("k"), profile("z")],
@@ -176,7 +188,7 @@ import Testing
     .init(
       name: "a profile with no place starts at the first story, the others from theirs",
       profiles: [profile("x", sortOrder: 1), profile("y", sortOrder: 2)],
-      places: ["y": on("a5")], expected: ["a1", "a2", "a3", "a5", "a6", "a7"]),
+      places: ["y": on("a5")], expected: ["a1", "a5", "a2", "a6", "a3", "a7"]),
     .init(
       name: "two profiles with no place share the first stories",
       profiles: [profile("x", sortOrder: 1), profile("y", sortOrder: 2)], places: [:],
@@ -239,6 +251,17 @@ import Testing
     #expect(Self.plan([:], profiles: [Self.profile("p")], index: index) == ["e1", "e2"])
   }
 
+  @Test func aStoryThatLeftTheCatalogMidWindowIsSkippedAndTheWindowStaysFull() {
+    let index = Self.makeLibrary(omitting: ["a6"])
+    #expect(
+      Self.plan(["p": Self.on("a5")], profiles: [Self.profile("p")], index: index)
+        == ["a5", "a7", "a8"])
+    // A finished profile whose next story is the one that left starts at the one after it.
+    #expect(
+      Self.plan(["p": Self.finished("a5")], profiles: [Self.profile("p")], index: index)
+        == ["a7", "a8", "b1"])
+  }
+
   // MARK: Properties
 
   @Test func theSameInputsGiveTheSamePlan() {
@@ -246,21 +269,50 @@ import Testing
     let places = ["x": Self.on("a6"), "y": Self.finished("a7")]
     let first = Self.plan(places, profiles: profiles)
     for _ in 0..<20 { #expect(Self.plan(places, profiles: profiles) == first) }
-    #expect(first == ["a6", "a7", "a8", "b1", "b2"])
+    #expect(first == ["a6", "a8", "a7", "b1", "b2"])
   }
 
-  @Test func everyStoryIsListedOnceAndIsInTheCatalog() {
+  /// A small seeded generator (SplitMix64), so a failing sweep is the same on every run.
+  private struct Seeded {
+    var state: UInt64
+    mutating func next(_ bound: Int) -> Int {
+      state &+= 0x9E37_79B9_7F4A_7C15
+      var z = state
+      z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+      z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+      return Int((z ^ (z >> 31)) % UInt64(bound))
+    }
+  }
+
+  @Test func everyProfileGetsItsOwnWindowAndEachStoryIsListedOnce() {
     let all = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "b1", "b2", "b3"]
-    let profiles = (0..<4).map { Self.profile("p\($0)", sortOrder: $0) }
-    for window in 0...12 {
-      for start in all {
-        let places = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, Self.on(start)) })
-        let plan = Self.plan(places, profiles: profiles, window: window)
-        #expect(Set(plan).count == plan.count)
-        #expect(plan.allSatisfy { Self.library.episode($0) != nil })
-        let from = all.firstIndex(of: start)!
-        #expect(plan == Array(all[from...].prefix(window)))
+    var rng = Seeded(state: 71)
+    for _ in 0..<500 {
+      let window = rng.next(13)
+      let profiles = (0..<(1 + rng.next(5))).map { Self.profile("p\($0)", sortOrder: $0) }
+      var places: [String: Place] = [:]
+      var slices: [[String]] = []
+      for profile in profiles {
+        let start = rng.next(all.count)
+        let isFinished = rng.next(2) == 0
+        places[profile.id] =
+          isFinished ? Self.finished(all[start]) : Self.on(all[start])
+        let from = start + (isFinished ? 1 : 0)
+        slices.append(Array(all[from...].prefix(window)))
       }
+      let plan = Self.plan(places, profiles: profiles, window: window)
+      #expect(Set(plan).count == plan.count)
+      #expect(plan.allSatisfy { Self.library.episode($0) != nil })
+      // The union of the profiles' own windows, by depth then profile order, each story once.
+      var expected: [String] = []
+      for depth in 0..<max(window, 1) {
+        for slice in slices where depth < slice.count && !expected.contains(slice[depth]) {
+          expected.append(slice[depth])
+        }
+      }
+      #expect(plan == expected)
+      #expect(Set(plan) == Set(slices.joined()))
+      for slice in slices { if let first = slice.first { #expect(plan.contains(first)) } }
     }
   }
 }
