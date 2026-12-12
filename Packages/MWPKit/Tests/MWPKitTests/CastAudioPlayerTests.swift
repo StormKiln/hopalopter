@@ -64,11 +64,14 @@ import Testing
 @MainActor final class ManualTicker: PollTicker {
   private(set) var isRunning = false
   private(set) var startCount = 0
+  /// The interval of the latest start.
+  private(set) var interval: Duration?
   private var handler: (@MainActor () -> Void)?
   func start(every interval: Duration, _ fire: @escaping @MainActor () -> Void) {
     guard !isRunning else { return }
     isRunning = true
     startCount += 1
+    self.interval = interval
     handler = fire
   }
   func stop() {
@@ -129,6 +132,23 @@ import Testing
     ticker.tick()  // playing: the play arrived, though no status said so
     remote.report(.paused(7))  // the speaker's own pause
     #expect(log.events == [.time(5), .time(6), .playState(false)])
+  }
+
+  /// Battery (#116): the engine slows the receiver poll in the background; a running poll
+  /// takes the new interval at once, a stopped one when it next starts.
+  @Test func theTickIntervalSetsThePollInterval() async throws {
+    let (player, _, ticker, log) = make()
+    try await player.load(m4a, startAt: 0, metadata: meta, onEvent: log.sink)
+    player.play()
+    #expect(ticker.interval == .seconds(1))
+    player.tickInterval = 5
+    #expect(ticker.isRunning)
+    #expect(ticker.interval == .seconds(5))
+    player.pause()
+    player.tickInterval = 1
+    #expect(!ticker.isRunning)  // a paused player doesn't start polling
+    player.play()
+    #expect(ticker.interval == .seconds(1))
   }
 
   @Test func loadSendsContentTypeMetadataAndStartPositionPaused() async throws {

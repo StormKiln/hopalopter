@@ -40,10 +40,23 @@ import Foundation
     return t.isFinite ? t : 0
   }
 
+  /// Seconds between the periodic time observer's reports; changing it re-registers the observer.
+  public var tickInterval: Double = PlaybackEngine.liveTickInterval {
+    didSet {
+      guard tickInterval != oldValue, tickInterval > 0 else { return }
+      observeTime()
+    }
+  }
+
   public init() {
     player.defaultRate = rate
+    observeTime()
+  }
+
+  private func observeTime() {
+    if let timeObserver { player.removeTimeObserver(timeObserver) }
     timeObserver = player.addPeriodicTimeObserver(
-      forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main
+      forInterval: CMTime(seconds: tickInterval, preferredTimescale: 600), queue: .main
     ) { [weak self] time in
       MainActor.assumeIsolated { self?.periodicTick(time.seconds) }
     }

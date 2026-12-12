@@ -2,14 +2,21 @@ import SwiftUI
 import MWPKit  // Palette; required under member-import visibility
 
 /// Nine fireflies drifting up through the Now Playing window (Canvas + TimelineView). They
-/// pause with the story and are hidden entirely with Reduce Motion.
+/// pause with the story and whenever the app isn't in front, and are hidden entirely with Reduce
+/// Motion.
 struct Fireflies: View {
   /// False freezes the timeline (story paused), so no frames are drawn.
   var animating = true
   var count = 9
   var period: Double = 7
+  /// Frames are drawn at most this often. The drift takes seconds, so 30 a second looks the same
+  /// as the display's 60 or 120 and draws (and blurs) half or a quarter as many.
+  static let frameInterval: Double = 1.0 / 30
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.palette) private var palette
+  /// The timeline kept drawing every frame with the app in the background (Now Playing left open
+  /// and the phone locked: all night at bedtime), so it stops unless the app is active (#116).
+  @Environment(\.scenePhase) private var scenePhase
 
   private struct Particle {
     var x: Double  // start, 0...1 of width
@@ -32,7 +39,8 @@ struct Fireflies: View {
   var body: some View {
     Group {
       if !reduceMotion {
-        TimelineView(.animation(paused: !animating)) { timeline in
+        let paused = !animating || scenePhase != .active
+        TimelineView(.animation(minimumInterval: Self.frameInterval, paused: paused)) { timeline in
           Canvas { context, size in
             draw(&context, size, time: timeline.date.timeIntervalSinceReferenceDate)
           }

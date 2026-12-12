@@ -90,7 +90,49 @@ public struct ListenerHandOver: Equatable, Sendable {
 
   public private(set) var current: Episode?
   public private(set) var isPlaying = false
-  public private(set) var position: Double = 0
+  /// Where the story is, in seconds: always the latest place for whoever reads it. Observers
+  /// hear every tick of the player only while `livePosition` is on.
+  public private(set) var position: Double {
+    get {
+      access(keyPath: \.position)
+      return storedPosition
+    }
+    set {
+      withMutation(keyPath: \.position) { storedPosition = newValue }
+      announcedPosition = newValue
+      announcedAt = clock.now()
+    }
+  }
+  @ObservationIgnored private var storedPosition: Double = 0
+  /// The place observers last heard, and when (wall clock): with the play state and rate, what
+  /// they extrapolate the place to be now (as the lock screen does).
+  @ObservationIgnored private var announcedPosition: Double = 0
+  @ObservationIgnored private var announcedAt: Date?
+  /// The player stalled (buffering, here or on a speaker): its next tick is told to observers,
+  /// whatever `livePosition` says, so the lock screen doesn't run on ahead of the story.
+  @ObservationIgnored private var announceNextTick = false
+  /// Whether observers of `position` hear every tick of the player (about once a second). On
+  /// while something on screen shows the place. The app turns it off in the background (#116),
+  /// where every tick would re-render views nobody sees: ticks then move `position` silently,
+  /// and observers hear the place only when it changes for a reason (a story starting, a seek,
+  /// a pause, a handover) and every `quietPositionStep` seconds of story (the lock screen's
+  /// drift check). Turning it on again tells them the player's place at once (the last quiet
+  /// tick may be `quietTickInterval` old).
+  @ObservationIgnored public var livePosition = true {
+    didSet {
+      if livePosition, !oldValue { position = placeNow }
+      updateTickInterval()
+    }
+  }
+  /// How far the story moves between position updates observers hear while `livePosition` is
+  /// off.
+  public static let quietPositionStep: Double = 30
+  /// How often the active player reports `.time`: every second while something on screen shows
+  /// the place or the bedtime fade may run (it sets the volume from the ticks), otherwise every
+  /// `quietTickInterval` seconds (#116). The recorder's 20 s saves and the 90% listen still
+  /// happen, at most one quiet tick late.
+  public static let liveTickInterval: Double = 1
+  public static let quietTickInterval: Double = 5
   public private(set) var listeners: [String] = []
   /// See `ListenerHandOver`. Ends when it is applied, when the listeners are set explicitly (a
   /// story chosen, `changeListeners`) and when the story is stopped or unloaded.
@@ -343,6 +385,9 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// Accepts only `offeredRates`. Applies immediately (no queue: it only touches the player).
   @discardableResult public func setRate(_ r: Float) -> Bool {
     guard Self.offeredRates.contains(r) else { return false }
+    // Observers extrapolate from the place they heard at the old rate: tell them the place now
+    // (in the background the last one may be a quiet tick's), then the new rate.
+    position = placeNow
     rate = r
     player.rate = r
     return true
@@ -431,6 +476,7 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// it was told to play after this story has to follow (`RemoteQueue.items`).
   private func sleepTimerChanged() {
     restoreVolume()
+    updateTickInterval()
     enqueue(awaited: false) { await self.doTimerChanged() }
   }
 
@@ -442,6 +488,7 @@ public struct ListenerHandOver: Equatable, Sendable {
       sleepTimer.storyStarted(current.id)
     }
     await doRefreshRemoteQueue()
+    updateTickInterval()
   }
 
   private func doRefreshRemoteQueue() async {
@@ -682,6 +729,7 @@ public struct ListenerHandOver: Equatable, Sendable {
     }
     player.rate = rate
     isPlaying = true
+    updateTickInterval()  // the fade may apply again: its ticks every second from now
     // Resuming inside a bedtime's last minute starts at the volume for that place.
     applyFade(at: currentTime)
     player.play()
@@ -733,6 +781,14 @@ public struct ListenerHandOver: Equatable, Sendable {
 
   /// The active player's position; the last known one while that player is lost.
   private var currentTime: Double { playerLost ? position : player.currentTime }
+
+  /// Where the story is now, for telling observers between ticks: the player's own place while
+  /// a story is loaded and playable, otherwise the place already known.
+  private var placeNow: Double {
+    guard current != nil, !itemEnded else { return storedPosition }
+    let t = currentTime
+    return t.isFinite ? t : storedPosition
+  }
 
   private func doFlush() async {
     await doFlush(at: currentTime)
@@ -993,6 +1049,7 @@ public struct ListenerHandOver: Equatable, Sendable {
     }
     activePlayerKind = kind
     newPlayer.rate = rate
+    updateTickInterval()
   }
 
   /// The place is already saved: leave the story unloaded so Play starts it again from there.
@@ -1161,7 +1218,15 @@ public struct ListenerHandOver: Equatable, Sendable {
     switch event {
     case .time(let t):
       guard t.isFinite else { return }
-      position = t
+      if livePosition || announceNextTick || abs(t - announcedPosition) >= Self.quietPositionStep
+        || isBehindAnnouncement(t)
+      {
+        position = t
+      } else {
+        storedPosition = t  // the place moves on; nobody is told (see `livePosition`)
+      }
+      announceNextTick = false
+      updateTickInterval()
       applyFade(at: t)
       if let recorder {
         do { try await recorder.tick(position: t) } catch { log.error("tick failed: \(error)") }
@@ -1191,6 +1256,7 @@ public struct ListenerHandOver: Equatable, Sendable {
       isPlaying = false
       fail(activePlayerKind == .remote ? Self.castPlayFailedMessage : Self.playbackFailedMessage)
     case .stalled:
+      announceNextTick = true
       await doFlush()
     case .itemChanged(let id, let finished, let catchingUp):
       await receiverMoved(to: id, finished: finished, catchingUp: catchingUp)
@@ -1421,11 +1487,30 @@ public struct ListenerHandOver: Equatable, Sendable {
     position = seconds
     // Back to full volume, unless the new place is itself inside a bedtime's last minute.
     applyFade(at: seconds)
+    // Saved at once: the recorder only saves every 20 s on its own, and a seek is a choice
+    // worth keeping if the app is killed straight after.
     if let recorder {
-      do { try await recorder.tick(position: seconds) } catch {
-        log.error("tick after seek failed: \(error)")
+      do { try await recorder.flush(position: seconds) } catch {
+        log.error("save after seek failed: \(error)")
       }
     }
+  }
+
+  // MARK: - Quiet position
+
+  /// `t` is more than the lock screen's tolerance behind where observers extrapolate the story
+  /// to be (it stalled, or played slower): they must hear it, or the scrubber runs on ahead.
+  private func isBehindAnnouncement(_ t: Double) -> Bool {
+    guard isPlaying, let announcedAt else { return false }
+    let elapsed = max(0, clock.now().timeIntervalSince(announcedAt))
+    let expected = announcedPosition + Double(effectiveRate) * elapsed
+    return expected - t > NowPlayingController.seekTolerance
+  }
+
+  /// Ticks every second only while they are needed (see `liveTickInterval`).
+  private func updateTickInterval() {
+    let wanted = livePosition || fadeApplies ? Self.liveTickInterval : Self.quietTickInterval
+    if player.tickInterval != wanted { player.tickInterval = wanted }
   }
 
   // MARK: - Bedtime fade

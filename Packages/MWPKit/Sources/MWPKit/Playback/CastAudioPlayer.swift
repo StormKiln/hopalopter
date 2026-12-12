@@ -95,6 +95,7 @@ public struct RemoteItem: Sendable, Equatable {
 
 /// Fires a handler on a fixed interval until stopped (injectable so tests control time).
 @MainActor public protocol PollTicker: AnyObject {
+  var isRunning: Bool { get }
   /// Does nothing when already running.
   func start(every interval: Duration, _ fire: @escaping @MainActor () -> Void)
   func stop()
@@ -105,6 +106,8 @@ public struct RemoteItem: Sendable, Equatable {
   private var task: Task<Void, Never>?
 
   public init() {}
+
+  public var isRunning: Bool { task != nil }
 
   public func start(every interval: Duration, _ fire: @escaping @MainActor () -> Void) {
     guard task == nil else { return }
@@ -130,7 +133,7 @@ public struct RemoteItem: Sendable, Equatable {
 /// while the phone is locked. When a status says the receiver is on another item of the queue, the
 /// player reports `.itemChanged` once and its place starts again at 0.
 ///
-/// Position comes from the receiver: pushed statuses plus a 1 s poll while playing, both reported
+/// Position comes from the receiver: pushed statuses plus a poll while playing (every `tickInterval`), both reported
 /// as `.time`. A pause or play that didn't come from us (the speaker's or TV's own controls) is
 /// reported as `.playState`. The remote's `rate` is not applied (the Default Media Receiver plays
 /// at 1x); the value is only stored.
@@ -142,7 +145,15 @@ public struct RemoteItem: Sendable, Equatable {
 /// statuses, `currentTime` stays the last known place. The next `load`, `reload` or `adopt`
 /// takes updates again.
 @MainActor public final class CastAudioPlayer: AudioPlayer, RemoteQueueAttaching {
-  static let pollInterval: Duration = .seconds(1)
+  /// Seconds between polls of the receiver's position while it plays (each one a `.time`); the
+  /// engine lengthens it in the background. A running poll picks the new interval up at once.
+  public var tickInterval: Double = PlaybackEngine.liveTickInterval {
+    didSet {
+      guard tickInterval != oldValue, tickInterval > 0, ticker.isRunning else { return }
+      ticker.stop()
+      startPolling()
+    }
+  }
 
   public var rate: Float = 1
 
@@ -402,7 +413,7 @@ public struct RemoteItem: Sendable, Equatable {
 
   private func startPolling() {
     guard !isFrozen else { return }
-    ticker.start(every: Self.pollInterval) { [weak self] in self?.poll() }
+    ticker.start(every: .seconds(tickInterval)) { [weak self] in self?.poll() }
   }
 
   private func poll() {
