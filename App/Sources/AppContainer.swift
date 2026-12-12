@@ -220,7 +220,8 @@ import os
     files = FileStore(root: storage.filesRoot)
     downloads = DownloadManager(
       files: files, endpoint: provider, configuration: downloadConfiguration,
-      removedCollections: RemovedCollections(defaults: defaults))
+      removedCollections: RemovedCollections(defaults: defaults),
+      removedStories: RemovedCollections(defaults: defaults, key: RemovedCollections.storiesKey))
     downloads.allowCellular = defaults.bool(forKey: Self.allowCellularKey)
     resumer = DownloadResumer(downloads: downloads)
     let localPlayer = AVQueueAudioPlayer()

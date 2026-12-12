@@ -71,6 +71,15 @@ public struct PendingDownload: Codable, Sendable, Equatable {
   /// Why the last attempt failed; nil while it is queued or running (an interrupted attempt).
   public var failure: String?
 
+  /// A list saved before the sha was kept has none: "" differs from every catalog sha, so a
+  /// checksum failure in it is tried once more.
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    episodeId = try c.decode(String.self, forKey: .episodeId)
+    sha256 = try c.decodeIfPresent(String.self, forKey: .sha256) ?? ""
+    failure = try c.decodeIfPresent(String.self, forKey: .failure)
+  }
+
   public init(episodeId: String, sha256: String, failure: String?) {
     self.episodeId = episodeId
     self.sha256 = sha256

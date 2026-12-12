@@ -22,7 +22,12 @@ this file open").
   (`.inUse`) for the stories in `PlaybackEngine.episodesInUse`: the one loaded (playing or paused,
   also on a speaker, since it can come back to this device) and the one being started. A story
   that has ended on its own is not in use. A removal wins over a download requested before it,
-  even one still waiting its turn in the queue.
+  even one still waiting its turn in the queue. If the story starts playing while the removal is
+  waiting, the file is kept and `.inUse` is returned.
+- A story removed one by one stays removed (saved under `mwp.downloads.removedStories` in the
+  app's defaults) until the user downloads it again with `download(episodes:)` or "Download
+  everything". `resumeIfIncomplete`, `prefetchUnlessRemoved` and `ensureCollection` skip it, so
+  playback streams it; a collection whose only gap is removed stories counts as complete.
 - A story is saved to `pending.json` next to the audio manifest when it is queued, and the
   failure is saved with it when it fails (network, HTTP 403 from a rotated audio key, bad
   checksum, storage). It is dropped when the file installs or the story is removed. At launch, when
@@ -30,7 +35,9 @@ this file open").
   calls `resumePending`, which queues every saved story that is still in the catalog and has no
   file. Stories that left the catalog are forgotten. Network and HTTP failures (403 included) are
   retried every time; a bad checksum only once the catalog's sha for the story has changed; a
-  storage failure at the next launch (TODO #73: also when free space grows).
+  storage failure at the next launch (TODO #73: also when free space grows). The collection pass
+  (`resumeIfIncomplete`) follows the same rules: such stories are neither counted as failed nor
+  queued again.
 - Wi-Fi only: with "Allow cellular" off, nothing starts unless the connection is Wi-Fi (or
   wired); stories wait as `.queued`. A Personal Hotspot counts as cellular. They start when Wi-Fi
   arrives, or when the switch is turned on. Offline also waits. Requests also set
