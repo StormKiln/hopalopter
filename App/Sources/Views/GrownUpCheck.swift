@@ -419,14 +419,19 @@ private struct GrownUpCardContent: View {
       }
       Spacer(minLength: 0)
       if unlocked {
-        Button(copy.lockButton) {
+        Button {
           withAnimation(grownUpAnimation(reduceMotion: reduceMotion)) { gate.lock() }
+        } label: {
+          // The whole pill is the button (its modifiers used to sit outside it, so only the word
+          // "Lock" took a tap and the accessibility audit called the hit area too small).
+          Text(copy.lockButton)
+            .font(.sans(15, .semibold, .subheadline))
+            .foregroundStyle(palette.ink)
+            .padding(.horizontal, 14)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(Capsule().fill(palette.surface2))
+            .contentShape(Capsule())
         }
-        .font(.sans(15, .semibold, .subheadline))
-        .foregroundStyle(palette.ink)
-        .padding(.horizontal, 14)
-        .frame(minHeight: 44)
-        .background(Capsule().fill(palette.surface2))
       }
     }
     .padding(16)

@@ -96,7 +96,8 @@ struct StartBedtimeControls: View {
   }
 }
 
-/// The "Bedtime" sheet: how many stories "Start bedtime" plays. Kept on this device only.
+/// The "Bedtime" sheet: how many stories "Start bedtime" plays, and the Spotify link to open
+/// for after them (`AfterBedtimeSection`). Kept on this device only.
 struct BedtimeSheet: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
@@ -140,6 +141,8 @@ struct BedtimeSheet: View {
         .padding(18)
         .background(RoundedRectangle(cornerRadius: 28).fill(palette.surface))
         .padding(.bottom, 24)
+
+        AfterBedtimeSection()
 
         Button {
           dismiss()
