@@ -80,6 +80,8 @@ struct MiniPlayerView: View {
         Button(place.menuTitle, systemImage: "list.bullet") { app.goToCurrentSeason() }
       }
     }
+    // Last, so the actions above stay where they were: this only wraps them.
+    .modifier(CardIdentity(style: style))
   }
 
   private var artSize: CGFloat { style == .accessory ? 36 : 44 }
@@ -124,6 +126,21 @@ struct MiniPlayerView: View {
           .frame(maxHeight: .infinity, alignment: .bottom)
       }
       .allowsHitTesting(false)
+    }
+  }
+
+  /// Names the free-standing card as a whole (its frame is what must clear content and the
+  /// sidebar); its title and buttons stay separate elements inside it. The accessory is the
+  /// system's, and wrapping it changes what the accessibility audit sees behind it.
+  private struct CardIdentity: ViewModifier {
+    let style: Style
+
+    @ViewBuilder func body(content: Content) -> some View {
+      if style == .card {
+        content.accessibilityElement(children: .contain).accessibilityIdentifier("mini.card")
+      } else {
+        content
+      }
     }
   }
 

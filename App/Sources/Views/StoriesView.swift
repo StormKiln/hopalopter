@@ -28,7 +28,8 @@ struct StoriesView: View {
       .frame(maxWidth: 900)
       .frame(maxWidth: .infinity)
     }
+    .clearsMiniPlayer()
     .background(palette.bg.ignoresSafeArea())
-    .toolbar(.hidden, for: .navigationBar)
+    .rootNavigationBar()
   }
 }

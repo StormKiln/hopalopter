@@ -153,6 +153,7 @@ struct FavouritesListView: View {
       .frame(maxWidth: 820)
       .frame(maxWidth: .infinity)
     }
+    .clearsMiniPlayer()
     .background(palette.bg.ignoresSafeArea())
     .navigationBarTitleDisplayMode(.inline)
   }

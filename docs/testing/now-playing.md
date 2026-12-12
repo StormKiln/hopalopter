@@ -37,8 +37,23 @@ sidebar.
    "Open player").
 8. **iPad (split layout).** Repeat 1, 2 and 7 on an iPad (or a regular-width window): the sidebar
    selects Home, and the detail column shows the collection on the season, scrolled to the story.
-   (Known, and not from this change: on iPad the mini player card disappears under any pushed
-   collection, e.g. one opened from a Home tile.)
+   The mini player card stays at the foot of the detail column on the pushed collection too.
+   Then the sidebar (the UI tests cover the full-screen sizes in both orientations, and a window
+   dragged narrow until the system collapses the sidebar):
+   - On Home, tap the sidebar's own Hide Sidebar button: Home's empty navigation bar shows the
+     system's Show Sidebar button at its top left, clear of the greeting, the card centres
+     under the whole window, and the button brings the sidebar back. Same on Stories and Family.
+   - Push a collection, Hide Sidebar, Back: the root has the Show Sidebar button.
+   - Narrow window (a resizable window of about 700 to 800 pt wide, where the system collapses
+     the sidebar by itself): the button is clear of the window's close, minimise and zoom
+     controls. The sidebar it opens is an overlay when it does not fit beside the screen; the
+     mini player card then sits to the right of it, not under it, and goes back to the middle
+     when the sidebar is put away (Hide Sidebar, or choosing a section). The same holds on a
+     pushed screen. (The UI test does this on a root screen; a pushed screen is the same
+     mechanism, whether the sidebar is in the window.)
+   - iPhone: Home, Stories and Family still have no navigation bar.
+   - VoiceOver, on the card: the rotor's actions still list "Open player" and the Go to Season
+     item (the card is an accessibility container, with the title and the two buttons inside it).
 9. **VoiceOver and Voice Control.** The link is read as a button: "Go to Season 3 of Legends of
    Magic Woods, story 10 playing". Double-tap goes to the season. With Voice Control, "Tap Go to
    Season" and "Tap" plus the link's words work.
