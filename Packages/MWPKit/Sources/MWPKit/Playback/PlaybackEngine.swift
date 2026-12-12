@@ -55,6 +55,21 @@ import os
 ///
 /// The first story of `play(list:)` is started like a story picked in the library (it resumes the
 /// earliest saved place among the listeners); Next and the auto-advance start at 0:00.
+/// Who the stories after `storyId` are for, when `storyId` is playing for someone else (kid mode
+/// ended while it played: the child keeps it, the grown-ups have the rest). The engine applies it
+/// when it starts a different story by carrying on (Next, Previous, auto-advance), before that
+/// story's first save, so nothing of it is ever recorded for the previous listeners. Empty
+/// `listeners`: nobody is chosen, so nothing starts, the engine stops instead.
+public struct ListenerHandOver: Equatable, Sendable {
+  public var storyId: String
+  public var listeners: [String]
+
+  public init(storyId: String, listeners: [String]) {
+    self.storyId = storyId
+    self.listeners = listeners
+  }
+}
+
 @MainActor @Observable public final class PlaybackEngine {
   public static let offeredRates: [Float] = [0.8, 1.0, 1.25, 1.5]
   /// At or below this many seconds in, Previous goes to the previous story.
@@ -77,6 +92,9 @@ import os
   public private(set) var isPlaying = false
   public private(set) var position: Double = 0
   public private(set) var listeners: [String] = []
+  /// See `ListenerHandOver`. Ends when it is applied, when the listeners are set explicitly (a
+  /// story chosen, `changeListeners`) and when the story is stopped or unloaded.
+  public private(set) var listenerHandOver: ListenerHandOver?
   /// The chosen speed (kept while casting, applied again when playback comes back here).
   public private(set) var rate: Float = 1
   /// A story is loaded and hasn't ended: pause, seek and skip have an effect.
@@ -342,6 +360,17 @@ import os
     await enqueue { await self.doStop(keepListeners: true) }.value
   }
 
+  /// Like `unload()`, but the place is saved exactly as it is: a story paused past 90% is not
+  /// treated as finished (no reset to 0:00, no listen of its own). For putting a paused story
+  /// away so someone else's story can be shown (kid mode), not for a story that has ended.
+  public func unloadKeepingPlace() async {
+    holdEpoch += 1
+    await enqueue { await self.doStop(keepListeners: true, finishing: false) }.value
+  }
+
+  /// Sets or clears the `listenerHandOver`. Nothing is saved or reloaded now.
+  public func handOverListeners(_ handOver: ListenerHandOver?) { listenerHandOver = handOver }
+
   /// Saves the place now: pause, interruption, background, route change.
   public func flush() async { await enqueue { await self.doFlush() }.value }
 
@@ -559,6 +588,8 @@ import os
     }
     let startAt = PlaybackRules.startPosition(
       reason: reason, savedPositions: saved, duration: episode.durationSec)
+    // Another story, for listeners asked for: not the hand-over's carrying on.
+    if listenerHandOver?.storyId != episodeId { listenerHandOver = nil }
     await start(
       episode, at: startAt, reason: reason, listeners: ids, index: index,
       alreadyCredited: alreadyCredited)
@@ -592,6 +623,7 @@ import os
     for id in ids { saved.append(await savedPosition(id, first.id)) }
     let startAt = PlaybackRules.startPosition(
       reason: .userSelected, savedPositions: saved, duration: first.durationSec)
+    listenerHandOver = nil  // a list for listeners asked for
     await start(
       first, at: startAt, reason: .userSelected, listeners: ids, index: index, list: list)
   }
@@ -666,13 +698,21 @@ import os
     await performSeek(to: target)
   }
 
-  private func doStop(keepListeners: Bool) async {
+  private func doStop(keepListeners: Bool, finishing: Bool = true) async {
     if current != nil, !itemEnded {
       player.pause()
       restoreVolume()
       let p = currentTime
       if p.isFinite { position = p }
-      if let recorder { await leave(recorder, at: p) }
+      if let recorder {
+        if finishing {
+          await leave(recorder, at: p)
+        } else {
+          do { try await recorder.flush(position: p) } catch {
+            log.error("flush when putting a story away failed: \(error)")
+          }
+        }
+      }
     }
     generation += 1
     recorder = nil
@@ -680,6 +720,7 @@ import os
     itemEnded = true
     current = nil
     playList = nil
+    listenerHandOver = nil
     if !keepListeners { listeners = [] }
     isPlaying = false
     position = 0
@@ -704,6 +745,7 @@ import os
       fail(Self.noListenersMessage)
       return
     }
+    listenerHandOver = nil  // set explicitly
     if recorder != nil, Set(ids) == Set(listeners) {
       listeners = ids
       return
@@ -1014,6 +1056,16 @@ import os
       storyNumber: sleepTimer.storyNumber(afterStarting: episode.id, steps: runSteps),
       list: newList ?? playList)
 
+    // Committed to starting it. Carrying on from a story that plays for someone else (kid mode
+    // ended), it is for the grown-ups, from its first save; with nobody chosen it isn't started.
+    var ids = ids
+    guard let carried = takeHandOver(for: episode.id, carrying: ids) else {
+      await doStop(keepListeners: false)
+      fail(Self.noListenersMessage)
+      return
+    }
+    ids = carried
+
     // Tear down the current item: its events are stale from here on; save its place.
     generation += 1
     let gen = generation
@@ -1087,6 +1139,16 @@ import os
         prefetcher?.prefetchUnlessRemoved(collectionId, index: index)
       }
     }
+  }
+
+  /// The listeners a story starting now is for. A different story than the hand-over's, started
+  /// with the engine's own listeners (carrying on), takes the hand-over's, and nil when there are
+  /// none. Anything else (the same story again, listeners someone chose) is as asked.
+  private func takeHandOver(for episodeId: String, carrying ids: [String]) -> [String]? {
+    guard let handOver = listenerHandOver, handOver.storyId != episodeId else { return ids }
+    listenerHandOver = nil
+    guard ids == listeners else { return ids }
+    return handOver.listeners.isEmpty ? nil : handOver.listeners
   }
 
   private func handle(_ event: AudioPlayerEvent, generation gen: Int) async {
@@ -1278,6 +1340,11 @@ import os
   private func moveToItem(_ episode: Episode, steps: Int = 1) async {
     creditedThisPlayThrough = []
     interruptedPlayThrough = nil
+    // The speaker went on by itself. With nobody chosen it isn't stopped from here (the callers
+    // go on with this story, and the speaker plays on): the listeners stay as they were, so the
+    // story's first save is the child's, until the app asks who's listening. Accepted: it needs
+    // kid mode left on a playing story, nobody chosen, and the receiver moving on by itself.
+    if let carried = takeHandOver(for: episode.id, carrying: listeners) { listeners = carried }
     do {
       let fresh = try await makeRecorder(episode, listeners)
       try await fresh.flush(position: 0)

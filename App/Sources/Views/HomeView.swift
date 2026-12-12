@@ -73,7 +73,7 @@ struct HomeView: View {
     Group {
       if let card = home.continueCard {
         ContinueCardView(card: card, accentHex: accent(forEpisode: card.episodeId))
-      } else if let first = firstStory(home) {
+      } else if let first = home.firstStoryCard {
         ContinueCardView(card: first, accentHex: accent(forEpisode: first.episodeId))
       }
     }
@@ -140,22 +140,6 @@ struct HomeView: View {
       .accessibilityLabel("Who's listening: \(home.listenerNames)")
       .accessibilityHint("Change who's listening")
     }
-  }
-
-  /// With no history yet, invite them to the very first story (the one Start bedtime plays:
-  /// `HomeModel.firstStoryId`).
-  private func firstStory(_ home: HomeModel) -> ContinueCard? {
-    guard let index = app.catalog.index, let id = home.firstStoryId, let episode = index.episode(id),
-      let season = index.season(episode.seasonId),
-      let collection = index.collection(season.collectionId)
-    else { return nil }
-    let name = collection.subtitle.flatMap { $0.isEmpty ? nil : $0 } ?? collection.title
-    let art = [episode.artwork, season.artwork, collection.artwork].compactMap { $0 }.first
-    return ContinueCard(
-      episodeId: episode.id, title: episode.title,
-      subtitle: "\(name), season \(season.number), story \(episode.number)",
-      remainingText: StoryText.shortDuration(episode.durationSec), position: 0,
-      artworkURL: app.catalog.artworkURL(art))
   }
 
   private func accent(forEpisode id: String) -> String? {

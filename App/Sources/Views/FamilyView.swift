@@ -96,6 +96,8 @@ struct FamilyView: View {
           .background(RoundedRectangle(cornerRadius: 24).fill(palette.surface))
           .clipShape(RoundedRectangle(cornerRadius: 24))
 
+          if unlocked { StartKidModeSection() }
+
           SyncSection(
             unlocked: unlocked, now: context.date,
             connect: { app.connectRequest = AppContainer.ConnectRequest() },

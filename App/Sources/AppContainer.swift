@@ -57,6 +57,8 @@ import os
   let selection: ListenerSelection
   let who: WhoListeningModel
   let home: HomeModel
+  /// What the kid screen shows (kid mode replaces the tabs with it).
+  let kidScreen: KidScreenModel
   /// Search over the whole library (Home's search field).
   let search: SearchModel
   /// The microphone button next to it: listens on the device and fills the field.
@@ -101,6 +103,9 @@ import os
   /// Family's grown-up check: its edits are unlocked while this is open. Each guarded thing has its
   /// own gate; this one belongs to Family alone.
   var familyGate = GrownUpGate()
+  /// Kid mode's own grown-up check, held at the lock corner on the kid screen to leave. Never
+  /// unlocks Family (or anything else), and is locked again the moment kid mode ends.
+  var kidGate = GrownUpGate()
   /// Bumped when Home should reload (selection, playback or profile changes).
   private(set) var modelsVersion = 0
   /// Set by DEBUG `-StartScreen`; read once by the main view.
@@ -256,6 +261,7 @@ import os
     home = HomeModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, favourites: favourites,
       selection: selection, defaults: defaults)
+    kidScreen = KidScreenModel(home: home, catalog: catalog)
     search = SearchModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
     voice = VoiceSearchModel(
@@ -546,10 +552,28 @@ import os
   /// A chooser closed with nobody selected while the story played: it keeps its listeners
   /// (no stop) until someone is selected or a story is started.
   @ObservationIgnored private var holdEmptySelection = false
+  /// Kid mode ended while this story played: it keeps the child as its listener, whatever the
+  /// grown-ups' selection is, while it is the loaded story. Once another story loads (it ended,
+  /// Next, Previous, a chosen one) or a chooser opens, the grown-ups' selection applies
+  /// (`KidModeFlow`). The engine itself starts that next story for them
+  /// (`PlaybackEngine.listenerHandOver`); `watchHeldStory` then lets the hold go.
+  @ObservationIgnored private var heldKidStoryId: String?
+  /// Which `watchHeldStory` is the live one: an older one (kid mode entered and left again on
+  /// the same story) does nothing when it fires.
+  @ObservationIgnored private var heldWatchGeneration = 0
+
+  /// The hold ends: the grown-ups' selection applies to whatever is loaded, and the engine no
+  /// longer has a hand-over for it.
+  private func releaseKidHold() {
+    heldKidStoryId = nil
+    heldWatchGeneration += 1
+    engine.handOverListeners(nil)
+  }
 
   /// A chooser opened: a debounced change from before it must not land mid-choice.
   func beginChoosingListeners(_ chooser: ListenerChooser = .phone) {
     choosing.begin(chooser)
+    releaseKidHold()  // the chooser's result is applied when it closes
     pendingListeners?.cancel()
     pendingListeners = nil
   }
@@ -570,10 +594,18 @@ import os
     showKidModeRemovalNotice()
     let live = Set(profiles.profiles.filter { !$0.deleted }.map(\.id))
     if selection.selectedIds.contains(where: live.contains) { holdEmptySelection = false }
+    if let held = heldKidStoryId, engine.current?.id == held {
+      // Whoever the grown-ups have selected by the time the next story starts.
+      engine.handOverListeners(
+        KidModeFlow.handOver(story: held, selected: selection.selectedIds, live: live))
+    }
     switch ListenerSync.action(
       selected: selection.selectedIds, engineListeners: engine.listeners, liveProfileIds: live,
       profilesLoaded: who.hasLoaded, storyLoaded: engine.current != nil,
-      holdEmptySelection: holdEmptySelection, choosing: isChoosingListeners)
+      holdEmptySelection: holdEmptySelection,
+      holdListeners: KidModeFlow.Outcome(heldStoryId: heldKidStoryId)
+        .holds(loadedStory: engine.current?.id),
+      choosing: isChoosingListeners)
     {
     case .none: break
     case .change(let ids): await engine.changeListeners(ids)
@@ -589,7 +621,8 @@ import os
   }
 
   /// Kid mode's listener was deleted: "Who's listening?" opens once so a grown-up sees the notice
-  /// (it clears it when the screen closes), even when the grown-ups' selection came back.
+  /// (it stays until a grown-up holds it to dismiss it), even when the grown-ups' selection came
+  /// back.
   private func showKidModeRemovalNotice() {
     guard selection.kidMode.removedNoticePending else {
       kidModeRemovalShown = false
@@ -660,6 +693,76 @@ import os
     collectionRequest = CollectionRequest(place: place)
   }
 
+  // MARK: Kid mode
+
+  /// Starts kid mode for `profileId`, once Family's grown-up check is open (the row that calls
+  /// this is only there then). A story that is playing carries on, with the child as its
+  /// listener from then on; one that is paused is put away first (its place saved for the
+  /// grown-ups it was for), so the child's own Continue shows (`KidModeFlow`). Family is locked
+  /// again, so the grown-up's unlock does not outlast the hand-over. False when nothing changed.
+  @discardableResult
+  func startKidMode(profileId: String) async -> Bool {
+    guard !isPairing,
+      await KidModeFlow.enter(
+        profileId: profileId, gate: familyGate, selection: selection, engine: engine) != nil
+    else { return false }
+    familyGate.lock()
+    kidGate.lock()
+    releaseKidHold()
+    showNowPlaying = false
+    await listenersChanged()
+    return true
+  }
+
+  /// Leaves kid mode once the lock corner's hold has opened `kidGate`, and locks it again. A
+  /// story that is playing carries on with the child still its listener, whatever the grown-ups
+  /// had chosen (held until they choose or pick a story); a paused one is put away first
+  /// (`KidModeFlow`). Whatever happens the gate ends locked: a gate left open would make the
+  /// next hold on the corner a no-op.
+  @discardableResult
+  func leaveKidMode() async -> Bool {
+    defer { kidGate.lock() }
+    let live = Set(profiles.profiles.filter { !$0.deleted }.map(\.id))
+    guard
+      let outcome = await KidModeFlow.leave(
+        gate: kidGate, selection: selection, engine: engine, liveProfileIds: live)
+    else { return false }
+    heldKidStoryId = outcome.heldStoryId
+    watchHeldStory()
+    await listenersChanged()
+    return true
+  }
+
+  /// The hold covers only the story that was playing when kid mode ended. When the loaded story
+  /// changes, for any reason (it ended, Next or Previous from Now Playing, the lock screen,
+  /// CarPlay or Siri, a story chosen anywhere), the hold ends. The engine has by then started
+  /// the new story for the grown-ups (`PlaybackEngine.listenerHandOver`); this reconciles with
+  /// the selection (nobody chosen: it stopped, so ask who's listening). Observed here, not in a
+  /// view, so it holds with no screen up.
+  private func watchHeldStory() {
+    guard heldKidStoryId != nil else { return }
+    heldWatchGeneration += 1
+    let generation = heldWatchGeneration
+    withObservationTracking {
+      _ = engine.current
+    } onChange: { [weak self] in
+      Task { @MainActor in await self?.heldStoryMayHaveChanged(generation) }
+    }
+  }
+
+  private func heldStoryMayHaveChanged(_ generation: Int) async {
+    guard generation == heldWatchGeneration, let held = heldKidStoryId else { return }
+    if engine.current?.id == held {
+      watchHeldStory()  // re-arm before anything else can change it
+      return
+    }
+    releaseKidHold()
+    let wasAsking = needsWhoListening
+    await listenersChanged()
+    // The story after the held one wasn't started for nobody: ask, here and in the car, as Siri does.
+    if needsWhoListening, !wasAsking { await carPlayActions?.showListeners() }
+  }
+
   // MARK: Favourites
 
   /// A heart was tapped: hearts the story for the selected listeners, or clears it when all of
@@ -687,8 +790,12 @@ import os
       return false
     }
     holdEmptySelection = false
-    return await audio.play(
+    // Released once it started (not before: a start cancelled while held for Cast leaves the
+    // held story playing for the child).
+    let started = await audio.play(
       episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
+    if started { releaseKidHold() }
+    return started
   }
 
   /// Play favourites: the selected listeners' hearts in library order, or shuffled once when the
@@ -697,8 +804,9 @@ import os
   func playFavourites() async {
     guard !isPairing else { return }
     if !selection.selectedIds.isEmpty { holdEmptySelection = false }  // as `play(_:)`
-    let outcome = await home.playFavourites { [audio] ids, shuffled, listeners in
+    let outcome = await home.playFavourites { [audio, weak self] ids, shuffled, listeners in
       await audio.play(list: ids, shuffled: shuffled, listeners: listeners)
+      self?.releaseKidHold()  // a list is a different story from the held one
     }
     if outcome == .needsListeners { needsWhoListening = true }
   }
@@ -708,7 +816,10 @@ import os
   /// ordinary ones. With nobody selected it asks who's listening, as a story does.
   func startBedtime() async {
     guard !isPairing else { return }
-    if !selection.selectedIds.isEmpty { holdEmptySelection = false }  // as `play(_:)`
+    // The hold is not released here: when the held story is already playing, bedtime carries it on
+    // (no `play`), so it stays the child's, and the grown-ups' from the next story. `play(_:)`
+    // releases it when bedtime does start a story.
+    if !selection.selectedIds.isEmpty { holdEmptySelection = false }
     let outcome = await home.startBedtime(
       play: { [self] id in await play(id) },
       setTimer: { [audio] mode in audio.setSleepTimer(mode) })
@@ -751,5 +862,13 @@ enum StartScreen: String {
   extension AppContainer {
     /// Unlocks the grown-up check (DEBUG launch arguments only).
     func debugUnlock() { familyGate.unlock() }
+
+    /// Starts kid mode for `profileId` without a grown-up having held anything (DEBUG launch
+    /// arguments only).
+    func debugEnterKidMode(profileId: String) {
+      var gate = GrownUpGate()
+      gate.unlock()
+      selection.enterKidMode(profileId: profileId, gate: gate)
+    }
   }
 #endif

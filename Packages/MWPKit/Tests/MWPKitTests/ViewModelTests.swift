@@ -2569,6 +2569,25 @@ private final class StepClock: WallClock, @unchecked Sendable {
     #expect(h.engine.sleepTimer.storiesStarted == 1)
   }
 
+  /// Kid mode ended on the story that plays for the child (`theo`), Ivy now selected: Start
+  /// bedtime carries it on without `play`, so nothing may drop the hand-over, and the stories after
+  /// it are Ivy's.
+  @Test func startingBedtimeOnAHeldStoryKeepsTheHandOverToTheGrownUps() async throws {
+    let (h, m) = try await rig()
+    await h.engine.play(episodeId: "l1-12", listeners: [theo], reason: .userSelected)
+    h.engine.handOverListeners(KidModeFlow.handOver(story: "l1-12", selected: [ivy]))
+    let recorder = BedtimeRecorder(h.engine, listeners: [ivy])
+    #expect(await m.startBedtime(play: recorder.play, setTimer: recorder.setTimer) == .started)
+    #expect(recorder.played.isEmpty)  // carried on: no play
+    #expect(h.engine.listeners == [theo])
+    #expect(h.engine.listenerHandOver == ListenerHandOver(storyId: "l1-12", listeners: [ivy]))
+    await h.player.drain()
+    h.player.emit(.ended)  // auto-advance
+    await h.player.drain()
+    #expect(h.engine.current?.id != "l1-12")
+    #expect(h.engine.listeners == [ivy])
+  }
+
   @Test func whenTheContinueStoryIsAlreadyPlayingItIsNotRestarted() async throws {
     let (h, m) = try await rig()
     await h.engine.play(episodeId: "l1-12", listeners: [ivy], reason: .userSelected)
@@ -2703,5 +2722,144 @@ private final class StepClock: WallClock, @unchecked Sendable {
     #expect(recorder.played.count == 1)
     clock.advance(2)  // a deliberate tap later is a new run
     #expect(await m.startBedtime(play: recorder.play, setTimer: recorder.setTimer) == .started)
+  }
+}
+
+/// The kid screen's content: the child's Continue story (else the first story), the next few
+/// stories, and the words for an empty library.
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct KidScreenModelTests {
+  fileprivate func model(_ h: VMHarness) -> (KidScreenModel, HomeModel) {
+    let home = h.home()
+    return (KidScreenModel(home: home, catalog: h.catalog), home)
+  }
+
+  @Test func showsTheKidsContinueStoryAndTheNextFour() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l1-12")
+    try await h.seed(ivy, "l1-12", position: 360)
+    let (kid, home) = model(h)
+    await home.refresh()
+    let story = try #require(kid.story)
+    #expect(story.episodeId == "l1-12")
+    #expect(story.title == "Story l1-12")
+    #expect(kid.next.map(\.id) == ["l1-13", "l1-14", "l1-15", "l1-16"])
+    #expect(KidScreenModel.maxNext == 4)
+    #expect(!kid.isEmpty)
+  }
+
+  @Test func withNoHistoryItShowsTheFirstStoryOfTheFirstCollectionAndWhatFollows() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let (kid, home) = model(h)
+    await home.refresh()
+    #expect(home.continueCard == nil)
+    let story = try #require(kid.story)
+    #expect(story.episodeId == "l1-10")
+    #expect(story.title == "Story l1-10")
+    #expect(story.position == 0)
+    #expect(kid.next.map(\.id) == ["l1-11", "l1-12", "l1-13", "l1-14"])
+  }
+
+  @Test func theNextRowRunsOnIntoTheNextSeasonAndShowsWhereItIs() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l1-17")
+    try await h.seed(ivy, "l1-17", position: 10)
+    let (kid, home) = model(h)
+    await home.refresh()
+    #expect(kid.next.map(\.id) == ["l1-18", "l2-1", "l2-2", "d1"])
+    #expect(kid.next.last?.detail == "Tales, story 1")
+  }
+
+  @Test func theLastStoriesHaveFewerTilesAndNoneAfterTheLibraryEnds() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l2-2")
+    try await h.seed(ivy, "l2-2", position: 10)
+    let (kid, home) = model(h)
+    await home.refresh()
+    #expect(kid.next.map(\.id) == ["d1"])
+    try await h.setState(ivy, "d1", t0.addingTimeInterval(60))
+    try await h.seed(ivy, "d1", position: 5)
+    await home.refresh()
+    #expect(kid.story?.episodeId == "d1")
+    #expect(kid.next.isEmpty)
+  }
+
+  @Test func anEmptyLibraryAsksForAGrownUp() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    var empty = testCatalog()
+    empty.version = 2
+    empty.collections = []
+    empty.seasons = []
+    empty.episodes = []
+    try JSONEncoder().encode(empty).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    let (kid, home) = model(h)
+    await home.refresh()
+    #expect(kid.story == nil)
+    #expect(kid.next.isEmpty)
+    #expect(kid.isEmpty)
+    #expect(KidScreenModel.emptyMessage == "Ask a grown-up to add stories")
+  }
+
+  @Test func theKidsStoryIsTheirOwnNotAnotherListenersAndTheNextRowFollowsIt() async throws {
+    let h = try await VMHarness()
+    try await h.setState(ivy, "l1-12")
+    try await h.seed(ivy, "l1-12", position: 360)
+    try await h.setState(theo, "l1-14")
+    try await h.seed(theo, "l1-14", position: 100)
+    await h.select(theo)
+    let (kid, home) = model(h)
+    await home.refresh()
+    #expect(kid.story?.episodeId == "l1-14")
+    #expect(kid.next.first?.id == "l1-15")
+  }
+
+  @Test func labelsReadThePlayAndTheTitle() {
+    #expect(
+      KidScreenModel.playLabel(title: "The Lantern Path", isPlaying: false)
+        == "Play The Lantern Path")
+    #expect(
+      KidScreenModel.playLabel(title: "The Lantern Path", isPlaying: true)
+        == "Pause The Lantern Path")
+    #expect(KidScreenModel.tileLabel(title: "The Quiet Pond") == "Play The Quiet Pond")
+  }
+
+  @Test func theFirstStoryCardNamesItsCollectionSeasonAndStory() async throws {
+    let h = try await VMHarness()
+    let card = try #require(h.home().firstStoryCard)
+    #expect(card.episodeId == "l1-10")
+    #expect(card.subtitle == "Legends, season 1, story 10")
+    #expect(card.remainingText == "15 min")
+    #expect(card.position == 0)
+  }
+
+  @Test func theFirstStoryCardFallsBackToTheCollectionTitleWithoutASubtitle() async throws {
+    let h = try await VMHarness()
+    var only = testCatalog()
+    only.version = 2
+    only.collections.removeAll { $0.id == "legends" }
+    only.seasons.removeAll { $0.collectionId == "legends" }
+    only.episodes.removeAll { $0.seasonId.hasPrefix("l") }
+    try JSONEncoder().encode(only).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    let card = try #require(h.home().firstStoryCard)
+    #expect(card.episodeId == "d1")
+    #expect(card.subtitle == "Tales, season 1, story 1")
+  }
+
+  @Test func theFirstStoryCardSkipsEmptyArtworkPathsForTheNextOneUp() async throws {
+    let h = try await VMHarness()
+    var art = testCatalog()
+    art.version = 2
+    art.episodes[0].artwork = ""
+    art.seasons[0].artwork = ""
+    try JSONEncoder().encode(art).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    let card = try #require(h.home().firstStoryCard)
+    #expect(card.artworkURL?.lastPathComponent == "a.jpg")  // the collection's
   }
 }

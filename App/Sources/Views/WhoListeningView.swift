@@ -9,6 +9,7 @@ struct WhoListeningView: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
   @State private var addingProfile = false
+  @State private var noticeGate = GrownUpGate()
 
   private let columns = [GridItem(.flexible(), spacing: 18), GridItem(.flexible(), spacing: 18)]
 
@@ -24,12 +25,15 @@ struct WhoListeningView: View {
             .padding(.bottom, 6)
             .accessibilityAddTraits(.isHeader)
           if app.selection.kidMode.removedNoticePending {
-            Text(KidModeState.removedMessage)
-              .font(.sans(17, .bold))
-              .foregroundStyle(palette.ink)
-              .fixedSize(horizontal: false, vertical: true)
-              .padding(.bottom, 8)
+            // Stays until a grown-up holds it (not when the screen closes): a child who gets
+            // here cannot clear it. Its own gate, so it unlocks nothing else.
+            GrownUpCard(gate: $noticeGate)
               .accessibilityIdentifier("who.kidModeRemoved")
+              .grownUpHold(
+                $noticeGate, copy: Self.noticeCopy(noticeGate),
+                onUnlocked: { app.selection.kidMode.acknowledgeRemoved() }
+              )
+              .padding(.bottom, 12)
           }
           Text("Tap everyone who's here. Their places and story counts move together.")
             .font(.sans(17))
@@ -84,15 +88,24 @@ struct WhoListeningView: View {
     // In a sheet: can't be swiped away with nobody selected.
     .interactiveDismissDisabled(!who.canListen)
     .onAppear { app.beginChoosingListeners() }
-    .onDisappear {
-      app.selection.kidMode.acknowledgeRemoved()
-      app.endChoosingListeners()
-    }
+    .onDisappear { app.endChoosingListeners() }
     .sheet(isPresented: $addingProfile) {
       ProfileEditorView(mode: .add) { created in
         if let created, !who.isSelected(created.id) { who.toggle(created.id) }
       }
     }
+  }
+}
+
+extension WhoListeningView {
+  /// "The listener for kid mode was removed", dismissed by the shared hold.
+  fileprivate static func noticeCopy(_ gate: GrownUpGate) -> GrownUpCopy {
+    GrownUpCopy(
+      lockedTitle: KidModeState.removedMessage, unlockedTitle: KidModeState.removedMessage,
+      lockedHint: "Press and hold here for \(GrownUpGate.spoken(gate.holdDuration)) to dismiss this.",
+      unlockedHint: "", actionName: "Dismiss notice", confirmTitle: "Dismiss this notice?",
+      confirmMessage: "Only a grown-up should do this.", confirmButton: "Dismiss",
+      unlockedAnnouncement: "Notice dismissed", lockedAnnouncement: "")
   }
 }
 

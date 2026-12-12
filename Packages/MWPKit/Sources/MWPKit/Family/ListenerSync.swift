@@ -18,10 +18,15 @@ public enum ListenerSync {
   /// `holdEmptySelection` (see `ListenerChoosing.holdsEmptySelection`): a chooser closed with
   /// nobody selected while the story played. The loaded story then keeps its listeners (no
   /// stop) until someone is selected, as long as they all still exist.
+  ///
+  /// `holdListeners` (`KidModeFlow.Outcome.holdListeners`): kid mode ended while the story
+  /// played. The loaded story keeps its listeners (the child), whatever is now selected, until
+  /// the hold is let go (a chooser closes, a story is chosen): switching them mid-story would
+  /// write the child's place into the grown-ups' profiles. As long as they all still exist.
   public static func action(
     selected: [String], engineListeners: [String], liveProfileIds: Set<String>,
     profilesLoaded: Bool, storyLoaded: Bool, holdEmptySelection: Bool = false,
-    choosing: Bool = false
+    holdListeners: Bool = false, choosing: Bool = false
   ) -> ListenerAction {
     guard profilesLoaded else { return .none }
     if choosing {
@@ -32,6 +37,11 @@ public enum ListenerSync {
       let kept = engineListeners.filter { liveProfileIds.contains($0) }
       if kept == engineListeners { return .none }
       return kept.isEmpty ? .askWhoIsListening(stopPlayback: true) : .change(kept)
+    }
+    if holdListeners, storyLoaded, !engineListeners.isEmpty,
+      engineListeners.allSatisfy(liveProfileIds.contains)
+    {
+      return .none
     }
     let desired = selected.filter { liveProfileIds.contains($0) }
     if desired.isEmpty {
