@@ -1651,11 +1651,10 @@ final class SmokeTests: XCTestCase {
     let app = launch(["-StartScreen", "family", "-GrownUp", "-LowDiskSpace"])
     chooseListeners(app)
     XCTAssertTrue(app.staticTexts["Not enough free space"].waitForExistence(timeout: 15))
-    // Swipe the page to its foot, so the Downloads card is whole above the floating tab bar (the
-    // audit samples the screen: a line half under the bar's blur reads as low contrast). A swipe
-    // is still moving the page when it returns, so each one is followed by a wait, and the page is
-    // at its end when a swipe no longer moves the last line. If that line is then still under the
-    // bar, the page has too little room at its end, and this fails.
+    // Swipe the page to its foot and check there that the last line is clear of the floating tab
+    // bar: that is what a person scrolling sees. A swipe is still moving the page when it returns,
+    // so each one is followed by a wait, and the page is at its end when a swipe no longer moves
+    // the last line.
     let page = app.scrollViews.firstMatch
     let three = app.buttons["downloads.window.3"]
     let last = app.staticTexts["0 of 5 stories downloaded"]
@@ -1669,10 +1668,29 @@ final class SmokeTests: XCTestCase {
       swipes += 1
     }
     XCTAssertTrue(three.isHittable, "the window buttons are not on screen at the foot of Family")
+    // The tab bar's frame is the floating bar's visible glass (its top edge, 791, matched the
+    // glass in the screenshots of a passing and of the failing run), so a line whose bottom is
+    // below it is under the glass.
+    XCTAssertTrue(tabBar.exists, "no tab bar to measure the foot of Family against")
     XCTAssertLessThanOrEqual(
       last.frame.maxY, tabBar.frame.minY,
       "the last line of Family is under the tab bar: line \(last.frame), tab bar \(tabBar.frame)")
-    try audit(app, "Family downloads")
+    // The audit does not read the page where the swipes left it: it scrolls the page itself to
+    // reach each element, and stops about the tab bar's height (50 pt) short of where a swipe
+    // stops. On an iPhone 17 (iOS 27.2) the last line sat at y 730.7 after the swipes (clear: its
+    // bottom 747.7, the bar's top 791) and at y 780 after the audit's scrolling (bottom 797, half
+    // under the bar's blur), where the audit sampled it and reported low contrast (main CI run
+    // 49025411544). The page kept the same 50 pt shortfall with 200 pt more room at its end, so
+    // it is not the page's bottom inset. So the audit judges what it leaves clear of the bar: an
+    // element not wholly above the bar is skipped, as `audit` does for a sheet. The line at the
+    // page's real foot is held to the check above, and the row's colours (inkSoft on surface) are
+    // pinned by ContrastTests. See also the note on the Collection audit's last rows.
+    let window = app.windows.firstMatch.frame
+    let aboveTabBar = CGRect(x: 0, y: 0, width: window.width, height: tabBar.frame.minY)
+    // The screenshot is what made the audit's scrolling (and the failure above) happen every time
+    // locally; it is also kept with a failing run.
+    attachScreenshot(app, "Family at its foot")
+    try audit(app, "Family downloads", visibleIn: aboveTabBar)
   }
 
   func testAccessibilityAudits() throws {
