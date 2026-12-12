@@ -20,6 +20,10 @@
   ///   `-UITestFixture` or `-SeedProfiles`), as if a grown-up had started it from Family.
   /// - `-KidModeAskToLeave`: with `-KidMode`, the kid screen asks "Leave kid mode?" as soon as it
   ///   shows, as VoiceOver's "Leave kid mode" action does.
+  /// - `-KidModeOneFingerHold`: with `-KidMode`, the lock corner takes a hold of ONE finger instead
+  ///   of two (the same recognizer, hooks and gate), so the many UI tests that only need to leave
+  ///   kid mode can use a plain `press(forDuration:)`. The two-finger hold itself is driven by
+  ///   `MultiTouch` in the UI tests.
   /// - `-SimulateStoreFailure`: the first attempt to open the family store fails (Retry works).
   /// - `-PairLink <mwp://pair?…>`: opens Family → Connect with that link, as if it had been
   ///   opened from outside. Under `-UITestFixture` the grown-up check is skipped and Join is
@@ -58,6 +62,12 @@
 
     static var kidModeAsksToLeave: Bool {
       ProcessInfo.processInfo.arguments.contains("-KidModeAskToLeave")
+    }
+
+    /// How many fingers leaving kid mode takes: two, or one under `-KidModeOneFingerHold`.
+    static var kidModeExitFingers: Int {
+      ProcessInfo.processInfo.arguments.contains("-KidModeOneFingerHold")
+        ? 1 : GrownUpHoldGesture.kidModeExitFingers
     }
 
     /// `-SeedKidModeRemoved`: called before `ListenerSelection` reads its defaults.
