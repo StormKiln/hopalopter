@@ -166,9 +166,25 @@ import os
     }
   }
 
+  /// Gives the audio focus back to other apps when a stop that is ours to hand back happened
+  /// (`AudioHandback`): the sleep timer stopped playback, or nothing is loaded any more. An
+  /// ordinary pause and casting keep the session as it is. Waits for the engine's queued work (an
+  /// auto-advance, the timer's pause) before deciding, then deactivates at once.
+  public func handBackIfStopped(sleepTimerFired: Bool) async {
+    guard sleepTimerFired || (!engine.isPlaying && !engine.isLoaded) else { return }
+    await engine.flush()
+    guard
+      let reason = AudioHandback.reason(
+        sleepTimerFired: sleepTimerFired, isPlaying: engine.isPlaying,
+        isLoaded: engine.isLoaded, isCasting: engine.activePlayerKind == .remote)
+    else { return }
+    await deactivateIfIdle(handingBack: reason)
+  }
+
   /// Gives the audio focus back to other apps when nothing plays on this device: playback
   /// stopped by itself (story list ended, sleep timer fired), or it moved to a speaker (Cast).
-  public func deactivateIfIdle() async {
+  /// `handingBack` names the stop for the log when the session really was let go.
+  public func deactivateIfIdle(handingBack reason: AudioHandback? = nil) async {
     _ = await runSessionOp { [self] in
       guard !isListening, isActive, !engine.isPlaying || engine.activePlayerKind == .remote
       else {
@@ -180,6 +196,7 @@ import os
       do {
         _ = try await session.setActive(false)
         isActive = false
+        if let reason { log.info("audio handed back to other apps (\(reason.rawValue))") }
       } catch {
         log.error("audio session deactivation failed: \(error)")
       }

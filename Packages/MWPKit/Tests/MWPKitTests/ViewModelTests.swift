@@ -2519,6 +2519,65 @@ private final class StepClock: WallClock, @unchecked Sendable {
     #expect(h.home().bedtimeStories == 2)
   }
 
+  // MARK: The After bedtime link
+
+  @Test func noLinkIsSavedUntilOneIsSet() async throws {
+    let (h, m) = try await rig()
+    #expect(m.bedtimeLink == nil)
+    #expect(h.defaults.string(forKey: HomeModel.bedtimeLinkKey) == nil)
+  }
+
+  @Test func aValidLinkIsKeptWithoutTrackingAndSurvivesARelaunch() async throws {
+    let (h, m) = try await rig()
+    let id = "AbCdEf0123456789xyzXYZ"
+    #expect(m.setBedtimeLink("  https://open.spotify.com/album/\(id)?si=abc&utm_source=x  "))
+    #expect(m.bedtimeLink?.id == id && m.bedtimeLink?.kind == .album)
+    #expect(
+      h.defaults.string(forKey: HomeModel.bedtimeLinkKey) == "https://open.spotify.com/album/\(id)")
+    #expect(h.home().bedtimeLink == m.bedtimeLink)  // a new model (a relaunch) reads it back
+    let other = try await VMHarness()
+    #expect(other.home().bedtimeLink == nil)  // another device's settings
+  }
+
+  @Test func aSpotifyURIIsKeptAsTheWebLink() async throws {
+    let (h, m) = try await rig()
+    #expect(m.setBedtimeLink("spotify:playlist:AbCdEf0123456789xyzXYZ"))
+    #expect(
+      h.defaults.string(forKey: HomeModel.bedtimeLinkKey)
+        == "https://open.spotify.com/playlist/AbCdEf0123456789xyzXYZ")
+  }
+
+  @Test func anInvalidLinkChangesNothing() async throws {
+    let (h, m) = try await rig()
+    #expect(m.setBedtimeLink("spotify:album:AbCdEf0123456789xyzXYZ"))
+    let before = m.bedtimeLink
+    #expect(!m.setBedtimeLink("https://example.com/album/AbCdEf0123456789xyzXYZ"))
+    #expect(m.bedtimeLink == before)
+    #expect(h.home().bedtimeLink == before)
+  }
+
+  @Test func anEmptyEntryRemovesTheLink() async throws {
+    let (h, m) = try await rig()
+    #expect(m.setBedtimeLink("spotify:album:AbCdEf0123456789xyzXYZ"))
+    #expect(m.setBedtimeLink("  "))
+    #expect(m.bedtimeLink == nil)
+    #expect(h.defaults.string(forKey: HomeModel.bedtimeLinkKey) == nil)
+    #expect(h.home().bedtimeLink == nil)
+  }
+
+  @Test func aBadStoredValueIsIgnored() async throws {
+    let (h, _) = try await rig()
+    h.defaults.set("https://example.com/not-spotify", forKey: HomeModel.bedtimeLinkKey)
+    #expect(h.home().bedtimeLink == nil)
+  }
+
+  @Test func theLinkDoesNotChangeWhatStartBedtimeDoes() async throws {
+    let (_, m) = try await rig()
+    let before = m.startBedtimeButton
+    #expect(m.setBedtimeLink("spotify:album:AbCdEf0123456789xyzXYZ"))
+    #expect(m.startBedtimeButton == before)
+  }
+
   // MARK: Starting
 
   @Test func startsTheContinueStoryWithTwoStories() async throws {

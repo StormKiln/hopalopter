@@ -665,6 +665,105 @@ import Testing
     #expect(rig.session.calls == ["listening", "active:true", "active:false", "category"])
   }
 
+  // MARK: Handing the audio back (Spotify handback)
+
+  /// The rule, as a table: only a stop that is the app's own doing hands the audio back.
+  @Test func handbackRuleTable() {
+    func reason(
+      timer: Bool = false, playing: Bool = false, loaded: Bool = true, casting: Bool = false
+    ) -> AudioHandback? {
+      AudioHandback.reason(
+        sleepTimerFired: timer, isPlaying: playing, isLoaded: loaded, isCasting: casting)
+    }
+    #expect(reason(timer: true) == .sleepTimer)  // a sleep timer stopped it, the story stays loaded
+    #expect(reason(timer: true, loaded: false) == .sleepTimer)
+    #expect(reason(loaded: false) == .nothingLoaded)  // stopped, unloaded, or the list ended
+    #expect(reason() == nil)  // an ordinary pause mid-story
+    #expect(reason(playing: true) == nil)  // still playing
+    #expect(reason(timer: true, playing: true) == nil)  // the timer's pause hasn't landed yet
+    #expect(reason(playing: true, loaded: false) == nil)
+    #expect(reason(timer: true, casting: true) == nil)  // the speaker's, not this phone's session
+    #expect(reason(loaded: false, casting: true) == nil)
+  }
+
+  @Test func aSleepTimerStopHandsTheAudioBackPromptly() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    await rig.h.engine.pause()  // what the timer's fire does
+    let started = ContinuousClock.now
+    await rig.controller.handBackIfStopped(sleepTimerFired: true)
+    #expect(ContinuousClock.now - started < .seconds(1))
+    #expect(rig.session.calls == ["category", "active:true", "active:false"])
+  }
+
+  @Test func anOrdinaryPauseKeepsTheSession() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    await rig.h.engine.pause()  // a grown-up pausing mid-story
+    await rig.controller.handBackIfStopped(sleepTimerFired: false)
+    #expect(rig.session.calls == ["category", "active:true"])
+    // A timer still armed (not fired) changes nothing: resuming stays instant.
+    await rig.controller.handBackIfStopped(sleepTimerFired: false)
+    #expect(rig.session.calls == ["category", "active:true"])
+  }
+
+  @Test func theTimersFlagAloneDoesNotHandBackWhileStillPlaying() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    #expect(rig.h.engine.isPlaying)
+    await rig.controller.handBackIfStopped(sleepTimerFired: true)
+    #expect(rig.session.calls == ["category", "active:true"])
+  }
+
+  @Test func stoppingOrUnloadingHandsTheAudioBack() async throws {
+    let stopped = try await Rig()
+    await stopped.controller.activate()
+    await stopped.h.engine.stop()
+    await stopped.controller.handBackIfStopped(sleepTimerFired: false)
+    #expect(stopped.session.calls.last == "active:false")
+
+    let unloaded = try await Rig()
+    await unloaded.controller.activate()
+    await unloaded.h.engine.unload()
+    await unloaded.controller.handBackIfStopped(sleepTimerFired: false)
+    #expect(unloaded.session.calls.last == "active:false")
+  }
+
+  @Test func nothingIsHandedBackWhileCasting() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    await rig.controller.handBackIfStopped(sleepTimerFired: true)
+    #expect(rig.session.calls == ["category", "active:true"])
+  }
+
+  @Test func theHandbackLeavesTheVolumeWatchAlone() async throws {
+    let rig = try await Rig()
+    await rig.controller.setVolumeWatch(true)
+    await rig.h.engine.stop()
+    await rig.controller.handBackIfStopped(sleepTimerFired: false)
+    #expect(rig.controller.isWatchingVolume)
+    #expect(rig.session.calls == ["watch", "active:true"])
+  }
+
+  @Test func theHandbackNeverInterruptsVoiceSearch() async throws {
+    let rig = try await Rig()
+    await rig.h.engine.pause()
+    #expect(await rig.controller.beginListening())
+    await rig.controller.handBackIfStopped(sleepTimerFired: true)
+    #expect(rig.controller.isListening)
+    #expect(rig.session.calls == ["listening", "active:true"])
+  }
+
+  @Test func theHandbackHappensOnceWhenAskedTwice() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    await rig.h.engine.pause()
+    await rig.controller.handBackIfStopped(sleepTimerFired: true)
+    await rig.controller.handBackIfStopped(sleepTimerFired: true)
+    #expect(rig.session.calls == ["category", "active:true", "active:false"])
+  }
+
   @Test func stopCancelsSubscriptions() async throws {
     let rig = try await Rig()
     rig.controller.stop()

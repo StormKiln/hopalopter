@@ -40,7 +40,7 @@ app-build: app-generate
 # Siri ("play <story> on Magic Woods", App/Sources/Siri): the usage string, the intent and its media
 # category (KEY=TEXT: the value must contain TEXT), and multiple scenes, without which UIKit never
 # asks the app for its intent handler. Without these Siri never reaches the app.
-VOICE_PLIST_KEYS := NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSSiriUsageDescription INIntentsSupported=INPlayMediaIntent INSupportedMediaCategories=INMediaCategoryGeneral UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes=true
+VOICE_PLIST_KEYS := NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSSiriUsageDescription INIntentsSupported=INPlayMediaIntent INSupportedMediaCategories=INMediaCategoryGeneral UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes=true LSApplicationQueriesSchemes=spotify
 
 # The built Debug Info.plist must carry the pinned API hosts (pairing refuses everything without),
 # ATS NSAllowsLocalNetworking (the local harness is plain http on 127.0.0.1), and the microphone
@@ -68,7 +68,7 @@ app-build-release: app-generate $(if $(filter 1,$(RELEASE_REQUIRE_HOSTS)),config
 	if [ -n "$$found" ]; then echo "Release app bundles dev content: $$found" >&2; exit 1; fi
 	@if grep -q DevContentEndpointProvider "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
 		echo "Release app links DevContentEndpointProvider" >&2; exit 1; fi
-	@if grep -q -e DebugFakeSpeechRecognizer -e FakeSpeechHold -e RouteDebugLog -e nowplaying.routes.invoked -e SeedFavourites -e SeedProfiles -e KidModeOneFingerHold -e KidModeAskToLeave "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
+	@if grep -q -e DebugFakeSpeechRecognizer -e FakeSpeechHold -e RouteDebugLog -e nowplaying.routes.invoked -e SeedFavourites -e SeedProfiles -e KidModeOneFingerHold -e KidModeAskToLeave -e FixtureLinkLog "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
 		echo "Release app links DEBUG-only test hooks (fake speech recogniser, route probe, seed or kid-mode arguments)" >&2; exit 1; fi
 	@scripts/check-plist-keys.sh "$(APP_RELEASE_PRODUCT)/Info.plist" $(VOICE_PLIST_KEYS)
 	@if /usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity' "$(APP_RELEASE_PRODUCT)/Info.plist" >/dev/null 2>&1; then \

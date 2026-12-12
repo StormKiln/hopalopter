@@ -29,7 +29,8 @@ Run it on a real iPhone before a TestFlight build that touches Home, the sleep t
   If that story is already playing it is not restarted; the timer is set on it.
 - The menu's **Bedtime settings** opens the **Bedtime** sheet: **Fewer stories** and **More
   stories** (1 to 5) around the count, and Done. The count is kept on this device (not synced),
-  also after a relaunch. There is no grown-up hold: the issue doesn't ask for one.
+  also after a relaunch. The count has no grown-up hold: the issue doesn't ask for one. The sheet's
+  **After bedtime** link (Spotify) does: see [spotify-handback.md](spotify-handback.md).
 - A story that cannot start (offline and not downloaded) shows "This story isn't downloaded yet."
   and leaves the sleep timer off. Nothing stays armed for later.
 - While a Cast session exists the story plays on the speaker, by the same rules as any story

@@ -105,8 +105,9 @@ import UIKit
 
   private var lastSleepMode: SleepTimerMode = .off
 
-  /// Deactivates the session when playback stopped by itself: the library's last story ended
-  /// (nothing left loaded) or the sleep timer fired. A user pause keeps it, so resuming is instant.
+  /// Gives the audio back to other apps (Spotify, after Start bedtime) when playback stopped by
+  /// itself: the sleep timer fired, or nothing is loaded any more. The rule is
+  /// `AudioHandback`: a user pause keeps the session, so resuming is instant.
   private func observeStops() {
     withObservationTracking {
       _ = engine.isPlaying
@@ -125,12 +126,7 @@ import UIKit
     let mode = engine.sleepTimer.mode
     let timerFired = lastSleepMode != .off && mode == .off
     lastSleepMode = mode
-    guard timerFired || (!engine.isPlaying && !engine.isLoaded) else { return }
-    // Let queued engine work finish first (an auto-advance to the next story, the timer's
-    // pause): a flush runs after it in the engine's serial queue.
-    await engine.flush()
-    guard !engine.isPlaying, timerFired || !engine.isLoaded else { return }
-    await session.deactivateIfIdle()
+    await session.handBackIfStopped(sleepTimerFired: timerFired)
   }
 
   // MARK: Artwork

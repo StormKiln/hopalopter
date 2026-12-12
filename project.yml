@@ -72,6 +72,9 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER).pair
             CFBundleURLSchemes: [mwp]
+        # "After bedtime": canOpenURL(spotify:) says whether the Spotify app is installed, so its
+        # own link is opened rather than the web page. Only this one scheme is queried.
+        LSApplicationQueriesSchemes: [spotify]
         UIBackgroundModes: [audio]
         UIAppFonts:
           - YoungSerif-Regular.ttf

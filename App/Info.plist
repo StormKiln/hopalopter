@@ -41,6 +41,10 @@
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>spotify</string>
+	</array>
 	<key>MWPAllowedAPIHosts</key>
 	<string>$(MWP_ALLOWED_API_HOSTS)</string>
 	<key>NSBonjourServices</key>
