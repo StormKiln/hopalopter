@@ -198,6 +198,111 @@ import Testing
     #expect(rig.model.notice == nil)
   }
 
+  // MARK: A loss found out after a long time away
+
+  @Test func aLossFoundOutAfterALongBackgroundIsNotActedOn() async throws {
+    // Locked overnight: the loss is only found out at the wake, minutes (here 11) after the
+    // app went to the background.
+    let clock = HandClock()
+    let rig = try await Rig(now: { clock.date })
+    await rig.playLocally(at: 300)
+    await rig.send(.started(deviceName: "Living Room", deviceID: living))
+    await rig.report(.playing(410))
+    rig.model.noteAppBackgrounded()
+    clock.date += 11 * 60
+    await lose(rig)  // before the app has even said it is in front
+    #expect(rig.model.notice == nil)
+    await rig.h.engine.next()
+    #expect(rig.sessionStarts.isEmpty)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(rig.h.player.isPlaying)
+  }
+
+  @Test func theSameWakeCountsWhenTheAppIsAlreadyInFront() async throws {
+    let clock = HandClock()
+    let rig = try await Rig(now: { clock.date })
+    await rig.playLocally(at: 300)
+    await rig.send(.started(deviceName: "Living Room", deviceID: living))
+    rig.model.noteAppBackgrounded()
+    clock.date += 11 * 60
+    rig.model.noteAppForegrounded()
+    clock.date += 5  // the SDK finds the connection dead a few seconds later
+    await lose(rig)
+    #expect(rig.model.notice == nil)
+    #expect(rig.sessionStarts.isEmpty)
+  }
+
+  @Test func aShortBackgroundIsStillALoss() async throws {
+    let clock = HandClock()
+    let rig = try await Rig(now: { clock.date })
+    await rig.playLocally(at: 300)
+    await rig.send(.started(deviceName: "Living Room", deviceID: living))
+    rig.model.noteAppBackgrounded()
+    clock.date += 3 * 60
+    rig.model.noteAppForegrounded()
+    await lose(rig)
+    #expect(rig.model.notice == lostNotice)
+  }
+
+  @Test func aLossLongAfterAnOldWakeIsNotCountedAgainstIt() async throws {
+    let clock = HandClock()
+    let rig = try await Rig(now: { clock.date })
+    await rig.playLocally(at: 300)
+    await rig.send(.started(deviceName: "Living Room", deviceID: living))
+    rig.model.noteAppBackgrounded()
+    clock.date += 11 * 60
+    rig.model.noteAppForegrounded()
+    clock.date += 30 * 60  // the app has been in front for a long while
+    await lose(rig)
+    #expect(rig.model.notice == lostNotice)
+  }
+
+  @Test func aStartToAnotherSpeakerThatFailsStillForgetsTheLostOne() async throws {
+    let rig = try await casting()
+    await lose(rig)
+    await rig.send(.starting)  // the user picked the kitchen
+    await rig.send(.startFailed)
+    await rig.h.engine.next()
+    #expect(rig.sessionStarts.isEmpty, "never back to the living room")
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(rig.h.player.isPlaying)
+  }
+
+  // MARK: Pause while joining again, and a run that finished on the speaker
+
+  @Test func aPauseWhileTheSpeakerIsBeingJoinedKeepsItPausedOnceItIsAdopted() async throws {
+    let rig = try await casting()
+    await lose(rig)
+    let next = await start { await rig.h.engine.next() }
+    await rig.h.engine.pause()
+    let pauses = rig.remote.pauseCount
+    await rejoined(rig, on: e01, .playing(500))  // the speaker was playing all along
+    await next.value
+    await rig.h.engine.flush()
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.remote.pauseCount > pauses, "the speaker was told to pause")
+    #expect(rig.h.engine.current?.id == e01)
+  }
+
+  @Test func aRunThatFinishedOnTheSpeakerIsOverNotReloaded() async throws {
+    let rig = try await casting()
+    rig.h.engine.sleepTimer.set(.stories(2))
+    await rig.h.engine.flush()
+    await lose(rig)
+    let queues = rig.remote.queues.count
+    let task = await start { await rig.h.engine.resume() }
+    await rig.send(.starting)
+    // The speaker played the last queue item out and went idle: no item to name.
+    await rig.send(
+      .started(
+        deviceName: "Living Room",
+        receiver: ReceiverMedia(url: nil, status: .ended, item: nil), resumed: true,
+        deviceID: living))
+    await task.value
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(rig.remote.queues.count == queues, "the stale story is not loaded again")
+  }
+
   @Test func aLossIsForgottenAfterTheWindow() async throws {
     let rig = try await casting(lostWindow: .milliseconds(50))
     await lose(rig)
@@ -473,15 +578,53 @@ import Testing
     await rig.send(.suspendReported(.networkNotReachable))
     await rig.send(.suspended)
     await rig.h.engine.next()
-    #expect(rig.model.state == .idle)
-    #expect(rig.model.notice == "Living Room is unreachable.")
+    // This command plays here; the SDK still keeps the session suspended, so the state stays
+    // and Stop casting is still there.
+    #expect(rig.model.state == .suspended(deviceName: "Living Room"))
+    #expect(rig.model.statusLine == "Reconnecting to Living Room…")
+    #expect(rig.model.notice == unreachableNotice)
     #expect(rig.h.engine.activePlayerKind == .local)
     #expect(rig.h.player.isPlaying)
     #expect(rig.h.engine.current?.id == e02)
-    // The SDK resumes it after all: the story on the phone goes to the speaker.
+    await rig.send(.stopRequested)
+    #expect(rig.stopCastingCalls == 1)
+  }
+
+  @Test func afterTheGiveUpLaterCommandsAreNotHeldAgain() async throws {
+    let rig = try await casting(commandHold: .milliseconds(400))
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await rig.h.engine.next()
+    let clock = ContinuousClock()
+    let took = await clock.measure { await rig.h.engine.next() }
+    #expect(took < .milliseconds(200))
+    #expect(rig.h.engine.current?.id == s2e01)
+  }
+
+  @Test func theSdkEndingTheGivenUpSessionLeavesTheStoryWhereItIs() async throws {
+    let rig = try await casting(commandHold: .milliseconds(100))
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await rig.h.engine.next()
+    await rig.send(.ending)
+    await rig.send(.ended)
+    #expect(rig.model.state == .idle)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.player.isPlaying, "the story playing here is not paused by the end")
+    #expect(rig.sessionStarts.isEmpty)
+  }
+
+  @Test func aResumeAfterTheGiveUpTakesTheStoryOnThePhoneToTheSpeaker() async throws {
+    let rig = try await casting(commandHold: .milliseconds(100))
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await rig.h.engine.next()
+    await rig.send(.starting)
     await rig.send(.started(deviceName: "Living Room", resumed: true, deviceID: living))
     #expect(rig.h.engine.activePlayerKind == .remote)
     #expect(rig.model.notice == nil)
+    #expect(rig.remote.queues.last?.first?.episodeId == e02)
   }
 
   @Test func aSuspensionThatIsNotTheConnectionIsNotGivenUp() async throws {

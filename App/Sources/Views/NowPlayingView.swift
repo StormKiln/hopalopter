@@ -92,7 +92,8 @@ struct NowPlayingView: View {
               .padding(.top, 6)
               .accessibilityIdentifier("nowplaying.castDevice")
             StopCastingButton()
-          } else if let notice = app.cast.notice {
+          }
+          if let notice = app.cast.notice {
             // The session was lost: the speaker may still be playing, and this says so (#101).
             Label(notice, systemImage: "wifi.exclamationmark")
               .font(.sans(13, .semibold, .footnote))

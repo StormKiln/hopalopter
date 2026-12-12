@@ -112,7 +112,7 @@ import os
   /// Counts commands that start playback, to find the latest of those held.
   @ObservationIgnored private var startRequests = 0
   /// Bumped by pause, stop and unload: a start held before it is dropped.
-  @ObservationIgnored private var holdEpoch = 0
+  @ObservationIgnored private(set) var holdEpoch = 0
   /// Commands waiting in `beforeStartingPlayback` now.
   @ObservationIgnored private var heldStarts = 0
 
@@ -720,6 +720,7 @@ import os
       guard let self else { return Task {} }
       return self.enqueue(awaited: false) { await self.handle(event, generation: gen) }
     }
+    noteRemoteQueueSent()
   }
 
   private func doReturnToLocalPlayer() async -> Bool {

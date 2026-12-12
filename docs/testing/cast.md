@@ -125,8 +125,9 @@ this manual run on real hardware before each release that touches Cast or playba
    and lock the phone for **10 minutes or more** (long enough for iOS to suspend the app and
    drop its connection to the speaker). Wake the phone, open Magic Woods and, without waiting,
    tap Next twice.
-   - The speaker follows: it plays story 2, then story 3 from 0:00, and the phone stays quiet
-     the whole time. Now Playing says "Playing on <device>" (or "Reconnecting to <device>…" for a
+   - The speaker follows: the first Next moves it one story on from the story it is on now, and
+     the second one more, each from 0:00, and the phone stays quiet the whole time. (If it went
+     on by itself during the lock, Next goes on from there.) Now Playing says "Playing on <device>" (or "Reconnecting to <device>…" for a
      moment first) and the Cast tile is filled in. A story that starts on the phone while the
      speaker plays on **blocks the build**.
    - The first Next may take a few seconds (it waits up to 8 s for the session to come back or
@@ -136,7 +137,10 @@ this manual run on real hardware before each release that touches Cast or playba
    - The speaker follows to where it is, not to where the phone was: if it went on to story 3
      during the lock, the phone shows story 3 (not story 1 again), and the stories that ended
      on the speaker have one listen each after the next sync. With an **N stories** timer set
-     before the lock, the stop is still at the Nth story.
+     before the lock, the stop is still at the Nth story, unless the speaker had already stopped
+     at it during the lock: then the run is over (the timer is off) and the stale story is not
+     loaded onto the speaker again. Pause while "Reconnecting" shows: the speaker ends up
+     paused, not playing.
    - In Console (subsystems `MagicWoods` and `MWPKit`, category `cast`), note the lines
      "session suspended, reason N", "session ended with an error: domain … code N" and
      "session ended: … lost true/false". They say which path the SDK took.
@@ -148,7 +152,11 @@ this manual run on real hardware before each release that touches Cast or playba
      It must not play on the phone and then jump: it waits for the resumed session, then plays
      on the speaker, also within the first few seconds of the launch, before "Reconnecting" ever
      shows. (If the SDK finds no session to resume, it plays on the phone after about 5 s.) With
-     an N-stories timer set before the kill, the run must still be there afterwards.
+     an N-stories timer set before the kill, the run must still be there afterwards (unless
+     the speaker had already stopped at its stop).
+   - A night's lock: lock the phone for more than 10 minutes with the speaker playing, wake it
+     and tap Next. If the connection was lost while the phone was away that long, nothing is
+     cast to the speaker (no "Lost connection" notice); the story plays on the phone.
    - Not a loss: while casting, stop the speaker from another phone or the Google Home app, or
      cast something else to it, then unlock and tap Next: the story plays on the phone and
      nothing is cast to the speaker. A night later (the speaker idle), the same.

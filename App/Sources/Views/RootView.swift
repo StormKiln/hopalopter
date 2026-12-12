@@ -45,7 +45,10 @@ struct RootView: View {
     .onChange(of: app.engine.current?.id) { Task { await app.refreshModels() } }
     .onChange(of: app.engine.isPlaying) { Task { await app.refreshModels() } }
     .onChange(of: scenePhase) { _, phase in
-      if phase == .active { app.didBecomeActive() }
+      if phase == .active {
+        app.didBecomeActive()
+        app.cast.noteAppForegrounded()
+      }
       if phase == .background { app.cast.noteAppBackgrounded() }
     }
     // The volume popup for the speaker only shows while the app is in front.
