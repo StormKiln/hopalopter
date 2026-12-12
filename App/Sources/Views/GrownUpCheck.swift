@@ -5,10 +5,12 @@ import SwiftUI
 /// and bedtime control locking next). Each guarded thing owns its own `GrownUpGate` (the rules,
 /// in MWPKit), so unlocking one never unlocks another.
 ///
-/// `.grownUpHold($gate, copy:, onUnlocked:)` goes on the screen's content and is the whole
-/// check, so every use gets all of it:
-/// - A press held for the gate's `holdDuration` anywhere on the content unlocks. It runs beside
-///   the content's own buttons and scrolling, which still work.
+/// `.grownUpHold($gate, copy:, onUnlocked:)` goes on the screen's content and carries the check;
+/// the hold itself also needs a target inside it (`GrownUpCard`, or a view with
+/// `grownUpHoldTarget()`), or the screen gets only the VoiceOver action:
+/// - A press held for the gate's `holdDuration` on the card (or lock corner) unlocks. Only that
+///   view takes the press, never the page: a press-and-hold gesture on a scroll view's content
+///   stopped Family scrolling. The modifier itself attaches no gesture.
 /// - For VoiceOver and Switch Control, an "Unlock changes" action that asks to confirm, so one
 ///   stray double-tap by a child can't unlock.
 /// - "Changes unlocked" / "Changes locked" announced when the gate opens or locks.
@@ -18,8 +20,8 @@ import SwiftUI
 ///   for one-shot uses such as leaving kid mode.
 ///
 /// It publishes the hold in `\.grownUpHold` (when the press began, and the copy). `GrownUpCard`
-/// is one way to show the state; a screen with its own look can read the environment and draw
-/// `GrownUpProgressLine` or its own progress.
+/// is one way to show the state; a screen with its own look can read the environment, make its
+/// view the target with `grownUpHoldTarget()` and draw `GrownUpProgressLine` or its own progress.
 struct GrownUpCopy {
   var lockedTitle: String
   var unlockedTitle: String
@@ -69,9 +71,16 @@ struct GrownUpHoldState {
   /// When the press being held began; nil when none is.
   var pressStart: Date?
   var copy: GrownUpCopy
+  /// How long the press must be held.
+  var holdDuration: TimeInterval
   /// Asks to unlock the way VoiceOver and Switch Control do: opens the confirmation. A card
   /// offers it as its own action.
   var requestUnlock: @MainActor () -> Void
+  /// The hold target reports a finger going down (true) or ending, lifted or turned into a
+  /// scroll (false). Only `grownUpHoldTarget()` calls these.
+  var setPressing: @MainActor (Bool) -> Void
+  /// The press was held for the full duration.
+  var completeHold: @MainActor () -> Void
 }
 
 private struct GrownUpHoldKey: EnvironmentKey {
@@ -86,6 +95,13 @@ extension EnvironmentValues {
 }
 
 extension View {
+  /// Makes this view the thing a grown-up presses and holds for the nearest `.grownUpHold`. Small
+  /// on purpose (the card, the lock corner): never the page, whose scrolling a press-and-hold
+  /// gesture on it would take. `GrownUpCard` and the kid lock corner apply it themselves.
+  func grownUpHoldTarget() -> some View {
+    modifier(GrownUpHoldTarget())
+  }
+
   /// The grown-up check for this content (see above). `copy` defaults to the changes wording.
   func grownUpHold(
     _ gate: Binding<GrownUpGate>, copy: GrownUpCopy? = nil, onUnlocked: (() -> Void)? = nil
@@ -104,7 +120,7 @@ private struct GrownUpHold: ViewModifier {
   let copy: GrownUpCopy?
   let onUnlocked: (() -> Void)?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @GestureState private var pressStart: Date?
+  @State private var pressStart: Date?
   @State private var confirming = false
 
   func body(content: Content) -> some View {
@@ -112,16 +128,17 @@ private struct GrownUpHold: ViewModifier {
     content
       .environment(
         \.grownUpHold,
-        GrownUpHoldState(pressStart: pressStart, copy: copy, requestUnlock: { confirming = true })
-      )
-      .simultaneousGesture(
-        LongPressGesture(minimumDuration: gate.holdDuration)
-          .updating($pressStart) { _, start, _ in
-            if start == nil { start = Date() }
-          }
-          // Ends only once the press has been held the full time; an earlier release never
-          // gets here.
-          .onEnded { _ in unlock() }
+        GrownUpHoldState(
+          pressStart: pressStart, copy: copy, holdDuration: gate.holdDuration,
+          requestUnlock: { confirming = true },
+          setPressing: { pressing in
+            if pressing {
+              pressStart = Date()  // a fresh start each press, never a stale one
+            } else {
+              pressStart = nil
+            }
+          },
+          completeHold: { unlock() })
       )
       // The action on a container, as the old banner had it, so it is offered wherever the
       // modifier is used. (Bare actions on a plain stack made the Search screen's accessibility
@@ -166,8 +183,26 @@ private struct GrownUpHold: ViewModifier {
   }
 }
 
-/// The lock card: locked or unlocked, its wording, and Lock. Presentation only; the hold, the
-/// VoiceOver action and the announcements belong to `.grownUpHold` on the content around it.
+/// The press-and-hold itself, on the view that shows the check. `onLongPressGesture` rather than
+/// a `LongPressGesture` run alongside others: a finger that moves past `maximumDistance` ends
+/// the press, so a swipe that starts here scrolls the page instead of being held back by it.
+private struct GrownUpHoldTarget: ViewModifier {
+  @Environment(\.grownUpHold) private var hold
+
+  func body(content: Content) -> some View {
+    if let hold {
+      content.onLongPressGesture(
+        minimumDuration: hold.holdDuration, maximumDistance: 10,
+        perform: hold.completeHold, onPressingChanged: hold.setPressing)
+    } else {
+      content
+    }
+  }
+}
+
+/// The lock card: locked or unlocked, its wording, and Lock. It is what a grown-up holds; the
+/// hold's rules, the VoiceOver action and the announcements belong to `.grownUpHold` on the
+/// content around it.
 /// It watches the clock itself while an unlock is running down, so it needs nothing from its
 /// parent.
 struct GrownUpCard: View {
@@ -229,6 +264,7 @@ private struct GrownUpCardContent: View {
           .clipShape(RoundedRectangle(cornerRadius: 24))
       }
     }
+    .grownUpHoldTarget()
     .sensoryFeedback(.success, trigger: unlocked) { _, now in now }
     // Locked, the card is one element VoiceOver can land on; unlocked, its Lock button must stay
     // reachable.

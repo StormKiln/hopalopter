@@ -304,6 +304,7 @@ private struct KidLockCorner: View {
       }
     }
     .contentShape(Capsule())
+    .grownUpHoldTarget()
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(hold?.copy.lockedTitle ?? "Grown-ups only")
     .accessibilityHint(hold?.copy.lockedHint ?? "")

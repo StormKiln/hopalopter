@@ -3,7 +3,8 @@ import MWPKit
 import SwiftUI
 
 /// Family tab: listeners, family sync and downloads. Changes sit behind a grown-up check: press
-/// and hold the page for 2 seconds to unlock editing for 5 minutes (`GrownUpCheck.swift`).
+/// and hold the grown-ups card for 2 seconds to unlock editing for 5 minutes
+/// (`GrownUpCheck.swift`). The hold is on the card, not the page, so the page scrolls freely.
 struct FamilyView: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
@@ -109,7 +110,6 @@ struct FamilyView: View {
         .padding(.bottom, 32)
         .frame(maxWidth: 720)
         .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
         .grownUpHold(Bindable(app).familyGate)
       }
       .clearsMiniPlayer()
