@@ -231,7 +231,9 @@ import os
       removedCollections: RemovedCollections(defaults: defaults),
       removedStories: RemovedCollections(defaults: defaults, key: RemovedCollections.storiesKey))
     downloads.allowCellular = defaults.bool(forKey: Self.allowCellularKey)
-    downloads.freeSpace = { [files] in VolumeSpace.read(at: files.root)?.available }
+    downloads.freeSpace = { [files] in
+      VolumeSpace.read(at: files.root, for: .important)?.available
+    }
     // Finishing interrupted and failed stories is the resumer's job; a collection that is only
     // partly downloaded is what the next-stories window leaves behind, not an interrupted one.
     resumer = DownloadResumer(downloads: downloads, resumesCollections: false)
@@ -301,7 +303,7 @@ import os
     #if DEBUG
       if let fake = DebugLaunch.fixtureVolumeSpace { return fake }
     #endif
-    return VolumeSpace.read(at: root)
+    return VolumeSpace.read(at: root, for: .opportunistic)
   }
 
   /// Low Power Mode stops automatic downloads; leaving it starts them again.
@@ -446,12 +448,20 @@ import os
     guard !isPairing else { throw SyncEngineError.pairingInProgress }
     isPairing = true
     defer { isPairing = false }
+    // The family's history arrives in the sync that follows: places read before it has finished
+    // would look like "never played".
+    autoDownloads.syncStarting()
     if profileEditsInFlight > 0 {
       await withCheckedContinuation { editsDrained.append($0) }
     }
     showNowPlaying = false
     await audio.stopForPairing()
-    try await sync.pair(link, deviceName: deviceName, replacingExisting: replacingExisting)
+    do {
+      try await sync.pair(link, deviceName: deviceName, replacingExisting: replacingExisting)
+    } catch {
+      requestSync(.foreground)  // nothing may be syncing: the next run settles the gate
+      throw error
+    }
     isPairing = false  // the new device id is in place: edits may go on during the first drain
     await contentEndpointChanged()
     do {
@@ -890,6 +900,9 @@ import os
   func setAllowCellular(_ on: Bool) {
     downloads.allowCellular = on
     defaults.set(on, forKey: Self.allowCellularKey)
+    // A download from an earlier launch that was stopped for the new setting is fetched again.
+    autoDownloads.requestRun()
+    if let index = catalog.index { Task { await resumer.resume(index: index) } }
   }
 }
 

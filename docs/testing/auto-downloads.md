@@ -23,15 +23,29 @@ Unit tests: `AutoDownloaderTests` and `DownloadManagerTests` (MWPKit, `make kit-
   overlap; one asked for during another is made again afterwards.
 - **After the first sync** (`SyncEngine.onRunFinished`): before it has finished, profiles and
   places may still be arriving and would read as "never played". A listener whose place cannot be
-  read is skipped for that run, not started from the first story.
+  read is skipped for that run, not started from the first story. The gate closes again when
+  pairing starts (the family's history is pulled by the sync that follows) and opens when that
+  sync's run has finished.
+- **Taking back** (`DownloadManager.reconcileAutomatic`): stories the automatic downloader queued
+  are marked as its own (saved in `pending.json`); the user's are not, and asking for a story the
+  automatic downloader queued (a tap on it, "Download everything") makes it the user's. Every run
+  first drops the automatic stories that are queued, or remembered after a failure or a relaunch,
+  and are no longer in the plan (the place moved, the window shrank). When the switch goes off,
+  Low Power Mode is on or there is not enough room, every automatic story goes at once, a running
+  one is cancelled too (it is fetched again when allowed). A running one that merely left the
+  window is left to finish. Nothing taken back is marked removed. The resumer leaves automatic
+  records to the automatic downloader.
 - **Switch** "Keep the next stories ready" (default on) and the number of stories are in Family →
   Downloads, behind the grown-up check. Off: nothing starts, files stay.
 - **Holds off** (and says why in Downloads): Low Power Mode ("Paused while Low Power Mode is
   on"); less than 1 GB or 10% of the disk would be left after what is still to fetch, whichever
-  is more ("Not enough free space"; an unreadable disk counts as not enough). Stories already
-  running or on the device are not counted.
-- **Connection**: the manager's, unchanged. With "Use mobile data" off nothing starts unless on
-  Wi-Fi; stories wait queued and start when Wi-Fi arrives.
+  is more ("Not enough free space"; an unreadable disk counts as not enough). Free space is what
+  the system gives for background work (`volumeAvailableCapacityForOpportunisticUsage`). Stories on
+  the device are not counted; everything the automatic downloads still have to fetch is, queued
+  and what is left of running ones (`automaticBytesRemaining`).
+- **Connection**: the manager's. With "Use mobile data" off nothing starts unless on Wi-Fi;
+  stories wait queued and start when Wi-Fi arrives. Automatic downloads also respect Low Data Mode
+  (`allowsConstrainedNetworkAccess` is off for them); a story the user asked for does not.
 - **Removed stories and collections**: the automatic request (`downloadAutomatically`) never
   clears a story's removal mark, and skips marked stories. A collection the user removed stays
   removed (nothing else of it is fetched), but a story of it inside a listener's window is
@@ -40,6 +54,8 @@ Unit tests: `AutoDownloaderTests` and `DownloadManagerTests` (MWPKit, `make kit-
 - **Failures** follow `shouldRetry` (`single-downloads.md`): network and HTTP errors are retried
   on every run, a bad checksum only after the catalog's sha changes, a storage failure after a
   relaunch or once free space has grown by the story's size.
+- Downloads taken back or never started leave no trace: no removal mark, so they can be asked
+  for again by the next run.
 - The app no longer finishes partly downloaded collections (`DownloadResumer(resumesCollections:
   false)`): a partly downloaded collection is what the window leaves behind. Interrupted and
   failed stories are still finished (`resumePending`). `ensureCollection` and
@@ -58,7 +74,15 @@ Unit tests: `AutoDownloaderTests` and `DownloadManagerTests` (MWPKit, `make kit-
 4. **Mobile data.** Turn "Use mobile data" off, Wi-Fi off, move a profile on: nothing downloads and
    no mobile data is used (Settings → Mobile Data). Wi-Fi on: it starts. Turn "Use mobile data" on
    while on mobile data with a download running: it starts again over mobile data at once; turn it
-   off while one runs: it stops and waits for Wi-Fi.
+   off while one runs: it stops and waits for Wi-Fi. This also holds for a download that kept
+   running from before a force-quit: it is stopped, and fetched again under the new setting once
+   the app has looked for what is missing (a moment later, no relaunch).
+4b. **Taken back.** With Wi-Fi off and "Use mobile data" off, let stories queue (move a profile
+   on), then switch "Keep the next stories ready" off, or turn on Low Power Mode, and turn Wi-Fi
+   on: nothing downloads. Moving a profile on several stories while offline leaves only the new
+   window queued, not the old one as well.
+4c. **Low Data Mode.** Turn it on (Settings → Wi-Fi → the network → Low Data Mode): the next
+   stories wait; "Download everything" still downloads.
 5. **Low Power Mode.** Turn it on with something missing: nothing starts, and Downloads says
    "Paused while Low Power Mode is on". Turn it off: it starts.
 6. **Space.** Fill the device until less than 1 GB (or 10%) would be left: nothing starts and

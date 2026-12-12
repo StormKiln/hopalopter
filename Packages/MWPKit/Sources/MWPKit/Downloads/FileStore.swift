@@ -70,6 +70,10 @@ public struct PendingDownload: Codable, Sendable, Equatable {
   public var sha256: String
   /// Why the last attempt failed; nil while it is queued or running (an interrupted attempt).
   public var failure: String?
+  /// It was queued by the automatic downloader, not asked for by the user: the automatic
+  /// downloader owns it (queues it again when it is still wanted, takes it back when it is not),
+  /// and the resumer leaves it alone.
+  public var automatic: Bool
 
   /// A list saved before the sha was kept has none: "" differs from every catalog sha, so a
   /// checksum failure in it is tried once more.
@@ -78,12 +82,14 @@ public struct PendingDownload: Codable, Sendable, Equatable {
     episodeId = try c.decode(String.self, forKey: .episodeId)
     sha256 = try c.decodeIfPresent(String.self, forKey: .sha256) ?? ""
     failure = try c.decodeIfPresent(String.self, forKey: .failure)
+    automatic = try c.decodeIfPresent(Bool.self, forKey: .automatic) ?? false
   }
 
-  public init(episodeId: String, sha256: String, failure: String?) {
+  public init(episodeId: String, sha256: String, failure: String?, automatic: Bool = false) {
     self.episodeId = episodeId
     self.sha256 = sha256
     self.failure = failure
+    self.automatic = automatic
   }
 }
 
@@ -222,15 +228,20 @@ public actor FileStore: LocalFileResolving {
   public func pendingDownloads() -> [PendingDownload] { loadPending() }
 
   /// Records that the stories are wanted (queued): new ones go last, and a story already there
-  /// takes the new sha and forgets its old failure. Callers pass valid descriptors only.
-  public func markPending(_ wanted: [DownloadDescriptor]) {
+  /// takes the new sha and forgets its old failure. `automatic` says who asked (the last asker
+  /// wins: the user asking for a story the automatic downloader queued takes it over). Callers
+  /// pass valid descriptors only.
+  public func markPending(_ wanted: [DownloadDescriptor], automatic: Bool = false) {
     var list = loadPending()
     for d in wanted {
       if let i = list.firstIndex(where: { $0.episodeId == d.episodeId }) {
         list[i].sha256 = d.sha256
         list[i].failure = nil
+        list[i].automatic = automatic
       } else {
-        list.append(PendingDownload(episodeId: d.episodeId, sha256: d.sha256, failure: nil))
+        list.append(
+          PendingDownload(
+            episodeId: d.episodeId, sha256: d.sha256, failure: nil, automatic: automatic))
       }
     }
     savePending(list)

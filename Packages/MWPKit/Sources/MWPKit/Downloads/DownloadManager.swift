@@ -132,7 +132,8 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
   }
 }
 
-/// Downloads audio in story order, two at a time, and verifies every file before it is playable.
+/// Downloads audio in the order it was asked for, two at a time, and verifies every file before it
+/// is playable.
 ///
 /// Use exactly one instance per process: the background session identifier is process-wide, and
 /// two managers would fight over the same tasks.
@@ -154,7 +155,10 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
       guard allowCellular != oldValue else { return }
       let stale = requeueMismatchedTasks()
       pump()
-      if !stale.isEmpty { Task { await cancelTasks(withIdentifiers: stale) } }
+      Task {
+        await cancelTasks(withIdentifiers: stale)
+        await stopMismatchedAdoptedTasks()
+      }
     }
   }
   /// The connection right now. With `allowCellular` off, nothing starts unless this is `.wifi`;
@@ -180,6 +184,10 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
     var taskId: Int?
     /// Whether its request was allowed to use cellular data; nil until the request is made.
     var cellular: Bool?
+    /// Queued by the automatic downloader (`downloadAutomatically`), not asked for by the user.
+    /// Only these are ever taken back (`reconcileAutomatic`); a user's request for the story
+    /// makes it the user's.
+    var automatic = false
   }
 
   @ObservationIgnored private let files: FileStore
@@ -328,7 +336,46 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
       return records[episode.id].map { shouldRetry($0, episode) } ?? true
     }
     guard !wanted.isEmpty else { return }
-    enqueue(wanted, prioritize: true, request: request)
+    enqueue(wanted, prioritize: true, request: request, automatic: true)
+  }
+
+  /// Takes back what the automatic downloader queued and no longer wants. Only automatic
+  /// downloads are touched; the user's never are, and a story the user has asked for since is
+  /// theirs. Call it on every automatic run, before `downloadAutomatically`.
+  /// - Parameters:
+  ///   - keep: the stories still wanted. Automatic ones queued, or remembered after a failure or a
+  ///     relaunch, that are not in it are dropped (not marked removed: they can be asked for again).
+  ///   - stopRunning: automatic downloads are not allowed now (switched off, Low Power Mode, no
+  ///     room): every automatic download goes, running ones cancelled, whatever `keep` says.
+  ///     Otherwise a running one that left `keep` is left to finish.
+  public func reconcileAutomatic(keeping keep: Set<String>, stopRunning: Bool) async {
+    _ = session
+    let records = await files.pendingDownloads()  // read first: everything below is synchronous
+    func unwanted(_ id: String) -> Bool { stopRunning || !keep.contains(id) }
+    var drop = Set<String>()
+    for item in queue where item.automatic && unwanted(item.descriptor.episodeId) {
+      drop.insert(item.descriptor.episodeId)
+    }
+    for (id, item) in inFlight where item.automatic && stopRunning { drop.insert(id) }
+    for record in records
+    where record.automatic && unwanted(record.episodeId) && inFlight[record.episodeId] == nil {
+      drop.insert(record.episodeId)
+    }
+    guard !drop.isEmpty else { return }
+    persist { [drop] in await $0.clearPending(drop) }  // before a later request writes its own
+    await cancel(drop)
+  }
+
+  /// The bytes the automatic downloads still have to fetch: everything queued, and what is left
+  /// of what is running. What is on its way is not yet out of the disk's free space.
+  public var automaticBytesRemaining: Int64 {
+    var total = queue.filter(\.automatic).reduce(0) { $0 + $1.descriptor.size }
+    for (id, item) in inFlight where item.automatic {
+      var done = 0.0
+      if case .downloading(let progress)? = state[id] { done = progress }
+      total += Int64(Double(item.descriptor.size) * (1 - done))
+    }
+    return total
   }
 
   /// Queues the stories that were asked for and never installed: interrupted by a quit, or
@@ -354,6 +401,8 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
         gone.append(record.episodeId)
         continue
       }
+      // The automatic downloader's: it asks again if the story is still wanted.
+      if record.automatic { continue }
       if shouldRetry(record, episode) { episodes.append(episode) }
     }
     // A removal mark for a story that left the catalog has nothing left to guard.
@@ -402,6 +451,29 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
         return again
       }, at: 0)
     return Set(stale.compactMap(\.taskId))
+  }
+
+  /// Tasks from an earlier launch (their URL is unknown, so they can't be made again here) whose
+  /// request was made under the other cellular setting: stopped. The story is still remembered
+  /// (`pending.json`), so `resumePending` (or, for an automatic one, the automatic downloader)
+  /// fetches it again under the new setting.
+  private func stopMismatchedAdoptedTasks() async {
+    guard let s = _session else { return }
+    var stopped = false
+    for task in await s.allTasks {
+      guard task.state == .running || task.state == .suspended,
+        let d = DownloadDescriptor.decode(task.taskDescription),
+        let item = inFlight[d.episodeId], item.audioPath == nil, item.taskId == task.taskIdentifier,
+        let request = task.originalRequest,
+        request.allowsCellularAccess != allowCellular
+          || request.allowsExpensiveNetworkAccess != allowCellular
+      else { continue }
+      inFlight[d.episodeId] = nil
+      state[d.episodeId] = nil
+      task.cancel()
+      stopped = true
+    }
+    if stopped { pump() }
   }
 
   private func cancelTasks(withIdentifiers ids: Set<Int>) async {
@@ -506,6 +578,7 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
   /// concurrency cap and aren't duplicated. Finished or cancelled tasks are ignored.
   func adoptExistingTasks() async {
     guard let s = _session else { return }
+    let automatic = Set(await files.pendingDownloads().filter(\.automatic).map(\.episodeId))
     for task in await s.allTasks {
       guard task.state == .running || task.state == .suspended,
         let d = DownloadDescriptor.decode(task.taskDescription),
@@ -517,7 +590,8 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
       }
       if case .failed = state[d.episodeId] { continue }
       inFlight[d.episodeId] = Item(
-        descriptor: d, audioPath: nil, taskId: task.taskIdentifier)
+        descriptor: d, audioPath: nil, taskId: task.taskIdentifier,
+        automatic: automatic.contains(d.episodeId))
       state[d.episodeId] = .downloading(0)
       // A task only sits suspended in the instant between creation and resume().
       if task.state == .suspended { task.resume() }
@@ -527,14 +601,16 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
   // MARK: Queueing
 
   /// Serial: each call runs after the previous one, so ordering across collections is stable.
-  private func enqueue(_ episodes: [Episode], prioritize: Bool, request: Int? = nil) {
+  private func enqueue(
+    _ episodes: [Episode], prioritize: Bool, request: Int? = nil, automatic: Bool = false
+  ) {
     _ = session
     let request = request ?? nextRequest()
     let previous = chain
     chain = Task {
       await previous?.value
       await adoption?.value
-      await process(episodes, prioritize: prioritize, request: request)
+      await process(episodes, prioritize: prioritize, request: request, automatic: automatic)
     }
   }
 
@@ -548,9 +624,12 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
     return requestCount
   }
 
-  private func process(_ episodes: [Episode], prioritize: Bool, request: Int) async {
+  private func process(
+    _ episodes: [Episode], prioritize: Bool, request: Int, automatic: Bool
+  ) async {
     var fresh: [Item] = []
     var wanted: [DownloadDescriptor] = []
+    var promoted: [DownloadDescriptor] = []
     var installed: [String] = []
     for episode in episodes {
       let d = DownloadDescriptor(episode)
@@ -567,8 +646,16 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
         installed.append(d.episodeId)
         continue
       }
+      if inFlight[d.episodeId]?.automatic == true, !automatic {
+        inFlight[d.episodeId]?.automatic = false  // the user asked for it: it is theirs now
+        promoted.append(d)
+      }
       if inFlight[d.episodeId] != nil { continue }
       if let queued = queue.firstIndex(where: { $0.descriptor.episodeId == d.episodeId }) {
+        if queue[queued].automatic, !automatic {
+          queue[queued].automatic = false
+          promoted.append(d)
+        }
         // Already waiting: for the collection being played, move it up with the rest.
         if prioritize { fresh.append(queue.remove(at: queued)) }
         continue
@@ -577,13 +664,17 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
       retried.remove(d.episodeId)
       state[d.episodeId] = .queued
       wanted.append(d)
-      fresh.append(Item(descriptor: d, audioPath: episode.audioPath))
+      fresh.append(Item(descriptor: d, audioPath: episode.audioPath, automatic: automatic))
     }
     // The awaits above may have let a removal in for a story accepted earlier in the loop.
     fresh.removeAll { removedSince(request, $0.descriptor.episodeId) }
     wanted.removeAll { removedSince(request, $0.episodeId) }
     installed.removeAll { removedSince(request, $0) }
-    if !wanted.isEmpty { persist { [wanted] in await $0.markPending(wanted) } }
+    promoted.removeAll { removedSince(request, $0.episodeId) }
+    if !promoted.isEmpty { persist { [promoted] in await $0.markPending(promoted) } }
+    if !wanted.isEmpty {
+      persist { [wanted] in await $0.markPending(wanted, automatic: automatic) }
+    }
     if !installed.isEmpty { persist { [installed] in await $0.clearPending(installed) } }
     if prioritize {
       queue.insert(contentsOf: fresh, at: 0)
@@ -624,6 +715,9 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
     var request = URLRequest(url: ep.url(for: audioPath))
     request.allowsCellularAccess = allowCellular
     request.allowsExpensiveNetworkAccess = allowCellular  // a Personal Hotspot is cellular too
+    // Nobody is waiting for an automatic download: Low Data Mode (and a constrained Wi-Fi) is
+    // respected. A story the user asked for goes through.
+    if item.automatic { request.allowsConstrainedNetworkAccess = false }
     let task = session.downloadTask(with: request)
     task.taskDescription = item.descriptor.json
     inFlight[id]?.taskId = task.taskIdentifier

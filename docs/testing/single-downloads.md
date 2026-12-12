@@ -51,7 +51,8 @@ this file open").
   `NetworkReachability`, which assumes offline until the first path update (a moment after launch).
   Downloads already running when the connection changes are left to URLSession. Turning "Allow
   cellular" on or off stops a running download made under the other setting and queues it again
-  under the new one (a download picked up from an earlier launch can't be, and keeps its request).
+  under the new one (a download picked up from an earlier launch can't be made again here: it is stopped, and
+  fetched again from `pending.json` by `resumePending`, or by the automatic downloader).
 
 ## On a device
 

@@ -11,6 +11,10 @@ import Observation
   func downloadAutomatically(episodes: [Episode]) async
   /// Whether the user removed this story on purpose and has not asked for it since.
   func isRemovedByUser(_ id: String) -> Bool
+  /// Takes back automatic downloads that are no longer wanted (`DownloadManager.reconcileAutomatic`).
+  func reconcileAutomatic(keeping keep: Set<String>, stopRunning: Bool) async
+  /// Bytes the automatic downloads still have to fetch, queued and running.
+  var automaticBytesRemaining: Int64 { get }
 }
 
 /// Free and total bytes on the volume the audio lives on.
@@ -23,15 +27,29 @@ public struct VolumeSpace: Sendable, Equatable {
     self.total = total
   }
 
-  /// The volume `url` is on; nil when the system won't say. `available` counts what the system
-  /// would free for important use (purgeable caches), as its own storage screen does.
-  public static func read(at url: URL) -> VolumeSpace? {
-    guard
-      let values = try? url.resourceValues(forKeys: [
-        .volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey,
-      ]),
-      let available = values.volumeAvailableCapacityForImportantUsage,
-      let total = values.volumeTotalCapacity
+  /// What `available` counts, beyond what is free outright.
+  public enum Purpose: Sendable {
+    /// Plus what the system would purge for something the user asked for (a story that has to
+    /// be stored now).
+    case important
+    /// Plus what it would purge for something nobody is waiting for (a download in the
+    /// background): the system's own rule for such work, which leaves the user's room alone.
+    case opportunistic
+  }
+
+  /// The volume `url` is on; nil when the system won't say.
+  public static func read(at url: URL, for purpose: Purpose) -> VolumeSpace? {
+    let key: URLResourceKey =
+      switch purpose {
+      case .important: .volumeAvailableCapacityForImportantUsageKey
+      case .opportunistic: .volumeAvailableCapacityForOpportunisticUsageKey
+      }
+    guard let values = try? url.resourceValues(forKeys: [key, .volumeTotalCapacityKey]),
+      let total = values.volumeTotalCapacity,
+      let available =
+        purpose == .important
+        ? values.volumeAvailableCapacityForImportantUsage
+        : values.volumeAvailableCapacityForOpportunisticUsage
     else { return nil }
     return VolumeSpace(available: available, total: Int64(total))
   }
@@ -138,6 +156,12 @@ public enum AutoDownloadStatus: Sendable, Equatable {
     requestRun()
   }
 
+  /// The profiles and places on this device are about to change under a sync (pairing pulls the
+  /// family's history, page by page): runs wait for the next one to finish, as before the first.
+  public func syncStarting() {
+    syncSettled = false
+  }
+
   /// Runs in the background (see `run`).
   public func requestRun() {
     requested += 1
@@ -166,6 +190,7 @@ public enum AutoDownloadStatus: Sendable, Equatable {
 
   private func runOnce() async {
     guard isEnabled else {
+      await queue.reconcileAutomatic(keeping: [], stopRunning: true)
       status = .off
       return
     }
@@ -193,31 +218,39 @@ public enum AutoDownloadStatus: Sendable, Equatable {
       index: index, profiles: readable, places: places, window: window)
 
     var missing: [Episode] = []
-    var needed: Int64 = 0
+    var unqueued: Int64 = 0
     for id in plan {
       guard let episode = index.episode(id), !queue.isRemovedByUser(id) else { continue }
       if await files.localURL(for: episode) != nil { continue }
       missing.append(episode)
       switch queue.state[id] {
-      case .queued?, .downloading?: break  // already on its way: its room is being taken
-      default: needed += episode.sizeBytes
+      case .queued?, .downloading?: break  // already on its way: counted with the backlog below
+      default: unqueued += episode.sizeBytes
       }
     }
     guard isEnabled else {  // switched off while the plan was read
+      await queue.reconcileAutomatic(keeping: [], stopRunning: true)
       status = .off
       return
     }
+    guard !isLowPowerMode() else {
+      await queue.reconcileAutomatic(keeping: [], stopRunning: true)
+      status = missing.isEmpty ? .ready : .lowPowerMode
+      return
+    }
+    // What is no longer in the plan goes first, so what is still to come is what the plan needs.
+    await queue.reconcileAutomatic(keeping: Set(plan), stopRunning: false)
     guard !missing.isEmpty else {
       status = .ready
       return
     }
-    guard !isLowPowerMode() else {
-      status = .lowPowerMode
-      return
-    }
+    // Room for everything the automatic downloads still have to fetch: what is queued or running
+    // has not taken its space yet.
+    let needed = unqueued + queue.automaticBytesRemaining
     guard let space = space(),
       AutoDownloadSpace.hasRoom(needing: needed, available: space.available, total: space.total)
     else {
+      await queue.reconcileAutomatic(keeping: [], stopRunning: true)
       status = .notEnoughSpace
       return
     }

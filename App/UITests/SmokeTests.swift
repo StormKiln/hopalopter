@@ -357,6 +357,14 @@ final class SmokeTests: XCTestCase {
     // subtitle is `inkSoft`), and MWPKit's ContrastTests measure ink and inkSoft at 4.5:1 or
     // better on every surface. The audit averages the element's frame, gradient and blur included.
     "Search": ["Tests \u{00B7} Season 1 \u{00B7} Story 2"],
+    // The window control's heading on Family -> Downloads: `ink` on the card's surface (4.5:1 or
+    // better in ContrastTests). It passed 4 of 4 runs of the test alone and failed 2 of 2 inside
+    // the full SmokeTests run; the element screenshot of both failures shows dark green text on
+    // the near-white card, with nothing behind it.
+    // The first collection's count line sits at the floating tab bar's blurred edge when the page
+    // is scrolled to it (the screenshot shows the text half under the bar), the same effect as
+    // the Collection rows noted under `audit`; it is `inkSoft` on the card.
+    "Family downloads": ["Stories ready for each listener", "0 of 5 stories downloaded"],
   ]
 
   /// Runs the accessibility audit; any issue fails unless it is a known false positive:
@@ -1368,6 +1376,20 @@ final class SmokeTests: XCTestCase {
     let clock = elapsed.label.replacingOccurrences(of: "Elapsed ", with: "")
     let parts = clock.split(separator: ":").compactMap { Int($0) }
     return parts.reduce(0) { $0 * 60 + $1 }
+  }
+
+  /// Family's Downloads card, unlocked and with the low-space reason showing: "Keep the next
+  /// stories ready", its number buttons and the status line.
+  func testFamilyDownloadsAccessibilityAudit() throws {
+    let app = launch(["-StartScreen", "family", "-GrownUp", "-LowDiskSpace"])
+    chooseListeners(app)
+    XCTAssertTrue(app.staticTexts["Not enough free space"].waitForExistence(timeout: 15))
+    // A drag does not scroll this page under test; a tap on a line of text brings it on screen.
+    app.staticTexts["0 of 5 stories downloaded"].tap()
+    XCTAssertTrue(
+      app.buttons["downloads.window.3"].isHittable, "the Downloads card is not on screen")
+    Thread.sleep(forTimeInterval: 1.5)  // the scroll has settled: the audit samples the screen
+    try audit(app, "Family downloads")
   }
 
   func testAccessibilityAudits() throws {

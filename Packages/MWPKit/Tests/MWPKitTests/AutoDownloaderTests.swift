@@ -11,7 +11,20 @@ import Testing
   private(set) var requests: [[String]] = []
   func downloadAutomatically(episodes: [Episode]) async { requests.append(episodes.map(\.id)) }
   func isRemovedByUser(_ id: String) -> Bool { removed.contains(id) }
-  func clearRequests() { requests = [] }
+  func clearRequests() {
+    requests = []
+    reconciles = []
+  }
+  struct Reconcile: Equatable {
+    var keep: Set<String>
+    var stopRunning: Bool
+  }
+  private(set) var reconciles: [Reconcile] = []
+  var backlog: Int64 = 0
+  var automaticBytesRemaining: Int64 { backlog }
+  func reconcileAutomatic(keeping keep: Set<String>, stopRunning: Bool) async {
+    reconciles.append(Reconcile(keep: keep, stopRunning: stopRunning))
+  }
   /// Every story asked for, in the order asked.
   var asked: [String] { requests.flatMap { $0 } }
 }
@@ -352,6 +365,70 @@ final class FlakyStore: FamilyStore, @unchecked Sendable {
     s.env.space = VolumeSpace(available: 1, total: 8 * Self.gb)
     await s.downloader.run()
     #expect(s.downloader.status == .ready)
+  }
+
+  // MARK: Taking back what is no longer wanted
+
+  @Test func everyRunFirstDropsWhatIsNoLongerInThePlan() async throws {
+    let s = try await make()
+    try await place(s, "ivy", on: "s05")
+    await s.downloader.run()
+    #expect(s.queue.reconciles == [.init(keep: ["s05", "s06", "s07"], stopRunning: false)])
+  }
+
+  @Test func switchingOffTakesBackEverythingAutomaticAtOnce() async throws {
+    let s = try await make()
+    s.downloader.isEnabled = false
+    try await waitUntil("a run") { !s.downloader.isBusy }
+    #expect(s.queue.reconciles.last == .init(keep: [], stopRunning: true))
+    #expect(s.queue.requests.isEmpty)
+  }
+
+  @Test func lowPowerModeTakesBackEverythingAutomatic() async throws {
+    let s = try await make()
+    s.env.lowPower = true
+    await s.downloader.run()
+    #expect(s.queue.reconciles.last == .init(keep: [], stopRunning: true))
+    #expect(s.downloader.status == .lowPowerMode)
+  }
+
+  @Test func notEnoughSpaceTakesBackEverythingAutomatic() async throws {
+    let s = try await make()
+    s.env.space = VolumeSpace(available: Self.gb, total: 8 * Self.gb)
+    await s.downloader.run()
+    #expect(s.queue.reconciles.last == .init(keep: [], stopRunning: true))
+    #expect(s.downloader.status == .notEnoughSpace)
+  }
+
+  @Test func whatIsStillQueuedCountsAgainstTheSpace() async throws {
+    let s = try await make()
+    // Three stories of 10 MB are wanted and none is on its way yet: room for 30 MB.
+    s.env.space = VolumeSpace(available: Self.gb + 45 * Self.mb, total: 8 * Self.gb)
+    await s.downloader.run()
+    #expect(s.queue.requests.count == 1)
+
+    // 20 MB more is already queued or running: 50 MB in all does not fit.
+    s.queue.clearRequests()
+    s.queue.backlog = 20 * Self.mb
+    await s.downloader.run()
+    #expect(s.queue.requests.isEmpty)
+    #expect(s.downloader.status == .notEnoughSpace)
+  }
+
+  // MARK: The sync gate closes again
+
+  @Test func aSyncThatIsStartingClosesTheGateUntilItHasFinished() async throws {
+    let s = try await make()
+    s.downloader.syncStarting()  // pairing: the family's history is on its way
+    try await place(s, "ivy", on: "s05")
+    await s.downloader.run()
+    s.downloader.requestRun()
+    try await waitUntil("the request") { !s.downloader.isBusy }
+    #expect(s.queue.requests.isEmpty)
+
+    s.downloader.syncFinished()
+    try await waitUntil("a run") { !s.queue.requests.isEmpty }
+    #expect(s.queue.requests == [["s05", "s06", "s07"]])
   }
 
   // MARK: Removed stories

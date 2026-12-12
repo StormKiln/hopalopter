@@ -250,6 +250,7 @@ private struct DownloadsSection: View {
       VStack(alignment: .leading, spacing: 8) {
         Text("Stories ready for each listener")
           .font(.sans(17, .semibold)).foregroundStyle(palette.ink)
+          .accessibilityAddTraits(.isHeader)
         HStack(spacing: 8) {
           ForEach(Array(AutoDownloader.windowRange), id: \.self) { n in
             let selected = auto.window == n
@@ -281,6 +282,7 @@ private struct DownloadsSection: View {
       .padding(.horizontal, 16)
       .padding(.vertical, 12)
       .disabled(!unlocked)
+      .opacity(unlocked ? 1 : 0.5)
     }
     if let reason = Self.reason(for: auto.status) {
       divider
