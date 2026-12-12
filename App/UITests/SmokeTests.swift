@@ -486,7 +486,8 @@ final class SmokeTests: XCTestCase {
     let collection = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test Tales'"))
       .firstMatch
     XCTAssertTrue(collection.waitForExistence(timeout: 10))
-    XCTAssertFalse(element(app, "home.favourites.play").exists, "Play favourites shows with no hearts")
+    XCTAssertFalse(
+      element(app, "home.favourites.play").exists, "Play favourites shows with no hearts")
     collection.tap()
     for id in ["tests-s1-e03", "tests-s1-e02"] {
       let heart = app.buttons["story.heart.\(id)"]

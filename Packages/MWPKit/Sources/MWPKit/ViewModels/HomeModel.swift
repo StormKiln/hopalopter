@@ -45,20 +45,13 @@ public struct CollectionTile: Sendable, Equatable, Identifiable {
   public var artworkURL: URL?
 }
 
-/// What the "Play favourites" button shows and says, when it is shown at all.
+/// What the "Play favourites" button says, when it is shown at all (see
+/// `HomeModel.playFavouritesButton`).
 public struct PlayFavouritesButton: Sendable, Equatable {
-  /// What a tap with nobody selected says: the same words as playing a story with nobody selected
-  /// (`PlaybackEngine.noListenersMessage`; a test keeps the two equal).
-  public static let needsListenersMessage = "Tap who's listening first."
-
   /// Whether a tap plays the list shuffled (the shuffle toggle is on).
   public var isShuffled: Bool
-  /// False when nobody is selected: there is no one to play it for.
-  public var isEnabled: Bool
   /// For VoiceOver: "Play favourites, in order" or "Play favourites, shuffled".
   public var label: String
-  /// Why it is disabled; nil while it is enabled.
-  public var hint: String?
 }
 
 /// What a tap on "Play favourites" did.
@@ -119,7 +112,7 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
   public init(
     catalog: CatalogStore, engine: PlaybackEngine, store: any FamilyStore,
     profiles: ProfileService, favourites: FavouritesService, selection: ListenerSelection,
-    defaults: UserDefaults = .standard, calendar: Calendar = .current,
+    defaults: UserDefaults, calendar: Calendar = .current,
     clock: any WallClock = SystemClock()
   ) {
     self.catalog = catalog
@@ -196,16 +189,14 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
   // MARK: Play favourites
 
   /// The "Play favourites" button on the Favourites row and "See all"; nil when it isn't shown:
-  /// no favourites (which includes nobody selected), or a Cast session.
+  /// no favourites (which includes nobody selected, as for the row itself), or a Cast session.
   public var playFavouritesButton: PlayFavouritesButton? {
     guard !isCasting(), let index = catalog.index, !favouriteEpisodes(index).isEmpty else {
       return nil
     }
-    let enabled = !selection.selectedIds.isEmpty
     return PlayFavouritesButton(
-      isShuffled: shuffleFavourites, isEnabled: enabled,
-      label: shuffleFavourites ? "Play favourites, shuffled" : "Play favourites, in order",
-      hint: enabled ? nil : PlayFavouritesButton.needsListenersMessage)
+      isShuffled: shuffleFavourites,
+      label: shuffleFavourites ? "Play favourites, shuffled" : "Play favourites, in order")
   }
 
   public func setShuffleFavourites(_ on: Bool) {
@@ -233,8 +224,10 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
     guard !ids.isEmpty else { return .hidden }
     let now = clock.now()
     if isStartingFavourites { return .ignored }
-    if let last = favouritesStartedAt, now.timeIntervalSince(last) < Self.doubleTapWindow {
-      return .ignored
+    // A clock that was set back makes the interval negative: that is not a double tap.
+    if let last = favouritesStartedAt {
+      let elapsed = now.timeIntervalSince(last)
+      if elapsed >= 0, elapsed < Self.doubleTapWindow { return .ignored }
     }
     favouritesStartedAt = now
     isStartingFavourites = true

@@ -6,9 +6,9 @@ the end of the list, offline, the sleep timer) are in [play-list.md](play-list.m
 checks the button, the shuffle toggle and what the unit and UI tests can't: real audio, VoiceOver
 and a real speaker.
 
-Unit tests: `PlayFavouritesTests` (MWPKit: the list the button builds, the hidden, disabled and
-double-tap guards, the shuffle choice kept per device) and `PlayListTests`/`PlaybackListTests`
-(the engine side). UI tests: `SmokeTests.testPlayFavouritesPlaysTheFirstFavouriteInLibraryOrder`,
+Unit tests: `PlayFavouritesTests` (MWPKit: the list the button builds, the hidden and double-tap
+guards, the stale tap with nobody selected, the shuffle choice kept per device) and
+`PlayListTests`/`PlaybackListTests` (the engine side). UI tests: `SmokeTests.testPlayFavouritesPlaysTheFirstFavouriteInLibraryOrder`,
 `testLargeDynamicTypeKeepsTheNowPlayingHeartHittable` (reachable at the largest text size). The
 accessibility audit is not run on Home with a Favourites row: it flags the row's existing texts
 too (a changing "Dynamic Type font sizes are partially unsupported" or "Contrast failed" on
@@ -21,8 +21,8 @@ Run it on a real iPhone before a TestFlight build that touches favourites or pla
 
 - The button and the **Shuffle** toggle sit under the "Favourites" heading on Home and under the
   title on "See all". They are not there when the selected listeners have no favourites, and not
-  while a Cast session exists (connected, reconnecting or ending): a favourites list is not yet
-  followed on a speaker after the app relaunches (#59). Casting a list that was started on the
+  while a Cast session exists (connected, reconnecting or ending). That is a stopgap until #59
+  keeps a list across a relaunch with no sleep-timer run. Casting a list that was started on the
   phone still works (step 13 of [cast.md](cast.md)); only the button is hidden.
 - Shuffle is **off** (in order) on first use and is remembered on this device, also after a
   relaunch. Each tap on Play favourites with it on shuffles again; the order then holds for that
@@ -32,9 +32,9 @@ Run it on a real iPhone before a TestFlight build that touches favourites or pla
   later ones start at 0:00. After the last story playback stops; it does not repeat or go on into
   the library.
 - Two quick taps start one run (the second is ignored for a moment after the first).
-- Nobody selected: the Favourites row is not shown, so neither is the button. If the last listener
-  is taken off just as the button is tapped, nothing starts and "Who's listening?" opens, as for
-  a story.
+- Nobody selected: the Favourites row is not shown, so neither is the button (there is no
+  disabled button). If the last listener is taken off just as the button is tapped, nothing starts
+  and "Who's listening?" opens, as for a story.
 
 ## Steps and expected results
 

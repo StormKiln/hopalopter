@@ -50,16 +50,13 @@ struct PlayFavouritesControls: View {
       .contentShape(Capsule())
     }
     .buttonStyle(SquishButtonStyle())
-    .disabled(!button.isEnabled)
-    .opacity(button.isEnabled ? 1 : 0.4)
     .accessibilityLabel(button.label)
-    .accessibilityHint(button.hint ?? "")
     .accessibilityIdentifier("\(identifierPrefix).play")
   }
 
   private func shuffle(_ button: PlayFavouritesButton) -> some View {
     Button {
-      app.home.setShuffleFavourites(!button.isShuffled)
+      app.home.setShuffleFavourites(!app.home.shuffleFavourites)
     } label: {
       HStack(spacing: 8) {
         Image(systemName: "shuffle")

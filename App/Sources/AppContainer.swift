@@ -239,7 +239,7 @@ import os
     who = WhoListeningModel(profiles: profiles, selection: selection)
     home = HomeModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, favourites: favourites,
-      selection: selection)
+      selection: selection, defaults: defaults)
     search = SearchModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
     voice = VoiceSearchModel(
@@ -663,6 +663,7 @@ import os
   /// does.
   func playFavourites() async {
     guard !isPairing else { return }
+    if !selection.selectedIds.isEmpty { holdEmptySelection = false }  // as `play(_:)`
     let outcome = await home.playFavourites { [audio] ids, shuffled, listeners in
       await audio.play(list: ids, shuffled: shuffled, listeners: listeners)
     }

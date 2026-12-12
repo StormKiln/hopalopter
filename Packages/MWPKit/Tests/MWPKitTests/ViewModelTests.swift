@@ -474,7 +474,8 @@ private actor HeldListenStore: FamilyStore {
     let store = HeldListenStore(h.store)
     let m = HomeModel(
       catalog: h.catalog, engine: h.engine, store: store, profiles: h.service,
-      favourites: h.favourites, selection: h.selection, calendar: utc, clock: at(12))
+      favourites: h.favourites, selection: h.selection, defaults: h.defaults, calendar: utc,
+      clock: at(12))
     await overlapRefreshes(h, store) { await m.refresh() }
     #expect(m.heardMost.map(\.id) == ["l1-13"])
   }
@@ -2182,8 +2183,6 @@ private final class StepClock: WallClock, @unchecked Sendable {
     let (_, m) = try await rig()
     let button = try #require(m.playFavouritesButton)
     #expect(button.label == "Play favourites, in order")
-    #expect(button.isEnabled)
-    #expect(button.hint == nil)
     m.setShuffleFavourites(true)
     #expect(m.playFavouritesButton?.label == "Play favourites, shuffled")
     m.setShuffleFavourites(false)
@@ -2266,14 +2265,16 @@ private final class StepClock: WallClock, @unchecked Sendable {
 
   // MARK: Guards
 
-  @Test func nobodySelectedStartsNothingAndAsksWhoIsListening() async throws {
+  /// The button is hidden with nobody selected (so is the Favourites row); this is a tap that
+  /// was already on its way when the last listener was taken off.
+  @Test func aStaleTapWithNobodySelectedStartsNothingAndAsksWhoIsListening() async throws {
     let (h, m) = try await rig()
+    #expect(m.playFavouritesButton != nil)
     await h.select(ivy)  // Ivy off: nobody is selected
+    #expect(m.playFavouritesButton == nil)
     let recorder = StartRecorder()
     #expect(await m.playFavourites(using: recorder.record) == .needsListeners)
     #expect(recorder.calls.isEmpty)
-    #expect(PlayFavouritesButton.needsListenersMessage == "Tap who's listening first.")
-    #expect(PlayFavouritesButton.needsListenersMessage == PlaybackEngine.noListenersMessage)
   }
 
   @Test func castingStartsNothing() async throws {
@@ -2304,6 +2305,34 @@ private final class StepClock: WallClock, @unchecked Sendable {
     #expect(await m.playFavourites(using: recorder.record) == .ignored)
     #expect(recorder.calls.count == 1)
     clock.advance(2)  // a deliberate tap later is a new run
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    #expect(recorder.calls.count == 2)
+  }
+
+  @Test func aTapExactlyOneSecondAfterTheFirstStartsANewRun() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    let clock = StepClock()
+    let m = h.home(clock: clock)
+    let recorder = StartRecorder()
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    clock.advance(0.999)
+    #expect(await m.playFavourites(using: recorder.record) == .ignored)
+    clock.advance(0.001)  // exactly one second after the first tap
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    #expect(recorder.calls.count == 2)
+  }
+
+  @Test func aClockThatStepsBackDoesNotBlockTheNextTap() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.favourites.set(true, episodeId: "l1-12", for: [ivy])
+    let clock = StepClock()
+    let m = h.home(clock: clock)
+    let recorder = StartRecorder()
+    #expect(await m.playFavourites(using: recorder.record) == .started)
+    clock.advance(-3600)  // an hour back: a time change, or the clock being set
     #expect(await m.playFavourites(using: recorder.record) == .started)
     #expect(recorder.calls.count == 2)
   }
