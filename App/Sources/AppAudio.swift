@@ -39,10 +39,12 @@ import UIKit
   // MARK: Commands (all refuse while pairing, then activate the session first; while casting
   // the session stays inactive, see `AudioSessionController.activate`)
 
-  func play(episodeId: String, listeners: [String], reason: StartReason) async {
-    guard !isPairing() else { return }
+  /// False when nothing was started: pairing, or the start was cancelled while held for Cast.
+  @discardableResult
+  func play(episodeId: String, listeners: [String], reason: StartReason) async -> Bool {
+    guard !isPairing() else { return false }
     await session.activate()
-    await engine.play(episodeId: episodeId, listeners: listeners, reason: reason)
+    return await engine.play(episodeId: episodeId, listeners: listeners, reason: reason)
   }
 
   /// Plays `episodeIds` in that order, or shuffled once, and stops after the last (the engine's

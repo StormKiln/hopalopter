@@ -664,14 +664,17 @@ import os
   // MARK: Playback
 
   /// Plays for the selected listeners; with nobody selected, asks who's listening instead.
-  func play(_ episodeId: String, reason: StartReason = .userSelected) async {
-    guard !isPairing else { return }
+  /// False when nothing was started (pairing, nobody selected, or cancelled while held for Cast).
+  @discardableResult
+  func play(_ episodeId: String, reason: StartReason = .userSelected) async -> Bool {
+    guard !isPairing else { return false }
     guard !selection.selectedIds.isEmpty else {
       needsWhoListening = true
-      return
+      return false
     }
     holdEmptySelection = false
-    await audio.play(episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
+    return await audio.play(
+      episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
   }
 
   /// Play favourites: the selected listeners' hearts in library order, or shuffled once when the
@@ -683,6 +686,18 @@ import os
     let outcome = await home.playFavourites { [audio] ids, shuffled, listeners in
       await audio.play(list: ids, shuffled: shuffled, listeners: listeners)
     }
+    if outcome == .needsListeners { needsWhoListening = true }
+  }
+
+  /// Start bedtime: the Continue story and a sleep timer of the Bedtime count (see
+  /// `HomeModel.startBedtime`). Plays through `play(_:)`, so Cast and the offline message are the
+  /// ordinary ones. With nobody selected it asks who's listening, as a story does.
+  func startBedtime() async {
+    guard !isPairing else { return }
+    if !selection.selectedIds.isEmpty { holdEmptySelection = false }  // as `play(_:)`
+    let outcome = await home.startBedtime(
+      play: { [self] id in await play(id) },
+      setTimer: { [audio] mode in audio.setSleepTimer(mode) })
     if outcome == .needsListeners { needsWhoListening = true }
   }
 

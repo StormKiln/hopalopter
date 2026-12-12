@@ -429,6 +429,7 @@ private struct ExtrasRow: View {
       }
       .accessibilityLabel("Sleep timer")
       .accessibilityValue(np.sleepIsActive ? np.sleepLabel : "Off")
+      .accessibilityIdentifier("nowplaying.sleep")
 
       Menu {
         Picker("Speed", selection: rateBinding) {

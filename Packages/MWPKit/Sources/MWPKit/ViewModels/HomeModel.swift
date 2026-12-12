@@ -66,6 +66,35 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
   case ignored
 }
 
+/// What the "Start bedtime" button on Home says (see `HomeModel.startBedtimeButton`).
+public struct StartBedtimeButton: Sendable, Equatable {
+  /// False with nobody selected: the button is shown but cannot be tapped.
+  public var isEnabled: Bool
+  /// How many stories a tap sets the sleep timer to.
+  public var stories: Int
+  /// For VoiceOver: "Start bedtime".
+  public var label: String
+  /// "2 stories": under the label.
+  public var detail: String
+  /// For VoiceOver: what a tap does, or (disabled) what to do first.
+  public var hint: String
+}
+
+/// What a tap on "Start bedtime" did.
+public enum StartBedtimeOutcome: Sendable, Equatable {
+  /// The story is playing and the sleep timer is set to the count.
+  case started
+  /// Nobody is selected: nothing was started; the app asks who's listening, as for a story.
+  case needsListeners
+  /// The catalog has no story to play.
+  case nothingToPlay
+  /// The story did not start (offline and not downloaded, a failed load, or the tap was
+  /// superseded). The player has said why, and the sleep timer is untouched.
+  case notStarted
+  /// A run was started a moment ago, or is still starting: this tap is the second of a double tap.
+  case ignored
+}
+
 /// Home tab. Values are loaded by `refresh()` (they need store reads); the greeting is
 /// computed from the injected clock.
 ///
@@ -82,6 +111,11 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
   public static let shuffleFavouritesKey = "mwp.favourites.shuffle"
   /// A second tap on "Play favourites" this soon after the first is the same double tap.
   static let doubleTapWindow: TimeInterval = 1
+  /// Where the number of stories "Start bedtime" sets is kept (per device, in `UserDefaults`).
+  public static let bedtimeStoriesKey = "mwp.bedtime.stories"
+  /// The counts the Bedtime sheet offers.
+  public static let bedtimeStoryRange = 1...5
+  public static let defaultBedtimeStories = 2
 
   public private(set) var continueCard: ContinueCard?
   public private(set) var upNext: [StoryTile] = []
@@ -92,6 +126,10 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
   /// The shuffle toggle next to "Play favourites": off (in order) until the person turns it on,
   /// and kept on this device. Change it with `setShuffleFavourites(_:)`.
   public private(set) var shuffleFavourites: Bool
+  /// How many stories "Start bedtime" plays before stopping: 2 until the person changes it in the
+  /// Bedtime sheet, then kept on this device (never synced). Change it with
+  /// `setBedtimeStories(_:)`.
+  public private(set) var bedtimeStories: Int
 
   @ObservationIgnored private let catalog: CatalogStore
   @ObservationIgnored private let engine: PlaybackEngine
@@ -105,6 +143,9 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
   /// When "Play favourites" last started a run, and whether one is still starting.
   @ObservationIgnored private var favouritesStartedAt: Date?
   @ObservationIgnored private var isStartingFavourites = false
+  /// The same, for "Start bedtime".
+  @ObservationIgnored private var bedtimeStartedAt: Date?
+  @ObservationIgnored private var isStartingBedtime = false
 
   public init(
     catalog: CatalogStore, engine: PlaybackEngine, store: any FamilyStore,
@@ -120,6 +161,10 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
     self.selection = selection
     self.defaults = defaults
     shuffleFavourites = defaults.bool(forKey: Self.shuffleFavouritesKey)
+    let stored = defaults.object(forKey: Self.bedtimeStoriesKey) as? Int
+    bedtimeStories =
+      stored.flatMap { Self.bedtimeStoryRange.contains($0) ? $0 : nil }
+      ?? Self.defaultBedtimeStories
     self.calendar = calendar
     self.clock = clock
   }
@@ -228,6 +273,82 @@ public enum PlayFavouritesOutcome: Sendable, Equatable {
     isStartingFavourites = true
     defer { isStartingFavourites = false }
     await start(ids, shuffleFavourites, listeners)
+    return .started
+  }
+
+  // MARK: Start bedtime
+
+  /// The "Start bedtime" button beside the Continue card; nil when the catalog has no story to
+  /// start. With nobody selected it is there but disabled, and its hint says what to do first.
+  public var startBedtimeButton: StartBedtimeButton? {
+    guard let index = catalog.index, let title = continueCard?.title ?? firstStory(index)?.title
+    else { return nil }
+    let detail = bedtimeStories == 1 ? "1 story" : "\(bedtimeStories) stories"
+    let canStart = !selection.selectedIds.isEmpty
+    return StartBedtimeButton(
+      isEnabled: canStart, stories: bedtimeStories, label: "Start bedtime", detail: detail,
+      hint: canStart
+        ? "Plays \(title), then stops after \(detail)." : "Choose who is listening first")
+  }
+
+  /// Clamped to `bedtimeStoryRange`.
+  public func setBedtimeStories(_ n: Int) {
+    let clamped = min(max(n, Self.bedtimeStoryRange.lowerBound), Self.bedtimeStoryRange.upperBound)
+    bedtimeStories = clamped
+    defaults.set(clamped, forKey: Self.bedtimeStoriesKey)
+  }
+
+  /// With no history yet: the very first story (first season of the first collection), which the
+  /// Continue card invites and Start bedtime plays. Nil with no catalog or no story in it.
+  public var firstStoryId: String? { catalog.index.flatMap(firstStory)?.id }
+
+  private func firstStory(_ index: CatalogIndex) -> Episode? {
+    guard let collection = index.collections.first,
+      let season = index.seasons(inCollection: collection.id).first
+    else { return nil }
+    return index.episodes(inSeason: season.id).first
+  }
+
+  /// Plays the listeners' Continue story (else the first story of the first collection) with
+  /// `play` (true when the start ran), then sets the sleep timer to `bedtimeStories` stories with `setTimer`, so the story
+  /// that is playing is story 1. Nothing else: no dimming or locking. `play` is the app's
+  /// ordinary play-a-story command, so Cast (a held command, a rejoined speaker, the queue on the
+  /// speaker) and the offline message are the engine's own.
+  ///
+  /// The timer is set only once the story is loaded and nothing failed, so a story that could not
+  /// start leaves nothing armed. A run already on is turned off first, so its count never
+  /// carries into this one. A tap is ignored while the last one is still starting and for a
+  /// moment after it starts, so a double tap starts one run.
+  @discardableResult
+  public func startBedtime(
+    play: @MainActor (_ episodeId: String) async -> Bool,
+    setTimer: @MainActor (SleepTimerMode) -> Void
+  ) async -> StartBedtimeOutcome {
+    guard let index = catalog.index else { return .nothingToPlay }
+    // Nobody selected is checked first, as for Play favourites: a stale tap must say so.
+    guard !selection.selectedIds.isEmpty else { return .needsListeners }
+    let now = clock.now()
+    if isStartingBedtime { return .ignored }
+    if let last = bedtimeStartedAt {
+      let elapsed = now.timeIntervalSince(last)
+      if elapsed >= 0, elapsed < Self.doubleTapWindow { return .ignored }
+    }
+    bedtimeStartedAt = now
+    isStartingBedtime = true
+    defer { isStartingBedtime = false }
+    guard let id = await engine.continueTarget()?.episode.id ?? firstStory(index)?.id else {
+      return .nothingToPlay
+    }
+    let errors = engine.errorCount
+    // The story already playing carries on from where it is.
+    // `play` says whether the start ran: a start cancelled while held for the Cast session
+    // (a pause, or a later play) did not, even when this story is the one still loaded.
+    if !(engine.isPlaying && engine.current?.id == id), !(await play(id)) { return .notStarted }
+    guard engine.current?.id == id, engine.isLoaded, engine.errorCount == errors else {
+      return .notStarted
+    }
+    if case .stories = engine.sleepTimer.mode { setTimer(.off) }
+    setTimer(.stories(bedtimeStories))
     return .started
   }
 

@@ -757,6 +757,66 @@ import Testing
     #expect(rig.remote.queues.count == 2)
   }
 
+  /// Home's "Start bedtime" for listener `a`, whose Continue story is the one the rig casts.
+  func bedtimeHome(_ rig: Rig) throws -> HomeModel {
+    let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+    let selection = ListenerSelection(defaults: defaults)
+    selection.toggle(a)
+    return HomeModel(
+      catalog: rig.h.catalog, engine: rig.h.engine, store: rig.h.store,
+      profiles: ProfileService(
+        store: rig.h.store, outbox: rig.h.outbox, deviceId: "dev", clock: TickingClock()),
+      favourites: FavouritesService(
+        store: rig.h.store, outbox: rig.h.outbox, deviceId: "dev", clock: TickingClock()),
+      selection: selection, defaults: defaults)
+  }
+
+  /// Start bedtime while the lost session is being joined again: the tap is held, and once the
+  /// speaker is back the story plays there and the timer is set.
+  @Test func startBedtimeHeldForTheSessionPlaysOnTheSpeakerAndThenSetsTheTimer() async throws {
+    let rig = try await casting()
+    await lose(rig)
+    let home = try bedtimeHome(rig)
+    let tap = Task { @MainActor in
+      await home.startBedtime(
+        play: { await rig.h.engine.play(episodeId: $0, listeners: [a], reason: .userSelected) },
+        setTimer: { rig.h.engine.sleepTimer.set($0) })
+    }
+    for _ in 0..<50 { await Task.yield() }
+    #expect(rig.model.isHoldingCommand)
+    #expect(rig.h.engine.sleepTimer.mode == .off, "nothing is armed while the tap waits")
+    #expect(!rig.h.player.isPlaying, "nothing plays on the phone while it waits")
+
+    await rejoined(rig, on: e01)
+    #expect(await tap.value == .started)
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(!rig.h.player.isPlaying)
+    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 1)
+  }
+
+  /// Pause cancels the held start, and e01 is still the loaded story: the timer stays off.
+  @Test func startBedtimeCancelledWhileHeldForTheSessionLeavesTheTimerOff() async throws {
+    let rig = try await casting()
+    await lose(rig)
+    let home = try bedtimeHome(rig)
+    let tap = Task { @MainActor in
+      await home.startBedtime(
+        play: { await rig.h.engine.play(episodeId: $0, listeners: [a], reason: .userSelected) },
+        setTimer: { rig.h.engine.sleepTimer.set($0) })
+    }
+    for _ in 0..<50 { await Task.yield() }
+    #expect(rig.model.isHoldingCommand)
+    await rig.h.engine.pause()
+    await rejoined(rig, on: e01)
+    #expect(await tap.value == .notStarted)
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(!rig.remote.isPlaying)
+  }
+
   @Test func pausingWhileHeldCancelsTheHeldStarts() async throws {
     let rig = try await casting()
     await lose(rig)
