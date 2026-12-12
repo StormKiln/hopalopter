@@ -14,7 +14,6 @@ struct KidModeView: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
   @Environment(\.horizontalSizeClass) private var sizeClass
-  @State private var notice: String?
 
   private var isWide: Bool { sizeClass == .regular }
 
@@ -53,28 +52,8 @@ struct KidModeView: View {
       .frame(maxWidth: .infinity)
     }
     .background(palette.bg.ignoresSafeArea())
-    .overlay(alignment: .top) {
-      if let notice {
-        NoticeBanner(text: notice)
-          .padding(.horizontal, 20)
-          .padding(.top, 72)
-          .transition(.opacity)
-          .onTapGesture { self.notice = nil }
-      }
-    }
-    .onChange(of: app.engine.errorCount) { _, _ in
-      guard let error = app.engine.lastError else { return }
-      withAnimation { notice = error }
-      AccessibilityNotification.Announcement(error).post()
-    }
-    .onChange(of: app.engine.lastError) { _, error in
-      if error == nil { withAnimation { notice = nil } }  // a story started
-    }
-    .task(id: notice) {
-      guard notice != nil else { return }
-      try? await Task.sleep(for: .seconds(4))
-      withAnimation { notice = nil }
-    }
+    // Below the pinned lock corner.
+    .engineNotice(topPadding: 72)
     .accessibilityIdentifier("kid.screen")
   }
 
@@ -155,21 +134,31 @@ private struct KidStoryArt: View {
 
 /// The next few stories as large art tiles; a tap plays that story (at its saved place, with the
 /// engine's usual rules).
+///
+/// Regular width (iPad, Split View): the tiles share the width the column really has, so all of
+/// them fit and stay centred (`EvenRow`). Compact width: tiles of a fixed, scaled size, centred
+/// when they fit and a row to scroll when they don't (large text, a narrow phone).
 private struct KidNextRow: View {
   let tiles: [StoryTile]
   let isWide: Bool
   @ScaledMetric(relativeTo: .body) private var tileSize: CGFloat = 148
 
   var body: some View {
-    // Centred when the tiles fit, a row to scroll when they don't (large text, a narrow phone).
-    // Four across fit the iPad's 800 pt column.
-    let size = min(tileSize * (isWide ? 1.3 : 1), isWide ? 170 : 180)
-    ViewThatFits(in: .horizontal) {
-      row(size)
-      ScrollView(.horizontal, showsIndicators: false) {
-        row(size).padding(.horizontal, 20)
+    Group {
+      if isWide {
+        EvenRow(spacing: 16, maxItemWidth: 220) {
+          ForEach(tiles) { tile in KidTile(tile: tile, size: nil) }
+        }
+      } else {
+        let size = min(tileSize, 180)
+        ViewThatFits(in: .horizontal) {
+          row(size)
+          ScrollView(.horizontal, showsIndicators: false) {
+            row(size).padding(.horizontal, 20)
+          }
+          .padding(.horizontal, -20)
+        }
       }
-      .padding(.horizontal, -20)
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Next stories")
@@ -182,9 +171,46 @@ private struct KidNextRow: View {
   }
 }
 
+/// Lays its children out in one row, each as wide as the width offered allows (up to
+/// `maxItemWidth`) so that all fit, and centres the row.
+private struct EvenRow: Layout {
+  var spacing: CGFloat
+  var maxItemWidth: CGFloat
+
+  private func itemWidth(_ width: CGFloat?, count: Int) -> CGFloat {
+    guard let width, count > 0 else { return maxItemWidth }
+    return max(0, min(maxItemWidth, (width - spacing * CGFloat(count - 1)) / CGFloat(count)))
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard !subviews.isEmpty else { return .zero }
+    let w = itemWidth(proposal.width, count: subviews.count)
+    let h =
+      subviews.map { $0.sizeThatFits(ProposedViewSize(width: w, height: nil)).height }.max() ?? 0
+    return CGSize(
+      width: w * CGFloat(subviews.count) + spacing * CGFloat(subviews.count - 1), height: h)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    guard !subviews.isEmpty else { return }
+    let w = itemWidth(bounds.width, count: subviews.count)
+    let total = w * CGFloat(subviews.count) + spacing * CGFloat(subviews.count - 1)
+    var x = bounds.minX + (bounds.width - total) / 2
+    for subview in subviews {
+      subview.place(
+        at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading,
+        proposal: ProposedViewSize(width: w, height: nil))
+      x += w + spacing
+    }
+  }
+}
+
 private struct KidTile: View {
   let tile: StoryTile
-  let size: CGFloat
+  /// A fixed square for the art, or nil to take the width the row gives.
+  let size: CGFloat?
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
 
@@ -193,24 +219,32 @@ private struct KidTile: View {
       Task { await app.play(tile.id) }
     } label: {
       VStack(spacing: 8) {
-        CoverArtView(
-          url: tile.artworkURL,
-          accentHex: app.catalog.index?.collection(forEpisode: tile.id)?.accentColor
-        )
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 28))
+        art
+          .clipShape(RoundedRectangle(cornerRadius: 28))
         Text(tile.title)
           .font(.sans(17, .semibold, .body))
           .foregroundStyle(palette.ink)
           .multilineTextAlignment(.center)
           .fixedSize(horizontal: false, vertical: true)
-          .frame(width: size)
+          .frame(maxWidth: size ?? .infinity)
       }
+      .frame(width: size)
       .contentShape(Rectangle())
     }
     .buttonStyle(SquishButtonStyle())
     .accessibilityLabel(KidScreenModel.tileLabel(title: tile.title))
     .accessibilityIdentifier("kid.tile.\(tile.id)")
+  }
+
+  @ViewBuilder private var art: some View {
+    let cover = CoverArtView(
+      url: tile.artworkURL,
+      accentHex: app.catalog.index?.collection(forEpisode: tile.id)?.accentColor)
+    if let size {
+      cover.frame(width: size, height: size)
+    } else {
+      cover.aspectRatio(1, contentMode: .fit)
+    }
   }
 }
 
@@ -245,12 +279,13 @@ private struct KidLockCorner: View {
   @Environment(\.palette) private var palette
   @Environment(\.dynamicTypeSize) private var typeSize
   @ScaledMetric(relativeTo: .body) private var minHeight: CGFloat = 56
+  @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 18
 
   var body: some View {
     // At accessibility text sizes the word goes: the icon alone, so the corner stays a corner.
     HStack(spacing: 8) {
       Image(systemName: "lock.fill")
-        .font(.system(size: 18, weight: .semibold))
+        .font(.system(size: iconSize, weight: .semibold))
       if !typeSize.isAccessibilitySize {
         Text("Grown-ups")
           .font(.sans(15, .semibold, .subheadline))
@@ -269,7 +304,19 @@ private struct KidLockCorner: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(hold?.copy.lockedTitle ?? "Grown-ups only")
     .accessibilityHint(hold?.copy.lockedHint ?? "")
+    // On the corner itself, as `GrownUpCard` does: the container's own action may not reach the
+    // element VoiceOver is on.
+    .accessibilityActions {
+      if let hold { Button(hold.copy.actionName, action: hold.requestUnlock) }
+    }
     .accessibilityIdentifier("kid.lock")
+    #if DEBUG
+      // `-KidModeAskToLeave`: asks to leave at once, as the "Leave kid mode" action does (UI
+      // tests cannot perform a custom accessibility action).
+      .task {
+        if DebugLaunch.kidModeAsksToLeave { hold?.requestUnlock() }
+      }
+    #endif
   }
 }
 

@@ -275,34 +275,26 @@ import Testing
     #expect(s.selectedIds == [theo])
   }
 
-  // MARK: Review decision: leaving with nobody chosen never stops a playing story
-
-  /// The grown-ups never chose anyone on this device (it is the child's): leaving kid mode while
-  /// the story plays holds the empty selection, so the engine keeps the child as the listener
-  /// until someone is chosen. Without the hold the same state stops the story.
-  @Test func leavingWithNobodyChosenKeepsAPlayingStoryGoing() async throws {
-    let h = try await Harness()
+  @Test func leavingWhenKidModeIsOffRefusesAndChangesNothing() {
     let s = ListenerSelection(defaults: defaults())
-    s.reconcile(with: [profile(a, 0), profile(b, 1)])
-    #expect(s.enterKidMode(profileId: b, gate: open))
-    await h.engine.play(
-      episodeId: "legends-s1-e01", listeners: s.selectedIds, reason: .userSelected)
-    #expect(h.engine.isPlaying)
-    #expect(s.exitKidMode(gate: open))
-    #expect(s.selectedIds.isEmpty)
+    s.reconcile(with: family())
+    s.toggle(theo)
+    #expect(!s.exitKidMode(gate: open))
+    #expect(!s.canExitKidMode(gate: open))
+    #expect(s.selectedIds == [theo])
+  }
 
-    func action(hold: Bool) -> ListenerAction {
-      ListenerSync.action(
-        selected: s.selectedIds, engineListeners: h.engine.listeners, liveProfileIds: [a, b],
-        profilesLoaded: true, storyLoaded: h.engine.current != nil, holdEmptySelection: hold)
-    }
-    #expect(action(hold: false) == .askWhoIsListening(stopPlayback: true))
-    let hold = ListenerChoosing.holdsEmptySelection(
-      choosingEnded: true, isPlaying: h.engine.isPlaying)
-    #expect(hold)
-    #expect(action(hold: hold) == .none)
-    #expect(h.engine.isPlaying)
-    #expect(h.engine.listeners == [b])
+  @Test func canEnterAndCanExitAskWithoutChangingAnything() {
+    let s = ListenerSelection(defaults: defaults())
+    s.reconcile(with: family())
+    #expect(s.canEnterKidMode(profileId: ivy, gate: open))
+    #expect(!s.canEnterKidMode(profileId: ivy, gate: GrownUpGate()))
+    #expect(!s.canEnterKidMode(profileId: "nobody", gate: open))
+    #expect(!s.kidMode.isOn)
+    #expect(s.enterKidMode(profileId: ivy, gate: open))
+    #expect(s.canExitKidMode(gate: open))
+    #expect(!s.canExitKidMode(gate: GrownUpGate()))
+    #expect(s.kidMode.isOn)
   }
 
   // MARK: Acceptance: the child's place is saved to their profile and queued for sync

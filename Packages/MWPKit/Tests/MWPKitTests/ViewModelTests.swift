@@ -2808,4 +2808,39 @@ private final class StepClock: WallClock, @unchecked Sendable {
         == "Pause The Lantern Path")
     #expect(KidScreenModel.tileLabel(title: "The Quiet Pond") == "Play The Quiet Pond")
   }
+
+  @Test func theFirstStoryCardNamesItsCollectionSeasonAndStory() async throws {
+    let h = try await VMHarness()
+    let card = try #require(h.home().firstStoryCard)
+    #expect(card.episodeId == "l1-10")
+    #expect(card.subtitle == "Legends, season 1, story 10")
+    #expect(card.remainingText == "15 min")
+    #expect(card.position == 0)
+  }
+
+  @Test func theFirstStoryCardFallsBackToTheCollectionTitleWithoutASubtitle() async throws {
+    let h = try await VMHarness()
+    var only = testCatalog()
+    only.version = 2
+    only.collections.removeAll { $0.id == "legends" }
+    only.seasons.removeAll { $0.collectionId == "legends" }
+    only.episodes.removeAll { $0.seasonId.hasPrefix("l") }
+    try JSONEncoder().encode(only).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    let card = try #require(h.home().firstStoryCard)
+    #expect(card.episodeId == "d1")
+    #expect(card.subtitle == "Tales, season 1, story 1")
+  }
+
+  @Test func theFirstStoryCardSkipsEmptyArtworkPathsForTheNextOneUp() async throws {
+    let h = try await VMHarness()
+    var art = testCatalog()
+    art.version = 2
+    art.episodes[0].artwork = ""
+    art.seasons[0].artwork = ""
+    try JSONEncoder().encode(art).write(to: h.catalogDir.appendingPathComponent("catalog.json"))
+    await h.catalog.load()
+    let card = try #require(h.home().firstStoryCard)
+    #expect(card.artworkURL?.lastPathComponent == "a.jpg")  // the collection's
+  }
 }

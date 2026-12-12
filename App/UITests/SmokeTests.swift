@@ -77,9 +77,13 @@ final class SmokeTests: XCTestCase {
     let start = app.buttons["family.kidMode.start"]
     XCTAssertTrue(start.waitForExistence(timeout: 5), "Family has no Start kid mode once unlocked")
     start.tap()
-    let pick = app.sheets.buttons[name]
-    XCTAssertTrue(pick.waitForExistence(timeout: 5), "kid mode did not ask who it is for")
-    pick.tap()
+    // An action sheet on iPhone, a popover on iPad.
+    let sheet = app.sheets.buttons[name]
+    let popover = app.popovers.buttons[name]
+    let asked = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in sheet.exists || popover.exists }, object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [asked], timeout: 5), .completed, "kid mode did not ask")
+    (sheet.exists ? sheet : popover).tap()
     XCTAssertTrue(
       element(app, "kid.lock").waitForExistence(timeout: 10), "the kid screen did not show")
   }
@@ -93,18 +97,31 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(app.buttons["kid.play"].exists, "a tap or short press left kid mode")
     lock.press(forDuration: 2.5)
     waitForDisappearance(app.buttons["kid.play"])
-    XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10), "the tabs did not return")
+    waitForMainNavigation(app)
+  }
+
+  /// The tab bar (iPhone) or the sidebar (iPad) is on screen.
+  private func hasMainNavigation(_ app: XCUIApplication) -> Bool {
+    app.tabBars.firstMatch.exists || app.cells.staticTexts["Family"].exists
+  }
+
+  private func waitForMainNavigation(_ app: XCUIApplication) {
+    let back = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in self.hasMainNavigation(app) }, object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [back], timeout: 10), .completed, "the app did not return")
   }
 
   /// Nothing a child could use to reach a grown-up screen is on the kid screen: no tabs, no mini
   /// player, and no element named for Settings, Family, Cast, AirPlay, delete, download or search
   /// among the buttons, fields and identifiers.
   private func assertKidScreenHasNoGrownUpControls(_ app: XCUIApplication) {
-    XCTAssertFalse(app.tabBars.firstMatch.exists, "the tab bar is on the kid screen")
+    XCTAssertFalse(hasMainNavigation(app), "the tab bar or sidebar is on the kid screen")
     XCTAssertFalse(app.searchFields.firstMatch.exists, "a search field is on the kid screen")
     XCTAssertFalse(app.textFields.firstMatch.exists, "a text field is on the kid screen")
     let banned = ["settings", "family", "cast", "airplay", "delete", "download", "search", "timer"]
-    for query in [app.buttons, app.links, app.switches, app.menuItems, app.sliders] {
+    for query in [
+      app.buttons, app.links, app.switches, app.menuItems, app.sliders, app.cells, app.staticTexts,
+    ] {
       for element in query.allElementsBoundByIndex {
         let words = "\(element.label) \(element.identifier)".lowercased()
         for word in banned {
@@ -153,8 +170,15 @@ final class SmokeTests: XCTestCase {
     XCTAssertEqual(XCTWaiter().wait(for: [stopped], timeout: 10), .completed, "did not pause")
 
     leaveKidMode(app)
-    // (DEBUG `-StartScreen family` still applies when the tabs are rebuilt: go Home.)
-    app.tabBars.buttons["Home"].tap()
+    // (DEBUG `-StartScreen family` still applies when the tabs are rebuilt: this is Family.)
+    // Entering locked it again: the grown-up's unlock did not outlast the hand-over, and neither
+    // did the hold that left.
+    XCTAssertTrue(
+      app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'For grown-ups'"))
+        .firstMatch.waitForExistence(timeout: 10), "Family was left unlocked")
+    XCTAssertFalse(app.staticTexts["Changes unlocked"].exists, "Family was left unlocked")
+    XCTAssertFalse(app.buttons["family.kidMode.start"].exists, "Start kid mode shows while locked")
+    selectSection(app, "Home")
     XCTAssertTrue(
       app.buttons["home.continue.play"].waitForExistence(timeout: 10), "the normal app is not back")
   }
@@ -184,7 +208,7 @@ final class SmokeTests: XCTestCase {
     let app = launch()
     chooseListeners(app)
     startFirstStory(app)
-    app.tabBars.buttons["Family"].tap()
+    selectSection(app, "Family")
     unlockFamily(app)
     startKidMode(app, for: "Ivy")
     let play = app.buttons["kid.play"]
@@ -253,6 +277,23 @@ final class SmokeTests: XCTestCase {
       predicate: NSPredicate(format: "label == 'Pause The Quiet Pond'"), object: play)
     XCTAssertEqual(XCTWaiter().wait(for: [started], timeout: 10), .completed, "the tile did not play")
     play.tap()
+  }
+
+  /// What VoiceOver's "Leave kid mode" action does: it asks to confirm, and Leave ends kid mode.
+  /// (UI tests cannot perform a custom accessibility action, so `-KidModeAskToLeave` calls the
+  /// same request when the screen shows.)
+  func testKidModeLeaveRequestAsksToConfirmThenLeaves() {
+    let app = launch(["-KidMode", "Ivy", "-KidModeAskToLeave"])
+    let leave = app.buttons["Leave"].firstMatch
+    XCTAssertTrue(leave.waitForExistence(timeout: 15), "kid mode did not ask to leave")
+    XCTAssertTrue(app.staticTexts["Leave kid mode?"].exists, "the question is not asked")
+    XCTAssertTrue(element(app, "kid.lock").exists)
+    leave.tap()
+    // Nothing is playing and nobody was chosen for the grown-ups: "Who's listening?" asks, as at
+    // launch.
+    XCTAssertTrue(
+      app.buttons["who.tile.Ivy"].waitForExistence(timeout: 10), "kid mode did not end")
+    XCTAssertFalse(app.buttons["kid.play"].exists, "the kid screen is still there")
   }
 
   /// The kid screen passes the accessibility audit.

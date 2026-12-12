@@ -2,7 +2,7 @@ import MWPCore
 import MWPKit
 import SwiftUI
 
-/// Launch flow: no profiles → "Add the first listener"; kid mode on → the kid screen; nobody
+/// Launch flow: kid mode on → the kid screen; no profiles → "Add the first listener"; nobody
 /// selected on this device → "Who's listening?"; otherwise the main tabs (iPhone) or sidebar (iPad).
 struct RootView: View {
   @Environment(AppContainer.self) private var app
@@ -14,12 +14,14 @@ struct RootView: View {
       palette.bg.ignoresSafeArea()
       if !app.isReady {
         Color.clear
+      } else if app.selection.kidMode.isOn {
+        // Before onboarding and "Who's listening?": a child is never asked, or shown the
+        // grown-ups' screens, even when the profiles could not be read (the kid screen then
+        // has nothing to play and says so). Kid mode ends itself once profiles load without it.
+        KidModeView()
+          .transition(.opacity)
       } else if app.profiles.profiles.isEmpty {
         OnboardingView()
-          .transition(.opacity)
-      } else if app.selection.kidMode.isOn {
-        // Before "Who's listening?": a child is never asked, or shown the grown-ups' screens.
-        KidModeView()
           .transition(.opacity)
       } else if app.needsWhoListening {
         WhoListeningView {
@@ -179,12 +181,6 @@ struct MainView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var section: Section
   @State private var paths: [Section: NavigationPath]
-  /// The banner's text, with the engine's error count so a repeated message shows again.
-  @State private var notice: Notice?
-  private struct Notice: Equatable {
-    var text: String
-    var count: Int
-  }
   /// The iPad's sidebar, which the user can hide on a pushed screen (the system's button in its
   /// navigation bar). The root screens keep an empty one on iPad for the same button.
   @State private var columnVisibility = NavigationSplitViewVisibility.all
@@ -220,29 +216,7 @@ struct MainView: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(palette.bg)
     }
-    .overlay(alignment: .top) {
-      if let notice {
-        NoticeBanner(text: notice.text)
-          .padding(.horizontal, 20)
-          .padding(.top, 8)
-          .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-          .onTapGesture { self.notice = nil }
-          .accessibilityAddTraits(.isStaticText)
-      }
-    }
-    .onChange(of: app.engine.errorCount) { _, count in
-      guard let error = app.engine.lastError else { return }
-      withAnimation { notice = Notice(text: error, count: count) }
-      AccessibilityNotification.Announcement(error).post()
-    }
-    .onChange(of: app.engine.lastError) { _, error in
-      if error == nil { withAnimation { notice = nil } }  // a story started
-    }
-    .task(id: notice) {
-      guard notice != nil else { return }
-      try? await Task.sleep(for: .seconds(4))
-      withAnimation { notice = nil }
-    }
+    .engineNotice()
     .onChange(of: app.pendingPairingURL) { _, url in
       // A pairing link goes to Family, where the grown-up check guards Connect.
       if url != nil { section = .family }

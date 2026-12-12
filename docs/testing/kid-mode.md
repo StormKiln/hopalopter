@@ -1,8 +1,9 @@
 # Kid mode: the screen (manual checks)
 
-Logic is unit tested in MWPKit (`KidModeStateTests`: the gate on enter and exit, the held empty
-selection, the child's place and its sync op; `KidScreenModelTests`: the big story, the next
-tiles, the empty library). The UI tests in `SmokeTests` (`testKidMode...`) drive the screen, the
+Logic is unit tested in MWPKit (`KidModeStateTests`: the gate on enter and exit, the child's
+place and its sync op; `KidModeFlowTests`: a paused or playing story on entering and leaving,
+with the saved places and queued sync ops checked per profile; `KidScreenModelTests`: the big
+story, the next tiles, the empty library). The UI tests in `SmokeTests` (`testKidMode...`) drive the screen, the
 hold and the Dynamic Type case on a simulator. This run checks what they can't: real hands, real
 audio, VoiceOver and a speaker.
 
@@ -15,7 +16,10 @@ Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid
 2. The tabs, mini player and Family are gone: one arched picture, a very large play, the story's
    title, up to four tiles of the next stories, and a small **Grown-ups** lock at the top right.
    Family is locked again behind you.
-3. A story that was playing keeps playing across the change (no gap, no restart).
+3. A story that was **playing** keeps playing across the change (no gap, no restart), with the
+   child as its listener from then on.
+4. A story that was only **paused** is put away: the grown-ups' place in it is kept, the child
+   gets nothing written, and the screen shows the child's own Continue story (or the first story).
 
 ## The child's side
 
@@ -29,16 +33,21 @@ Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid
   at the top, the play and the tiles are whole and the page scrolls to them.
 - Reduce Motion on: no springing; presses fade.
 - VoiceOver: the play reads "Play <title>" / "Pause <title>"; a tile reads "Play <title>"; the
-  lock reads "Grown-ups only" with its hint, and its action "Leave kid mode" asks to confirm.
+  lock reads "Grown-ups only" with its hint, and its action "Leave kid mode" (rotor, Actions) asks
+  to confirm. (UI tests cannot perform a custom action: check this one by hand.)
 
 ## Leaving
 
 1. A tap on the lock does nothing. A press shorter than 2 s does nothing. A line fills along the
    lock's foot while it is held.
 2. Hold it for 2 s: the normal app returns on Home. The grown-ups' earlier listeners are back.
-3. If nobody was chosen for the grown-ups on this device and a story is playing, it keeps
-   playing and "Who's listening?" does not open. (Paused, it does ask, as at launch.)
-4. Hold the lock again later: it works every time (the gate is locked again after each exit).
+3. A story that is **playing** keeps playing with the child still its listener, whoever the
+   grown-ups had chosen (or nobody): "Who's listening?" does not open. The grown-ups' choice
+   applies when a story is picked or "Who's listening?" is closed, as at launch. Check Family or
+   Stories afterwards: the grown-ups' profiles have no place saved in that story.
+4. A story that was only **paused** is put away first: the child's place is kept, nothing is
+   written to the grown-ups, and with nobody chosen "Who's listening?" asks, as at launch.
+5. Hold the lock again later: it works every time (the gate is locked again after each exit).
 
 ## The removal notice
 
