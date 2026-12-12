@@ -65,11 +65,15 @@ public enum InstallResult: Sendable, Equatable {
 /// fails, and dropped when it installs or is removed, so a relaunch can queue it again.
 public struct PendingDownload: Codable, Sendable, Equatable {
   public var episodeId: String
+  /// The catalog's sha256 when it was queued: a checksum failure is only worth retrying once
+  /// the catalog's sha has changed.
+  public var sha256: String
   /// Why the last attempt failed; nil while it is queued or running (an interrupted attempt).
   public var failure: String?
 
-  public init(episodeId: String, failure: String?) {
+  public init(episodeId: String, sha256: String, failure: String?) {
     self.episodeId = episodeId
+    self.sha256 = sha256
     self.failure = failure
   }
 }
@@ -209,14 +213,15 @@ public actor FileStore: LocalFileResolving {
   public func pendingDownloads() -> [PendingDownload] { loadPending() }
 
   /// Records that the stories are wanted (queued): new ones go last, and a story already there
-  /// forgets its old failure. Callers pass valid ids only.
-  public func markPending(_ ids: [String]) {
+  /// takes the new sha and forgets its old failure. Callers pass valid descriptors only.
+  public func markPending(_ wanted: [DownloadDescriptor]) {
     var list = loadPending()
-    for id in ids {
-      if let i = list.firstIndex(where: { $0.episodeId == id }) {
+    for d in wanted {
+      if let i = list.firstIndex(where: { $0.episodeId == d.episodeId }) {
+        list[i].sha256 = d.sha256
         list[i].failure = nil
       } else {
-        list.append(PendingDownload(episodeId: id, failure: nil))
+        list.append(PendingDownload(episodeId: d.episodeId, sha256: d.sha256, failure: nil))
       }
     }
     savePending(list)

@@ -1012,7 +1012,7 @@ extension DownloadManagerTests {
     DownloadStub.reset(bodies, delay: 0.2)
     let (m, _) = makeSingle()
     m.download(episodes: eps, priority: .normal)
-    try await Task.sleep(for: .milliseconds(30))  // e3 is waiting
+    try await waitFor("e3 waiting") { m.state["e3"] == .queued }
     #expect(await m.remove(episodeId: "e3") == .removed)
     try await waitFor("others done") { m.state["e1"] == .done && m.state["e2"] == .done }
     #expect(DownloadStub.snapshot().hits["/audio/e3.m4a"] == nil)
@@ -1195,23 +1195,181 @@ extension DownloadManagerTests {
     #expect(DownloadStub.snapshot().hits.isEmpty)
   }
 
+  // MARK: Removal is ordered with requests
+
+  @Test func removeRightAfterDownloadWinsEvenBeforeTheRequestWasProcessed() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    let outcome = await m.remove(episodeId: "e1")  // no wait: the request is still on the chain
+    #expect(outcome == .removed)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(m.state["e1"] == nil)
+    #expect(await files.localURL(for: eps[0]) == nil)
+    #expect(await files.pendingDownloads().isEmpty)
+    #expect(DownloadStub.snapshot().hits.isEmpty)
+  }
+
+  @Test func downloadingAgainAfterARemovalIsNotCancelledByIt() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    await m.remove(episodeId: "e1")
+    m.download(episodes: eps, priority: .high)  // asked for again after the removal
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(await files.localURL(for: eps[0]) != nil)
+  }
+
+  @Test func resumingDoesNotBringBackAStoryRemovedWhileItRuns() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset([:])
+    let (m, files) = makeSingle()
+    let gate = WriteGate()
+    m.beforePendingWrite = { await gate.wait() }
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("failed") { isFailed(m.state["e1"]) }
+    DownloadStub.reset(bodies)
+    let resuming = Task { await m.resumePending(index: makeIndex(eps)) }
+    try await Task.sleep(for: .milliseconds(100))  // it has started, and waits on the writes
+    let removal = Task { await m.remove(episodeId: "e1") }
+    try await Task.sleep(for: .milliseconds(100))
+    gate.open()
+    await removal.value
+    await resuming.value
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(await files.localURL(for: eps[0]) == nil)
+    #expect(await files.pendingDownloads().isEmpty)
+    #expect(DownloadStub.snapshot().hits.isEmpty)
+  }
+
+  /// Holds back the manager's writes of the pending list until `open()`.
+  private final class WriteGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    func open() { lock.withLock { isOpen = true } }
+    func wait() async {
+      while !lock.withLock({ isOpen }) { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+  }
+
+  @Test func aWriteStillWaitingCannotRecordAStoryThatWasRemoved() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies, delay: 0.3)
+    let (m, files) = makeSingle()
+    let gate = WriteGate()
+    m.beforePendingWrite = { await gate.wait() }
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("started") { m.state["e1"] != nil }
+    let removal = Task { await m.remove(episodeId: "e1") }
+    try await Task.sleep(for: .milliseconds(100))  // the "wanted" write is still held back
+    gate.open()
+    await removal.value
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(await files.pendingDownloads().isEmpty)
+  }
+
+  @Test func anInstallWaitsForTheWritesBeforeItSoNothingIsLeftPending() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (m, files) = makeSingle()
+    let gate = WriteGate()
+    m.beforePendingWrite = { await gate.wait() }
+    m.download(episodes: eps, priority: .normal)
+    try await Task.sleep(for: .milliseconds(200))  // the file arrived; the write is held back
+    gate.open()
+    try await waitFor("done") { m.state["e1"] == .done }
+    try await waitUntil("nothing pending") { await files.pendingDownloads().isEmpty }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(await files.pendingDownloads().isEmpty)
+  }
+
+  // MARK: Failures that trying again can't fix
+
+  @Test func aBadChecksumIsNotRetriedOnResumeUntilTheCatalogShaChanges() async throws {
+    let good = body("good")
+    let e = episode("e1", order: 1, body: good)
+    DownloadStub.reset(["/audio/e1.m4a": [body("bad1"), body("bad2")]])
+    let (m, files) = makeSingle()
+    m.download(episodes: [e], priority: .normal)
+    try await waitFor("failed") { m.state["e1"] == .failed("checksum") }
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == 2)
+
+    await m.resumePending(index: makeIndex([e]))
+    await m.resumePending(index: makeIndex([e]))
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == 2)  // not fetched again
+    #expect(await files.pendingDownloads().first?.failure == "checksum")  // and still remembered
+
+    // The catalog now lists a different file for the story.
+    let fixed = body("fixed")
+    DownloadStub.reset(["/audio/e1.m4a": [fixed]])
+    let republished = episode("e1", order: 1, body: fixed)
+    await m.resumePending(index: makeIndex([republished]))
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(await files.localURL(for: republished) != nil)
+  }
+
+  @Test func aStorageFailureIsNotRetriedUntilTheNextLaunch() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset(bodies)
+    let (first, files) = makeSingle()
+    // No staging folder: the finished download has nowhere to go.
+    try FileManager.default.removeItem(at: files.root.appendingPathComponent("Staging"))
+    first.download(episodes: eps, priority: .normal)
+    try await waitFor("failed") { first.state["e1"] == .failed("storage") }
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == 1)
+
+    try FileManager.default.createDirectory(
+      at: files.root.appendingPathComponent("Staging"), withIntermediateDirectories: true)
+    await first.resumePending(index: makeIndex(eps))  // same launch
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(DownloadStub.snapshot().hits["/audio/e1.m4a"] == 1)
+
+    let (relaunched, _) = makeSingle(files: files)  // next launch
+    await relaunched.resumePending(index: makeIndex(eps))
+    try await waitFor("done") { relaunched.state["e1"] == .done }
+  }
+
+  @Test func networkFailuresAreRetriedOnEveryResume() async throws {
+    let (eps, bodies) = stories(1)
+    DownloadStub.reset([:])
+    let (m, files) = makeSingle()
+    m.download(episodes: eps, priority: .normal)
+    try await waitFor("failed") { isFailed(m.state["e1"]) }
+    await m.resumePending(index: makeIndex(eps))  // still no network
+    try await waitFor("failed again") { DownloadStub.snapshot().hits["/audio/e1.m4a"] == 2 }
+    try await waitFor("settled") { isFailed(m.state["e1"]) }
+    DownloadStub.reset(bodies)
+    await m.resumePending(index: makeIndex(eps))
+    try await waitFor("done") { m.state["e1"] == .done }
+    #expect(await files.localURL(for: eps[0]) != nil)
+  }
+
   // MARK: Pending file
 
   @Test func pendingSurvivesANewFileStoreAndTheSweep() async throws {
     let root = tempDir().appendingPathComponent("Audio")
     let a = FileStore(root: root)
-    await a.markPending(["e1", "e2"])
+    let d1 = DownloadDescriptor(episode("e1", order: 1, body: body("one")))
+    let d2 = DownloadDescriptor(episode("e2", order: 2, body: body("two")))
+    await a.markPending([d1, d2])
     await a.recordFailure(episodeId: "e2", message: "network")
     let b = FileStore(root: root)
     _ = await b.usage()  // runs the sweep
     #expect(
       await b.pendingDownloads()
         == [
-          PendingDownload(episodeId: "e1", failure: nil),
-          PendingDownload(episodeId: "e2", failure: "network"),
+          PendingDownload(episodeId: "e1", sha256: d1.sha256, failure: nil),
+          PendingDownload(episodeId: "e2", sha256: d2.sha256, failure: "network"),
         ])
-    await b.markPending(["e2"])  // queued again: the old failure is forgotten
-    #expect(await b.pendingDownloads().last == PendingDownload(episodeId: "e2", failure: nil))
+    var d2New = d2
+    d2New.sha256 = String(repeating: "a", count: 64)
+    await b.markPending([d2New])  // queued again: the old failure is forgotten, the sha is new
+    #expect(
+      await b.pendingDownloads().last
+        == PendingDownload(episodeId: "e2", sha256: d2New.sha256, failure: nil))
     await b.recordFailure(episodeId: "gone", message: "x")  // never queued: not added
     #expect(await b.pendingDownloads().count == 2)
   }

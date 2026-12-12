@@ -19,17 +19,22 @@ this file open").
   `prefetchUnlessRemoved`, `downloadEverything`) use it.
 - `remove(episodeId:)` cancels the story's download if it is running or queued, deletes its file
   and manifest entry, and clears its state, so `usage()` drops by its size. It is refused
-  (`.inUse`) for the story the playback engine has open (`PlaybackEngine.episodeInUse`), playing
-  or paused on this device. A story on a speaker is not in use here.
+  (`.inUse`) for the stories in `PlaybackEngine.episodesInUse`: the one loaded (playing or paused,
+  also on a speaker, since it can come back to this device) and the one being started. A story
+  that has ended on its own is not in use. A removal wins over a download requested before it,
+  even one still waiting its turn in the queue.
 - A story is saved to `pending.json` next to the audio manifest when it is queued, and the
   failure is saved with it when it fails (network, HTTP 403 from a rotated audio key, bad
   checksum, storage). It is dropped when the file installs or the story is removed. At launch, when
   the app becomes active (at most every five minutes) and when the audio key changes, the resumer
   calls `resumePending`, which queues every saved story that is still in the catalog and has no
-  file. Stories that left the catalog are forgotten.
+  file. Stories that left the catalog are forgotten. Network and HTTP failures (403 included) are
+  retried every time; a bad checksum only once the catalog's sha for the story has changed; a
+  storage failure at the next launch (TODO #73: also when free space grows).
 - Wi-Fi only: with "Allow cellular" off, nothing starts unless the connection is Wi-Fi (or
   wired); stories wait as `.queued`. A Personal Hotspot counts as cellular. They start when Wi-Fi
-  arrives, or when the switch is turned on. Offline also waits. The app reads the path from
+  arrives, or when the switch is turned on. Offline also waits. Requests also set
+  `allowsExpensiveNetworkAccess` from the same switch. The app reads the path from
   `NetworkReachability`, which assumes offline until the first path update (a moment after launch).
   Downloads already running when the connection changes are left to URLSession.
 

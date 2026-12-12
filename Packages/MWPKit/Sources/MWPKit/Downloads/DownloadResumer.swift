@@ -12,9 +12,10 @@ import MWPCore
   func resumeIfIncomplete(_ collectionId: String, index: CatalogIndex) async -> Bool
 }
 
-/// Finishes interrupted downloads, stories first and then collections: at launch, and again when the app becomes active (at most
-/// every `minInterval`), so downloads that failed are retried without a relaunch. Collections
-/// the user removed, never-downloaded and complete ones are left alone (`DownloadResuming`).
+/// Finishes interrupted downloads, stories first and then collections: at launch, and again when
+/// the app becomes active (at most every `minInterval`), so downloads that failed are retried
+/// without a relaunch. Collections the user removed, never-downloaded and complete ones are left
+/// alone (`DownloadResuming`).
 @MainActor public final class DownloadResumer {
   public static let defaultMinInterval: TimeInterval = 5 * 60
 

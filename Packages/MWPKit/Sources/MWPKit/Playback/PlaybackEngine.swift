@@ -81,11 +81,15 @@ import os
   public private(set) var rate: Float = 1
   /// A story is loaded and hasn't ended: pause, seek and skip have an effect.
   public var isLoaded: Bool { current != nil && !itemEnded }
-  /// The story this device has open (playing or paused), whose downloaded file must not be
-  /// deleted. nil when nothing is loaded here, or the story is on a speaker (a receiver
-  /// streams from the CDN and never opens this device's files).
-  public var episodeInUse: String? {
-    activePlayerKind == .local && isLoaded ? current?.id : nil
+  /// The stories whose downloaded files must not be deleted: the one loaded (playing or
+  /// paused, also on a speaker: it may come back to this device mid-story) and the one being
+  /// started, whose file is looked up before the old story is let go. Empty once the last story
+  /// has ended.
+  public var episodesInUse: Set<String> {
+    var ids: Set<String> = []
+    if isLoaded, let id = current?.id { ids.insert(id) }
+    if let starting { ids.insert(starting) }
+    return ids
   }
   /// There is a story after the current one (Next would do something). In list mode, offline,
   /// Next skips stories that aren't downloaded, which this doesn't see (the check is async).
@@ -171,6 +175,8 @@ import os
   @ObservationIgnored private var generation = 0
   /// The current story played to its end (or failed): nothing is loaded to resume.
   @ObservationIgnored private var itemEnded = false
+  /// The story `start` is working on, from the first step until it is loaded (or has failed).
+  @ObservationIgnored private var starting: String?
   @ObservationIgnored private var prefetchedCollections: Set<String> = []
   /// The bedtime fade has lowered the active player's volume (it is put back to 1 at the end of
   /// the fade, or as soon as anything else happens).
@@ -987,6 +993,8 @@ import os
     userChose: Bool? = nil, runSteps: Int = 1, attachNonce: String? = nil,
     list newList: PlayList? = nil
   ) async {
+    starting = episode.id
+    defer { starting = nil }
     // A story starting here is not the speaker's run resuming (an adoption has already taken
     // the saved run up, or forgotten it): a run saved by the last launch is over.
     sleepTimer.discardPendingRun()

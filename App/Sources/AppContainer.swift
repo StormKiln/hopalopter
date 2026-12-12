@@ -242,7 +242,7 @@ import os
       prefetcher: downloads, store: store, outbox: outbox, deviceId: deviceId, clock: clock,
       sleepTimer: SleepTimer(store: UserDefaultsBedtimeRunStore(defaults: defaults)),
       isOnline: { reachability.isOnline })
-    downloads.isInUse = { [engine] id in engine.episodeInUse == id }
+    downloads.isInUse = { [engine] id in engine.episodesInUse.contains(id) }
     audio = AppAudio(engine: engine, catalog: catalog)
     profiles = ProfileService(store: store, outbox: outbox, deviceId: deviceId, clock: clock)
     favourites = FavouritesService(
