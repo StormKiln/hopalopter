@@ -228,16 +228,17 @@ public actor FileStore: LocalFileResolving {
   public func pendingDownloads() -> [PendingDownload] { loadPending() }
 
   /// Records that the stories are wanted (queued): new ones go last, and a story already there
-  /// takes the new sha and forgets its old failure. `automatic` says who asked (the last asker
-  /// wins: the user asking for a story the automatic downloader queued takes it over). Callers
-  /// pass valid descriptors only.
+  /// takes the new sha and forgets its old failure. `automatic` says who asked. The user always
+  /// wins: asking for a story the automatic downloader queued takes it over, and an automatic
+  /// request never takes a user's record over (it would then be taken back with the automatic
+  /// ones). Callers pass valid descriptors only.
   public func markPending(_ wanted: [DownloadDescriptor], automatic: Bool = false) {
     var list = loadPending()
     for d in wanted {
       if let i = list.firstIndex(where: { $0.episodeId == d.episodeId }) {
         list[i].sha256 = d.sha256
         list[i].failure = nil
-        list[i].automatic = automatic
+        list[i].automatic = list[i].automatic && automatic
       } else {
         list.append(
           PendingDownload(

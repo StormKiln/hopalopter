@@ -252,6 +252,7 @@ import os
     #endif
     if gatesDownloadsOnNetwork {
       downloads.link = { reachability.link }
+      downloads.isConstrained = { reachability.isConstrained }
       reachability.onLinkChange { [downloads] in
         Task { @MainActor in downloads.networkChanged() }
       }
@@ -409,6 +410,11 @@ import os
     // The first run has settled what the family has: only now is a profile or place that is not
     // here really missing (see `AutoDownloader.syncFinished`).
     sync.onRunFinished = { [weak self] in self?.autoDownloads.syncFinished() }
+    // Pairing pulls the family's history in the sync that follows it: places read before it has
+    // finished would look like "never played". The engine says when that sync is about to start
+    // (after any run before it is over), so a run's end that belongs to the old state can't
+    // reopen the gate.
+    sync.onPairingDrainStarting = { [weak self] in self?.autoDownloads.syncStarting() }
   }
 
   /// The CDN or audio key changed (pairing, rotation, disconnect): reload the catalog with it
@@ -448,20 +454,12 @@ import os
     guard !isPairing else { throw SyncEngineError.pairingInProgress }
     isPairing = true
     defer { isPairing = false }
-    // The family's history arrives in the sync that follows: places read before it has finished
-    // would look like "never played".
-    autoDownloads.syncStarting()
     if profileEditsInFlight > 0 {
       await withCheckedContinuation { editsDrained.append($0) }
     }
     showNowPlaying = false
     await audio.stopForPairing()
-    do {
-      try await sync.pair(link, deviceName: deviceName, replacingExisting: replacingExisting)
-    } catch {
-      requestSync(.foreground)  // nothing may be syncing: the next run settles the gate
-      throw error
-    }
+    try await sync.pair(link, deviceName: deviceName, replacingExisting: replacingExisting)
     isPairing = false  // the new device id is in place: edits may go on during the first drain
     await contentEndpointChanged()
     do {

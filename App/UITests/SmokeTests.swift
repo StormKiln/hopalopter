@@ -357,14 +357,6 @@ final class SmokeTests: XCTestCase {
     // subtitle is `inkSoft`), and MWPKit's ContrastTests measure ink and inkSoft at 4.5:1 or
     // better on every surface. The audit averages the element's frame, gradient and blur included.
     "Search": ["Tests \u{00B7} Season 1 \u{00B7} Story 2"],
-    // The window control's heading on Family -> Downloads: `ink` on the card's surface (4.5:1 or
-    // better in ContrastTests). It passed 4 of 4 runs of the test alone and failed 2 of 2 inside
-    // the full SmokeTests run; the element screenshot of both failures shows dark green text on
-    // the near-white card, with nothing behind it.
-    // The first collection's count line sits at the floating tab bar's blurred edge when the page
-    // is scrolled to it (the screenshot shows the text half under the bar), the same effect as
-    // the Collection rows noted under `audit`; it is `inkSoft` on the card.
-    "Family downloads": ["Stories ready for each listener", "0 of 5 stories downloaded"],
   ]
 
   /// Runs the accessibility audit; any issue fails unless it is a known false positive:
@@ -1384,11 +1376,24 @@ final class SmokeTests: XCTestCase {
     let app = launch(["-StartScreen", "family", "-GrownUp", "-LowDiskSpace"])
     chooseListeners(app)
     XCTAssertTrue(app.staticTexts["Not enough free space"].waitForExistence(timeout: 15))
-    // A drag does not scroll this page under test; a tap on a line of text brings it on screen.
-    app.staticTexts["0 of 5 stories downloaded"].tap()
-    XCTAssertTrue(
-      app.buttons["downloads.window.3"].isHittable, "the Downloads card is not on screen")
+    // Swipe the page up (the grown-up hold is on the card only, so the page scrolls) until the
+    // window buttons are on screen, then to its end, so the card is clear of the tab bar.
+    func swipeUp() {
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).press(
+        forDuration: 0.05,
+        thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)),
+        withVelocity: .fast, thenHoldForDuration: 0.1)
+    }
+    let three = app.buttons["downloads.window.3"]
+    var swipes = 0
+    while !(three.exists && three.isHittable), swipes < 12 {
+      swipeUp()
+      swipes += 1
+    }
+    XCTAssertTrue(three.isHittable, "swiping never reached the Downloads card")
+    for _ in 0..<2 { swipeUp() }  // to the foot of the page
     Thread.sleep(forTimeInterval: 1.5)  // the scroll has settled: the audit samples the screen
+    XCTAssertTrue(three.isHittable, "the Downloads card is not on screen")
     try audit(app, "Family downloads")
   }
 

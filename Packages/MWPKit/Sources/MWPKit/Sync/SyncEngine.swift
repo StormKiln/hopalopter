@@ -71,6 +71,10 @@ public struct StuckOp: Equatable, Sendable {
   /// is not paired, where it ends at once), after `onAudioKeyChanged` and `onRemoteChanges`. The
   /// first call is the moment the store holds whatever the family had to say, as far as it can.
   @ObservationIgnored public var onRunFinished: (@MainActor () -> Void)?
+  /// Called by `pair` once the device is paired, just before the sync that drains the family's
+  /// history is requested: every run that was going has been cancelled and has finished (its
+  /// `onRunFinished` came before this), and the next `onRunFinished` is that drain's.
+  @ObservationIgnored public var onPairingDrainStarting: (@MainActor () -> Void)?
   /// Called when `/sync` returns an audio key different from the stored one (already saved).
   @ObservationIgnored public var onAudioKeyChanged: (@MainActor (ContentEndpoint) -> Void)?
   /// Called during `pair` with the server-issued device id, before the first sync. The app
@@ -224,6 +228,7 @@ public struct StuckOp: Equatable, Sendable {
     _ = try? await outbox.rewriteDeviceId(to: creds.deviceId)
     onPaired?(creds.deviceId)
     isPairing = false
+    onPairingDrainStarting?()
     requestSync(reason: .paired)
   }
 

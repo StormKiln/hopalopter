@@ -30,8 +30,8 @@ final class AutoDownloadTests: XCTestCase {
     row.switches.firstMatch.tap()
   }
 
-  /// Brings the foot of the Downloads card on screen. Dragging the page does not scroll it under
-  /// test, but a tap on a line of text makes the system scroll to it (and does nothing there).
+  /// Brings the foot of the Downloads card on screen: a tap on a line of text makes the system
+  /// scroll to it (and does nothing there).
   private func scrollToTheCollectionRow(_ app: XCUIApplication) {
     downloaded(app, 3).tap()
   }

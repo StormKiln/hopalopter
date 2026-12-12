@@ -165,6 +165,9 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
   /// stories wait in the queue (`.queued`) until `networkChanged()`. The app supplies the real
   /// path; without one, downloads are assumed to be on Wi-Fi.
   @ObservationIgnored public var link: @MainActor () -> DownloadLink = { .wifi }
+  /// Whether the connection is constrained (Low Data Mode, on Wi-Fi or cellular). The automatic
+  /// downloads wait for it to end, like cellular data; the user's go through.
+  @ObservationIgnored public var isConstrained: @MainActor () -> Bool = { false }
   /// Whether the story is playing from its file (the playback engine answers). Such a story is
   /// not removed.
   @ObservationIgnored public var isInUse: @MainActor (String) -> Bool = { _ in false }
@@ -208,6 +211,9 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
   /// The free space (`freeSpace`) when a story last failed to install, so a retry waits for room.
   @ObservationIgnored private var freeAtStorageFailure: [String: Int64] = [:]
   @ObservationIgnored private var adoption: Task<Void, Never>?
+  /// The catalog `resumePending` last saw, to fetch again what an adopted task's stop left
+  /// behind (`stopMismatchedAdoptedTasks`): adopted tasks have no URL of their own.
+  @ObservationIgnored private var lastIndex: CatalogIndex?
   @ObservationIgnored private var chain: Task<Void, Never>?
   /// Writes of `FileStore`'s pending list, in order (see `persist`).
   @ObservationIgnored private var persisting: Task<Void, Never>?
@@ -350,20 +356,44 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
   ///     Otherwise a running one that left `keep` is left to finish.
   public func reconcileAutomatic(keeping keep: Set<String>, stopRunning: Bool) async {
     _ = session
+    await drainPersistence()  // a promotion's write must be on disk before the records are read
     let records = await files.pendingDownloads()  // read first: everything below is synchronous
     func unwanted(_ id: String) -> Bool { stopRunning || !keep.contains(id) }
+    // The records can be stale (a promotion whose write is still on its way): what the queue and
+    // the running set say is the user's wins.
+    func userHas(_ id: String) -> Bool {
+      inFlight[id].map { !$0.automatic }
+        ?? queue.contains {
+          $0.descriptor.episodeId == id && !$0.automatic
+        }
+    }
     var drop = Set<String>()
     for item in queue where item.automatic && unwanted(item.descriptor.episodeId) {
       drop.insert(item.descriptor.episodeId)
     }
     for (id, item) in inFlight where item.automatic && stopRunning { drop.insert(id) }
     for record in records
-    where record.automatic && unwanted(record.episodeId) && inFlight[record.episodeId] == nil {
+    where record.automatic && unwanted(record.episodeId) && inFlight[record.episodeId] == nil
+      && !userHas(record.episodeId)
+    {
       drop.insert(record.episodeId)
     }
     guard !drop.isEmpty else { return }
+    // Not `cancel`: that is the user's removal, which also discards a request of theirs that is
+    // still waiting its turn (`removedAt`). These can be asked for again.
+    queue.removeAll { $0.automatic && drop.contains($0.descriptor.episodeId) }
+    var tasks = Set<Int>()
+    for id in drop {
+      if let item = inFlight[id], item.automatic {
+        if let task = item.taskId { tasks.insert(task) }
+        inFlight[id] = nil
+      }
+      state[id] = nil
+    }
     persist { [drop] in await $0.clearPending(drop) }  // before a later request writes its own
-    await cancel(drop)
+    if !tasks.isEmpty { await cancelTasks(withIdentifiers: tasks) }
+    await drainPersistence()
+    pump()
   }
 
   /// The bytes the automatic downloads still have to fetch: everything queued, and what is left
@@ -389,6 +419,7 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
     // An empty catalog (a failed or partial load) says nothing about what left it: pruning the
     // pending list and the removal marks against it would wipe them all.
     guard !index.hasNoEpisodes else { return }
+    lastIndex = index
     let stamp = nextRequest()  // a removal while this runs wins
     await drainPersistence()
     var episodes: [Episode] = []
@@ -454,12 +485,12 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
   }
 
   /// Tasks from an earlier launch (their URL is unknown, so they can't be made again here) whose
-  /// request was made under the other cellular setting: stopped. The story is still remembered
-  /// (`pending.json`), so `resumePending` (or, for an automatic one, the automatic downloader)
-  /// fetches it again under the new setting.
+  /// request was made under the other cellular setting: stopped, and queued again from the
+  /// catalog `resumePending` last saw (the story is still remembered in `pending.json` too, for
+  /// the next launch if there was none yet).
   private func stopMismatchedAdoptedTasks() async {
     guard let s = _session else { return }
-    var stopped = false
+    var stopped: [Item] = []
     for task in await s.allTasks {
       guard task.state == .running || task.state == .suspended,
         let d = DownloadDescriptor.decode(task.taskDescription),
@@ -471,9 +502,19 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
       inFlight[d.episodeId] = nil
       state[d.episodeId] = nil
       task.cancel()
-      stopped = true
+      stopped.append(item)
     }
-    if stopped { pump() }
+    guard !stopped.isEmpty else { return }
+    pump()
+    // Fetch them again now, under the new setting, rather than at the next foreground. The
+    // automatic ones too: the automatic downloader's run may have come before the slot was free.
+    guard let index = lastIndex else { return }
+    for automatic in [false, true] {
+      let again = stopped.filter { $0.automatic == automatic }.compactMap {
+        index.episode($0.descriptor.episodeId)
+      }.filter { !removedStories.contains($0.id) }
+      if !again.isEmpty { enqueue(again, prioritize: false, automatic: automatic) }
+    }
   }
 
   private func cancelTasks(withIdentifiers ids: Set<Int>) async {
@@ -631,6 +672,13 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
     var wanted: [DownloadDescriptor] = []
     var promoted: [DownloadDescriptor] = []
     var installed: [String] = []
+    // A story the user asked for and that failed (no item, only its record) stays theirs when
+    // the automatic downloader asks for it too: an automatic request never takes one over.
+    var theirs = Set<String>()
+    if automatic {
+      await drainPersistence()
+      theirs = Set(await files.pendingDownloads().filter { !$0.automatic }.map(\.episodeId))
+    }
     for episode in episodes {
       let d = DownloadDescriptor(episode)
       guard d.isValid else {
@@ -664,7 +712,10 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
       retried.remove(d.episodeId)
       state[d.episodeId] = .queued
       wanted.append(d)
-      fresh.append(Item(descriptor: d, audioPath: episode.audioPath, automatic: automatic))
+      fresh.append(
+        Item(
+          descriptor: d, audioPath: episode.audioPath,
+          automatic: automatic && !theirs.contains(d.episodeId)))
     }
     // The awaits above may have let a removal in for a story accepted earlier in the loop.
     fresh.removeAll { removedSince(request, $0.descriptor.episodeId) }
@@ -695,8 +746,13 @@ public final class DownloadManager: CollectionPrefetcher, DownloadResuming,
 
   private func pump() {
     guard mayStart else { return }
-    while inFlight.count < Self.maxConcurrent, !queue.isEmpty {
-      let item = queue.removeFirst()
+    // Automatic downloads would only sit at 0% on a constrained path, holding both slots: they
+    // wait in the queue, and what the user asked for behind them starts.
+    let constrained = isConstrained()
+    while inFlight.count < Self.maxConcurrent,
+      let next = queue.firstIndex(where: { !($0.automatic && constrained) })
+    {
+      let item = queue.remove(at: next)
       inFlight[item.descriptor.episodeId] = item
       state[item.descriptor.episodeId] = .downloading(0)
       Task { await start(item) }

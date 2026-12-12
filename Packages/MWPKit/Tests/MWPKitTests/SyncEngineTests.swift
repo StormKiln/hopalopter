@@ -818,6 +818,39 @@ private func waitUntil(_ cond: @MainActor () -> Bool) async {
     #expect(server.syncRequests.last?.token == new.token)
   }
 
+  /// The app closes its "first sync" gate when the drain is about to start, and opens it on the
+  /// next finished run: the end of a run that pairing cancelled must come before the first, so
+  /// it can't open the gate the pairing just closed.
+  @Test func theDrainAfterPairingIsAnnouncedAfterTheRunItCancelledHasFinished() async throws {
+    let server = FakeSyncServer()
+    let gate = SyncGate()
+    server.beforeSync { i in if i == 0 { await gate.wait() } }
+    let d = Device(server)
+    var order: [String] = []
+    d.engine.onRunFinished = { order.append("finished") }
+    d.engine.onPairingDrainStarting = { order.append("drain starting") }
+    d.engine.requestSync(reason: .launch)  // a save-point sync, as unloading a story starts
+    await waitUntil { server.syncRequests.count == 1 }
+    try await d.engine.pair(link(server), deviceName: "x", replacingExisting: true)
+    await gate.release()
+    await d.engine.waitForCurrentRun()
+    #expect(order == ["finished", "drain starting", "finished"])
+  }
+
+  @Test func aPairingThatFailsDoesNotAnnounceADrain() async throws {
+    let server = FakeSyncServer()
+    let d = Device(server)
+    var announced = 0
+    d.engine.onPairingDrainStarting = { announced += 1 }
+    let unknownCode = PairingLink(
+      code: "QQQ234", apiBase: server.apiBase, allowedHosts: [server.host])!
+    await #expect(throws: SyncAPIError.invalidCode) {
+      try await d.engine.pair(unknownCode, deviceName: "x", replacingExisting: true)
+    }
+    await d.engine.waitForCurrentRun()
+    #expect(announced == 0)
+  }
+
   @Test func replacingPairingFailureDuringARunRestoresStatusAndSyncs() async throws {
     let server = FakeSyncServer()
     let gate = SyncGate()

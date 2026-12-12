@@ -158,6 +158,8 @@ public enum AutoDownloadStatus: Sendable, Equatable {
 
   /// The profiles and places on this device are about to change under a sync (pairing pulls the
   /// family's history, page by page): runs wait for the next one to finish, as before the first.
+  /// Call it when that sync is about to start, after the runs before it are over: the end of one
+  /// of those would otherwise open the gate again at once (`SyncEngine.onPairingDrainStarting`).
   public func syncStarting() {
     syncSettled = false
   }

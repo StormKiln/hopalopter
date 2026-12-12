@@ -278,11 +278,11 @@ private struct DownloadsSection: View {
             .accessibilityIdentifier("downloads.window.\(n)")
           }
         }
+        .opacity(unlocked ? 1 : 0.5)
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 12)
       .disabled(!unlocked)
-      .opacity(unlocked ? 1 : 0.5)
     }
     if let reason = Self.reason(for: auto.status) {
       divider
