@@ -62,10 +62,7 @@ import UIKit
     await engine.togglePlayPause()
   }
 
-  /// The user's sleep-timer choice. Recorded first, so turning the timer off by hand isn't
-  /// mistaken for it firing (which gives the audio focus back).
   func setSleepTimer(_ mode: SleepTimerMode) {
-    lastSleepMode = mode
     engine.sleepTimer.set(mode)
   }
 
@@ -103,15 +100,14 @@ import UIKit
 
   // MARK: Giving the audio focus back
 
-  private var lastSleepMode: SleepTimerMode = .off
-
-  /// Deactivates the session when playback stopped by itself: the library's last story ended
-  /// (nothing left loaded) or the sleep timer fired. A user pause keeps it, so resuming is instant.
+  /// Gives the audio back to other apps (Spotify, after Start bedtime) when nothing is loaded any
+  /// more. A sleep timer's stop is reported by the engine itself (`onSleepTimerStop`, wired by
+  /// `AudioSessionController`). The rule is `AudioHandback`: a user pause keeps the session, so
+  /// resuming is instant.
   private func observeStops() {
     withObservationTracking {
       _ = engine.isPlaying
       _ = engine.current
-      _ = engine.sleepTimer.mode
     } onChange: { [weak self] in
       Task { @MainActor in
         guard let self else { return }
@@ -122,15 +118,7 @@ import UIKit
   }
 
   private func checkStopped() async {
-    let mode = engine.sleepTimer.mode
-    let timerFired = lastSleepMode != .off && mode == .off
-    lastSleepMode = mode
-    guard timerFired || (!engine.isPlaying && !engine.isLoaded) else { return }
-    // Let queued engine work finish first (an auto-advance to the next story, the timer's
-    // pause): a flush runs after it in the engine's serial queue.
-    await engine.flush()
-    guard !engine.isPlaying, timerFired || !engine.isLoaded else { return }
-    await session.deactivateIfIdle()
+    await session.handBackIfStopped()
   }
 
   // MARK: Artwork

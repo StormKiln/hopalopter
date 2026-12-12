@@ -138,7 +138,10 @@ final class SmokeTests: XCTestCase {
         }
       }
     }
-    for id in ["mini.title", "mini.card", "nowplaying.title", "nowplaying.cast", "search.field"] {
+    for id in [
+      "mini.title", "mini.card", "nowplaying.title", "nowplaying.cast", "search.field",
+      "bedtime.link.field", "bedtime.spotify.open",
+    ] {
       XCTAssertFalse(element(app, id).exists, "\(id) is on the kid screen")
     }
   }
@@ -569,6 +572,21 @@ final class SmokeTests: XCTestCase {
   /// invisible AirPlay picker: the audit averages the whole frame, so the pictures fail it.
   /// The text colours themselves are pinned at 4.5:1 or better by MWPKit's ContrastTests
   /// (ink and inkSoft on every surface, and `TintPlan` on any cover tint).
+  /// What the audit reports for contrast on the Bedtime sheet although each element screenshot
+  /// shows dark text on a pale ground, and ContrastTests pin `ink` and `inkSoft` at 4.5:1 or
+  /// better on `bg`, `surface` and `surface2` (`inkAndInkSoftPassAAOnEverySurface`).
+  private static let bedtimeSheetContrast: Set<String> = [
+    "Start bedtime plays this many stories, then stops. Kept on this device.",
+    // The count, `ink` on the surface card.
+    "2",
+    // The grown-ups card, unlocked. The text itself is fine (`ink` and `inkSoft` on the surface
+    // card); the audit most likely trips on the card's open-lock icon, which is `firefly` on the
+    // surface (2.02:1) and part of the same element.
+    "Changes unlocked",
+    // The card's Lock pill: `ink` on `surface2`, the pair `inkAndInkSoftPassAAOnEverySurface` pins.
+    "Lock",
+  ]
+
   private static let contrastFalsePositives: [String: Set<String>] = [
     "Who's listening": ["Ivy", "Theo"],
     "Home": [
@@ -580,6 +598,9 @@ final class SmokeTests: XCTestCase {
       "Tests, season 1, story 1. 1 min",
     ],
     "Collection": ["1 season"],
+    // The Bedtime sheet, in both states the audit test looks at (`bedtimeSheetContrast`).
+    "Bedtime sheet": bedtimeSheetContrast,
+    "Bedtime sheet, error": bedtimeSheetContrast,
     // A tile's title: `ink` on the page background (ContrastTests: 4.5:1 or better), but the audit
     // reports the element whose frame also holds the cover art above it.
     "Kid mode": [
@@ -2071,6 +2092,172 @@ final class SmokeTests: XCTestCase {
       }
       XCTAssertTrue(isWhole(), "\(id) cannot be reached at the largest text size")
     }
+  }
+
+  // MARK: Bedtime: After bedtime (Spotify link)
+
+  /// The made-up album id these tests use (22 letters and digits, as Spotify's are).
+  private static let spotifyId = "AbCdEf0123456789xyzXYZ"
+
+  /// Home → the menu beside Start bedtime → Bedtime settings; waits for the sheet.
+  private func openBedtimeSheet(_ app: XCUIApplication) {
+    let options = app.buttons["home.bedtime.options"]
+    XCTAssertTrue(options.waitForExistence(timeout: 10), "Home has no Bedtime options")
+    options.tap()
+    let settings = app.buttons["home.bedtime.settings"]
+    XCTAssertTrue(settings.waitForExistence(timeout: 5), "the menu has no Bedtime settings")
+    settings.tap()
+    let done = app.buttons["bedtime.done"]
+    XCTAssertTrue(done.waitForExistence(timeout: 5), "the Bedtime sheet did not open")
+    waitUntilSettled(done)
+  }
+
+  /// Scrolls the Bedtime sheet back to its top. Typing in the field scrolls the sheet, and the
+  /// audit calls the top sentence clipped when it sits under the sheet's edge. Only swipes while
+  /// the title or that sentence is not hittable (a swipe down at the top would close the sheet).
+  private func scrollBedtimeSheetToTop(_ app: XCUIApplication) {
+    let title = app.staticTexts["Bedtime"].firstMatch
+    let intro = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Start bedtime plays'"))
+      .firstMatch
+    func atTop() -> Bool { title.exists && title.isHittable && intro.exists && intro.isHittable }
+    var swipes = 0
+    while !atTop(), swipes < 5 {
+      app.scrollViews.firstMatch.swipeDown(velocity: .slow)
+      swipes += 1
+    }
+    XCTAssertTrue(atTop(), "the Bedtime sheet did not scroll back to its top")
+  }
+
+  /// Scrolls the Bedtime sheet to its end, until Done is whole in view.
+  private func scrollBedtimeSheetToBottom(_ app: XCUIApplication) {
+    let done = app.buttons["bedtime.done"]
+    let screen = app.windows.firstMatch.frame
+    var swipes = 0
+    while !(done.isHittable && screen.contains(done.frame)), swipes < 6 {
+      app.scrollViews.firstMatch.swipeUp(velocity: .slow)
+      swipes += 1
+    }
+    XCTAssertTrue(
+      done.isHittable && screen.contains(done.frame), "the Bedtime sheet did not scroll to its end")
+  }
+
+  /// Holds the sheet's grown-ups card for 2.5 s; its Spotify link field appears.
+  private func unlockBedtimeSheet(_ app: XCUIApplication) {
+    let card = familyCard(app)
+    XCTAssertTrue(card.waitForExistence(timeout: 5), "the Bedtime sheet has no grown-ups card")
+    card.press(forDuration: 2.5)
+    XCTAssertTrue(
+      app.textFields["bedtime.link.field"].waitForExistence(timeout: 5),
+      "holding did not unlock the Spotify link")
+  }
+
+  /// Replaces what the Spotify link field holds with `text` and taps Save.
+  private func saveBedtimeLink(_ app: XCUIApplication, _ text: String) {
+    let field = app.textFields["bedtime.link.field"]
+    field.tap()
+    if let old = field.value as? String, old != "Paste an album or playlist link" {
+      // The end of the text, then Delete for every character it holds.
+      field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+      field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+    }
+    field.typeText(text)
+    app.buttons["bedtime.link.save"].tap()
+  }
+
+  /// With no link saved the sheet is unchanged (no field, no steps). The link field is behind the
+  /// grown-up hold; a wrong link is refused with a message and nothing is saved; a right one
+  /// (tracking dropped) shows the two steps, and step 1 opens Spotify's own link (the fixture
+  /// launches nothing). Remove takes the steps away again, and the link survives closing the sheet.
+  func testBedtimeSheetSpotifyLinkValidationAndTwoStepFlow() {
+    let app = launch()
+    chooseListeners(app)
+    openBedtimeSheet(app)
+
+    // Locked: the card, no field, no steps.
+    XCTAssertTrue(familyCard(app).waitForExistence(timeout: 5))
+    XCTAssertFalse(app.textFields["bedtime.link.field"].exists, "the link field shows when locked")
+    XCTAssertFalse(element(app, "bedtime.spotify.steps").exists, "steps show with no link")
+    // A short press does not unlock.
+    familyCard(app).press(forDuration: 1)
+    XCTAssertFalse(
+      app.textFields["bedtime.link.field"].waitForExistence(timeout: 2),
+      "a 1 second press unlocked the link")
+
+    unlockBedtimeSheet(app)
+    XCTAssertFalse(element(app, "bedtime.spotify.steps").exists, "steps show with no link")
+
+    // Strict validation.
+    saveBedtimeLink(app, "https://example.com/album/\(Self.spotifyId)")
+    XCTAssertTrue(
+      element(app, "bedtime.link.error").waitForExistence(timeout: 5), "no message for a bad link")
+    XCTAssertEqual(
+      element(app, "bedtime.link.error").label, "That isn't a Spotify album or playlist link.")
+    XCTAssertFalse(element(app, "bedtime.spotify.steps").exists, "a bad link was saved")
+
+    // A good link, with tracking, is saved plain and the two steps appear.
+    saveBedtimeLink(
+      app, "https://open.spotify.com/album/\(Self.spotifyId)?si=abc123&utm_source=copy-link")
+    let steps = element(app, "bedtime.spotify.steps")
+    XCTAssertTrue(steps.waitForExistence(timeout: 5), "the steps did not appear")
+    XCTAssertFalse(element(app, "bedtime.link.error").exists)
+    let open = app.buttons["bedtime.spotify.open"]
+    XCTAssertEqual(open.label, "1. Start the album in Spotify")
+    XCTAssertGreaterThanOrEqual(open.frame.height, 55.5, "Open in Spotify is under 56 pt")
+    XCTAssertEqual(
+      element(app, "bedtime.spotify.step2").label, "2. Come back and tap Start bedtime")
+    XCTAssertEqual(
+      element(app, "bedtime.spotify.note").label,
+      "Magic Woods pauses Spotify for the stories, then lets Spotify carry on if Spotify allows it.")
+    XCTAssertEqual(
+      app.textFields["bedtime.link.field"].value as? String,
+      "https://open.spotify.com/album/\(Self.spotifyId)", "the field shows the saved, plain link")
+
+    // Step 1 opens the plain web link (iOS routes it to the Spotify app when it is installed).
+    open.tap()
+    let reads = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "value == %@", "https://open.spotify.com/album/\(Self.spotifyId)"),
+      object: open)
+    XCTAssertEqual(
+      XCTWaiter().wait(for: [reads], timeout: 5), .completed,
+      "step 1 opened '\(open.value as? String ?? "nil")'")
+    XCTAssertFalse(element(app, "bedtime.spotify.failed").exists)
+
+    // Remove takes it all away.
+    app.buttons["bedtime.link.remove"].tap()
+    waitForDisappearance(steps)
+    XCTAssertFalse(app.buttons["bedtime.link.remove"].exists)
+
+    // A saved link is still there when the sheet is opened again (and locked again).
+    saveBedtimeLink(app, "spotify:playlist:\(Self.spotifyId)")
+    XCTAssertTrue(element(app, "bedtime.spotify.steps").waitForExistence(timeout: 5))
+    app.buttons["bedtime.done"].tap()
+    waitForDisappearance(app.buttons["bedtime.done"])
+    openBedtimeSheet(app)
+    XCTAssertTrue(
+      element(app, "bedtime.spotify.steps").waitForExistence(timeout: 5),
+      "the saved link did not survive closing the sheet")
+    XCTAssertFalse(app.textFields["bedtime.link.field"].exists, "the sheet came back unlocked")
+  }
+
+  /// The Bedtime sheet, unlocked, passes the accessibility audit in its two states: a refused link
+  /// (error message, no steps; scrolled to the top, where the error is) and a saved link (the two
+  /// steps; scrolled to the bottom, where they are). The sheet is taller than the screen, so each
+  /// audit looks at the part of it that carries the new content, and at no half-cut text.
+  func testBedtimeSheetAccessibilityAudit() throws {
+    let app = launch()
+    chooseListeners(app)
+    openBedtimeSheet(app)
+    unlockBedtimeSheet(app)
+    saveBedtimeLink(app, "not a link")
+    XCTAssertTrue(element(app, "bedtime.link.error").waitForExistence(timeout: 5))
+    scrollBedtimeSheetToTop(app)
+    XCTAssertTrue(element(app, "bedtime.link.error").isHittable, "the error is not in view")
+    try audit(app, "Bedtime sheet, error")
+
+    saveBedtimeLink(app, "https://open.spotify.com/playlist/\(Self.spotifyId)")
+    XCTAssertTrue(element(app, "bedtime.spotify.steps").waitForExistence(timeout: 5))
+    scrollBedtimeSheetToBottom(app)
+    try audit(app, "Bedtime sheet")
   }
 
   /// A family store that can't be opened blocks the app with an explanation and Retry

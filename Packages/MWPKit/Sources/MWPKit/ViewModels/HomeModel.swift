@@ -116,6 +116,9 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
   /// The counts the Bedtime sheet offers.
   public static let bedtimeStoryRange = 1...5
   public static let defaultBedtimeStories = 2
+  /// Where the "After bedtime" Spotify link is kept (per device, in `UserDefaults`, as
+  /// `SpotifyLink.stored`). Not secret, but never logged.
+  public static let bedtimeLinkKey = "mwp.bedtime.afterLink"
 
   public private(set) var continueCard: ContinueCard?
   public private(set) var upNext: [StoryTile] = []
@@ -130,6 +133,9 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
   /// Bedtime sheet, then kept on this device (never synced). Change it with
   /// `setBedtimeStories(_:)`.
   public private(set) var bedtimeStories: Int
+  /// The Spotify album or playlist a grown-up saved to play after bedtime (see
+  /// `setBedtimeLink(_:)`); nil when none. Kept on this device only.
+  public private(set) var bedtimeLink: SpotifyLink?
 
   @ObservationIgnored private let catalog: CatalogStore
   @ObservationIgnored private let engine: PlaybackEngine
@@ -165,6 +171,7 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
     bedtimeStories =
       stored.flatMap { Self.bedtimeStoryRange.contains($0) ? $0 : nil }
       ?? Self.defaultBedtimeStories
+    bedtimeLink = defaults.string(forKey: Self.bedtimeLinkKey).flatMap(SpotifyLink.parse)
     self.calendar = calendar
     self.clock = clock
   }
@@ -289,6 +296,21 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
       isEnabled: canStart, stories: bedtimeStories, label: "Start bedtime", detail: detail,
       hint: canStart
         ? "Plays \(title), then stops after \(detail)." : "Choose who is listening first")
+  }
+
+  /// Saves the "After bedtime" link from what a grown-up pasted: a Spotify album or playlist link
+  /// or URI (`SpotifyLink.parse`), kept as its plain web link, tracking dropped. Empty text
+  /// removes the link. Returns false, changing nothing, when the text is not such a link.
+  @discardableResult public func setBedtimeLink(_ text: String) -> Bool {
+    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      bedtimeLink = nil
+      defaults.removeObject(forKey: Self.bedtimeLinkKey)
+      return true
+    }
+    guard let link = SpotifyLink.parse(text) else { return false }
+    bedtimeLink = link
+    defaults.set(link.stored, forKey: Self.bedtimeLinkKey)
+    return true
   }
 
   /// Clamped to `bedtimeStoryRange`.
