@@ -2,25 +2,32 @@
 
 The rules (hold time, unlock window, expiry, open-ended unlock, Lock, the wording of the
 durations) have unit tests in MWPKit: `GrownUpGateTests`. The Family tab's hold (including a
-release before 2 seconds) and Lock are covered by
-`SmokeTests.testGrownUpHoldUnlocksFamilyAndLockLocksAgain`. This run checks what they can't:
+release before 2 seconds, and a hold away from the card) and Lock are covered by
+`SmokeTests.testGrownUpHoldUnlocksFamilyAndLockLocksAgain`; that the page still scrolls, locked
+and unlocked, by `SmokeTests.testFamilyScrollsToDownloadsLockedAndUnlocked`. This run checks what they can't:
 VoiceOver, Switch Control and Reduce Motion on a device.
 
 The check is a `GrownUpGate` (MWPKit) plus `.grownUpHold($gate, copy:, onUnlocked:)` in
 `App/Sources/Views/GrownUpCheck.swift`, which gives a screen the hold, the VoiceOver / Switch
-Control action and the announcements. `GrownUpCard` is a presentation of the state (lock icon,
+Control action and the announcements. The press itself is taken by the card (or the kid lock
+corner) through `grownUpHoldTarget()`, which uses `onLongPressGesture` with a small
+`maximumDistance`; the modifier puts no gesture on the page, so a scroll view's content is never
+held back. `GrownUpCard` is a presentation of the state (lock icon,
 wording, Lock) and `GrownUpProgressLine` the progress; a screen can draw its own from the
-`\.grownUpHold` environment value. Each guarded thing owns its own gate. Family is the only use
-today (2 seconds to hold, 5 minutes unlocked).
+`\.grownUpHold` environment value. Each guarded thing owns its own gate. Family (2 seconds to hold, 5
+minutes unlocked), kid mode's lock corner and the "kid mode was removed" notice use it.
 
 ## Press and hold
 
-1. Family tab: press and hold anywhere on the page. After a third of a second a line fills along
-   the bottom of the "For grown-ups" card; a tap or the start of a scroll shows nothing. Let go
-   early: the line disappears and nothing unlocks.
-2. Hold for 2 seconds: the card reads "Changes unlocked" and the haptic taps. It locks again
+1. Family tab: press and hold the "For grown-ups" card. After a third of a second a line fills
+   along its bottom; a tap shows nothing. Let go early: the line disappears and nothing unlocks.
+   Holding elsewhere on the page does nothing.
+2. Swipe up to scroll the page, starting on the card and starting elsewhere, locked and
+   unlocked, at the largest text size: it scrolls to Downloads every time, and the line does
+   not show for a swipe.
+3. Hold the card for 2 seconds: the card reads "Changes unlocked" and the haptic taps. It locks again
    after 5 minutes or with **Lock**. While unlocked, holding shows no line.
-3. With **Reduce Motion** on, the line fills in steps instead of continuously, and unlocking
+4. With **Reduce Motion** on, the line fills in steps instead of continuously, and unlocking
    and locking fade instead of springing.
 
 ## VoiceOver and Switch Control

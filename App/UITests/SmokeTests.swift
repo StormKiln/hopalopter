@@ -63,11 +63,11 @@ final class SmokeTests: XCTestCase {
 
   // MARK: Kid mode
 
-  /// Holds the Listeners header on Family for 2.5 s: Family's grown-up check opens.
+  /// Holds the grown-ups card on Family for 2.5 s: Family's grown-up check opens.
   private func unlockFamily(_ app: XCUIApplication) {
-    let header = app.staticTexts["Listeners"].firstMatch
-    XCTAssertTrue(header.waitForExistence(timeout: 10), "no Listeners header to hold")
-    header.press(forDuration: 2.5)
+    let card = familyCard(app)
+    XCTAssertTrue(card.waitForExistence(timeout: 10), "no grown-ups card to hold")
+    card.press(forDuration: 2.5)
     XCTAssertTrue(
       app.staticTexts["Changes unlocked"].waitForExistence(timeout: 5), "holding did not unlock")
   }
@@ -585,14 +585,21 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(element(app, "mini.title").isHittable)
   }
 
-  /// The grown-up check on Family: a short press does nothing, holding for 2 seconds anywhere on
-  /// the page (here the Listeners header, not the card) unlocks, and Lock puts it back. The gate's
-  /// rules are unit tested in MWPKit; this is the gesture itself, including release before 2 s.
+  /// The Family tab's grown-up card, whatever its wording (locked: "For grown-ups, ...").
+  private func familyCard(_ app: XCUIApplication) -> XCUIElement {
+    app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label BEGINSWITH 'For grown-ups'")).firstMatch
+  }
+
+  /// The grown-up check on Family: a short press does nothing, holding the card for 2 seconds
+  /// unlocks, and Lock puts it back. The gate's rules are unit tested in MWPKit; this is the
+  /// gesture itself, including release before 2 s. Holding elsewhere on the page (the Listeners
+  /// header) does not unlock: the hold lives on the card so the page itself is free to scroll
+  /// (`testFamilyScrollsToDownloadsLockedAndUnlocked`).
   func testGrownUpHoldUnlocksFamilyAndLockLocksAgain() {
     let app = launch(["-StartScreen", "family"])
     chooseListeners(app)
-    let locked = app.descendants(matching: .any)
-      .matching(NSPredicate(format: "label BEGINSWITH 'For grown-ups'")).firstMatch
+    let locked = familyCard(app)
     XCTAssertTrue(locked.waitForExistence(timeout: 10), "the grown-up card did not show")
     let unlocked = app.staticTexts["Changes unlocked"]
 
@@ -602,10 +609,62 @@ final class SmokeTests: XCTestCase {
     let header = app.staticTexts["Listeners"].firstMatch
     XCTAssertTrue(header.exists, "no Listeners header to hold")
     header.press(forDuration: 2.5)
-    XCTAssertTrue(unlocked.waitForExistence(timeout: 5), "holding for 2 seconds did not unlock")
+    XCTAssertFalse(unlocked.waitForExistence(timeout: 2), "holding away from the card unlocked changes")
+
+    locked.press(forDuration: 2.5)
+    XCTAssertTrue(unlocked.waitForExistence(timeout: 5), "holding the card for 2 seconds did not unlock")
 
     app.buttons["Lock"].tap()
     XCTAssertTrue(locked.waitForExistence(timeout: 5), "Lock did not lock again")
+  }
+
+  /// The page is taller than the screen at the largest text size; swipes must carry it up to
+  /// Downloads (the last section), locked and unlocked. The hold used to sit on the whole page
+  /// and stopped it scrolling, "even after unlocking". The first swipe starts on the card, where
+  /// a thumb lands first.
+  func testFamilyScrollsToDownloadsLockedAndUnlocked() {
+    let app = launch([
+      "-StartScreen", "family", "-UIPreferredContentSizeCategoryName",
+      "UICTContentSizeCategoryAccessibilityXXXL",
+    ])
+    chooseListeners(app)
+    let card = familyCard(app)
+    XCTAssertTrue(card.waitForExistence(timeout: 10), "the grown-up card did not show")
+    let downloads = app.staticTexts["Downloads"].firstMatch
+
+    func drag(from: CGFloat, to: CGFloat) {
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from)).press(
+        forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)),
+        withVelocity: .fast, thenHoldForDuration: 0.1)
+    }
+    func scrollToDownloadsAndBack(_ state: String) {
+      XCTAssertFalse(
+        downloads.exists && downloads.isHittable,
+        "\(state): Downloads already on screen: the page is not taller than the screen")
+      var swipes = 0
+      while !(downloads.exists && downloads.isHittable), swipes < 12 {
+        drag(from: swipes == 0 ? 0.3 : 0.75, to: 0.2)
+        swipes += 1
+      }
+      XCTAssertTrue(downloads.exists && downloads.isHittable, "\(state): swiping never reached Downloads")
+      // And back, so the next state starts from the top.
+      // (The card's wording changes with the lock, so look for either.)
+      let title = app.staticTexts["Changes unlocked"]
+      func cardOnScreen() -> Bool { card.isHittable || title.isHittable }
+      swipes = 0
+      while !cardOnScreen(), swipes < 12 {
+        drag(from: 0.25, to: 0.8)
+        swipes += 1
+      }
+      XCTAssertTrue(cardOnScreen(), "\(state): could not scroll back to the card")
+    }
+
+    scrollToDownloadsAndBack("locked")
+
+    card.press(forDuration: 2.5)
+    XCTAssertTrue(
+      app.staticTexts["Changes unlocked"].waitForExistence(timeout: 5), "holding the card did not unlock")
+    scrollToDownloadsAndBack("unlocked")
   }
 
   /// Taps Stories' tile for the fixture's collection, pushing it onto Stories' stack.
