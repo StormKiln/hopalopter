@@ -27,25 +27,241 @@ final class SmokeTests: XCTestCase {
   }
 
   /// Kid mode was on for a profile that no longer exists: "Who's listening?" opens with the
-  /// notice, closing it clears the notice, and a relaunch does not show it again.
-  func testKidModeRemovedNoticeShowsOnceThenIsGone() {
+  /// notice. Closing the screen does not clear it (a child could): only the grown-up hold does,
+  /// not a tap or a short press, and a relaunch does not show it again once it has gone.
+  func testKidModeRemovedNoticeStaysUntilAGrownUpHoldsIt() {
     let first = launch(["-SeedKidModeRemoved"])
-    let notice = first.staticTexts["who.kidModeRemoved"]
+    let notice = element(first, "who.kidModeRemoved")
     XCTAssertTrue(notice.waitForExistence(timeout: 15), "the removal notice did not show")
-    XCTAssertEqual(notice.label, "The listener for kid mode was removed")
+    XCTAssertTrue(
+      notice.label.hasPrefix("The listener for kid mode was removed"), "notice: \(notice.label)")
+    notice.tap()
+    notice.press(forDuration: 1)
+    XCTAssertTrue(notice.exists, "a tap or a short press dismissed the notice")
     first.buttons["who.tile.Ivy"].tap()
     let listen = first.buttons["who.listen"]
     XCTAssertTrue(listen.isEnabled)
     listen.tap()
     XCTAssertTrue(
       first.buttons["who.listen"].waitForNonExistence(timeout: 10), "Who's listening? stayed open")
-    XCTAssertFalse(notice.exists)
+
+    // Closing it without the hold left the notice for the next grown-up.
+    let who = first.buttons.matching(NSPredicate(format: "label BEGINSWITH \"Who's listening\""))
+      .firstMatch
+    XCTAssertTrue(who.waitForExistence(timeout: 10), "Home has no Who's listening button")
+    who.tap()
+    XCTAssertTrue(notice.waitForExistence(timeout: 10), "closing the screen cleared the notice")
+    notice.press(forDuration: 2.5)
+    XCTAssertTrue(notice.waitForNonExistence(timeout: 5), "holding did not dismiss the notice")
     first.terminate()
 
     let second = launch()
     XCTAssertTrue(
       second.buttons["who.tile.Ivy"].waitForExistence(timeout: 15), "Who's listening? did not appear")
-    XCTAssertFalse(second.staticTexts["who.kidModeRemoved"].exists, "the notice came back")
+    XCTAssertFalse(element(second, "who.kidModeRemoved").exists, "the notice came back")
+  }
+
+  // MARK: Kid mode
+
+  /// Holds the Listeners header on Family for 2.5 s: Family's grown-up check opens.
+  private func unlockFamily(_ app: XCUIApplication) {
+    let header = app.staticTexts["Listeners"].firstMatch
+    XCTAssertTrue(header.waitForExistence(timeout: 10), "no Listeners header to hold")
+    header.press(forDuration: 2.5)
+    XCTAssertTrue(
+      app.staticTexts["Changes unlocked"].waitForExistence(timeout: 5), "holding did not unlock")
+  }
+
+  /// "Start kid mode" on an unlocked Family tab, then the listener in the sheet that asks.
+  private func startKidMode(_ app: XCUIApplication, for name: String) {
+    let start = app.buttons["family.kidMode.start"]
+    XCTAssertTrue(start.waitForExistence(timeout: 5), "Family has no Start kid mode once unlocked")
+    start.tap()
+    let pick = app.sheets.buttons[name]
+    XCTAssertTrue(pick.waitForExistence(timeout: 5), "kid mode did not ask who it is for")
+    pick.tap()
+    XCTAssertTrue(
+      element(app, "kid.lock").waitForExistence(timeout: 10), "the kid screen did not show")
+  }
+
+  /// A tap and a short press on the lock corner leave kid mode on; holding it for 2 s ends it.
+  private func leaveKidMode(_ app: XCUIApplication) {
+    let lock = element(app, "kid.lock")
+    waitUntilSettled(lock)
+    lock.tap()
+    lock.press(forDuration: 1)
+    XCTAssertTrue(app.buttons["kid.play"].exists, "a tap or short press left kid mode")
+    lock.press(forDuration: 2.5)
+    waitForDisappearance(app.buttons["kid.play"])
+    XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10), "the tabs did not return")
+  }
+
+  /// Nothing a child could use to reach a grown-up screen is on the kid screen: no tabs, no mini
+  /// player, and no element named for Settings, Family, Cast, AirPlay, delete, download or search
+  /// among the buttons, fields and identifiers.
+  private func assertKidScreenHasNoGrownUpControls(_ app: XCUIApplication) {
+    XCTAssertFalse(app.tabBars.firstMatch.exists, "the tab bar is on the kid screen")
+    XCTAssertFalse(app.searchFields.firstMatch.exists, "a search field is on the kid screen")
+    XCTAssertFalse(app.textFields.firstMatch.exists, "a text field is on the kid screen")
+    let banned = ["settings", "family", "cast", "airplay", "delete", "download", "search", "timer"]
+    for query in [app.buttons, app.links, app.switches, app.menuItems, app.sliders] {
+      for element in query.allElementsBoundByIndex {
+        let words = "\(element.label) \(element.identifier)".lowercased()
+        for word in banned {
+          XCTAssertFalse(
+            words.contains(word), "kid screen has '\(element.label)' (\(element.identifier))")
+        }
+      }
+    }
+    for id in ["mini.title", "mini.card", "nowplaying.title", "nowplaying.cast", "search.field"] {
+      XCTAssertFalse(element(app, id).exists, "\(id) is on the kid screen")
+    }
+  }
+
+  /// Family → Start kid mode (through the grown-up hold) → the kid screen: big art, a big play,
+  /// the next stories, no grown-up controls; play and pause work; leaving needs the 2 s hold.
+  func testKidModeStartsFromFamilyAndLeavesOnlyWithTheHold() {
+    let app = launch(["-StartScreen", "family"])
+    chooseListeners(app)
+    XCTAssertFalse(
+      app.buttons["family.kidMode.start"].exists, "Start kid mode is there before unlocking")
+    unlockFamily(app)
+    startKidMode(app, for: "Ivy")
+
+    let play = app.buttons["kid.play"]
+    XCTAssertTrue(play.waitForExistence(timeout: 10), "no big play")
+    waitUntilSettled(play)
+    XCTAssertEqual(play.label, "Play The Lantern Path")
+    XCTAssertEqual(element(app, "kid.title").label, "The Lantern Path")
+    let next = app.buttons["kid.tile.tests-s1-e02"]
+    XCTAssertTrue(next.exists, "the next story is not a tile")
+    XCTAssertEqual(next.label, "Play The Quiet Pond")
+    assertKidScreenHasNoGrownUpControls(app)
+    for (name, control) in [("lock", element(app, "kid.lock")), ("play", play), ("tile", next)] {
+      XCTAssertGreaterThanOrEqual(control.frame.height, 55.5, "the \(name) is under 56 pt")
+      XCTAssertGreaterThanOrEqual(control.frame.width, 55.5, "the \(name) is under 56 pt")
+    }
+
+    // Play, then pause at once: the stories are 30 s and CI is slow.
+    play.tap()
+    let paused = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == 'Pause The Lantern Path'"), object: play)
+    XCTAssertEqual(XCTWaiter().wait(for: [paused], timeout: 10), .completed, "did not play")
+    play.tap()
+    let stopped = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == 'Play The Lantern Path'"), object: play)
+    XCTAssertEqual(XCTWaiter().wait(for: [stopped], timeout: 10), .completed, "did not pause")
+
+    leaveKidMode(app)
+    // (DEBUG `-StartScreen family` still applies when the tabs are rebuilt: go Home.)
+    app.tabBars.buttons["Home"].tap()
+    XCTAssertTrue(
+      app.buttons["home.continue.play"].waitForExistence(timeout: 10), "the normal app is not back")
+  }
+
+  /// A tile starts its story; the big art follows it.
+  func testKidModeTilePlaysThatStory() {
+    let app = launch(["-KidMode", "Ivy"])
+    let tile = app.buttons["kid.tile.tests-s1-e02"]
+    XCTAssertTrue(tile.waitForExistence(timeout: 15), "the kid screen did not show")
+    waitUntilSettled(tile)
+    tile.tap()
+    let title = element(app, "kid.title")
+    let changed = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == %@", "The Quiet Pond"), object: title)
+    XCTAssertEqual(XCTWaiter().wait(for: [changed], timeout: 10), .completed, "the tile did not play")
+    let play = app.buttons["kid.play"]
+    XCTAssertEqual(play.label, "Pause The Quiet Pond")
+    play.tap()
+    let stopped = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == 'Play The Quiet Pond'"), object: play)
+    XCTAssertEqual(XCTWaiter().wait(for: [stopped], timeout: 10), .completed, "did not pause")
+  }
+
+  /// A story playing when kid mode starts carries on (the kid screen's button says Pause), and
+  /// carries on when a grown-up leaves.
+  func testKidModeKeepsAPlayingStoryGoingWhenItStartsAndEnds() {
+    let app = launch()
+    chooseListeners(app)
+    startFirstStory(app)
+    app.tabBars.buttons["Family"].tap()
+    unlockFamily(app)
+    startKidMode(app, for: "Ivy")
+    let play = app.buttons["kid.play"]
+    XCTAssertTrue(play.waitForExistence(timeout: 10))
+    XCTAssertEqual(play.label, "Pause The Lantern Path", "entering kid mode stopped the story")
+
+    leaveKidMode(app)
+    XCTAssertTrue(
+      app.buttons["Pause"].firstMatch.waitForExistence(timeout: 10), "leaving stopped the story")
+    XCTAssertFalse(app.buttons["who.listen"].exists, "Who's listening? opened")
+    pauseFromMiniPlayer(app)
+  }
+
+  /// Nobody was chosen for the grown-ups on this device (the phone is the child's): leaving kid
+  /// mode while a story plays does not stop it or ask who is listening.
+  func testLeavingKidModeWithNobodyChosenDoesNotStopTheStory() {
+    let app = launch(["-KidMode", "Ivy"])
+    let play = app.buttons["kid.play"]
+    XCTAssertTrue(play.waitForExistence(timeout: 15), "the kid screen did not show")
+    waitUntilSettled(play)
+    play.tap()
+    let playing = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == 'Pause The Lantern Path'"), object: play)
+    XCTAssertEqual(XCTWaiter().wait(for: [playing], timeout: 10), .completed, "did not play")
+
+    leaveKidMode(app)
+    XCTAssertTrue(
+      app.buttons["Pause"].firstMatch.waitForExistence(timeout: 10), "leaving stopped the story")
+    XCTAssertFalse(app.buttons["who.listen"].exists, "Who's listening? opened")
+    pauseFromMiniPlayer(app)
+  }
+
+  /// At the largest text size the lock, the play and a tile are whole on screen (the page
+  /// scrolls to them) and a tap on the tile reaches its story.
+  func testKidModeIsHittableAtTheLargestTextSize() {
+    let app = launch([
+      "-KidMode", "Ivy", "-UIPreferredContentSizeCategoryName",
+      "UICTContentSizeCategoryAccessibilityXXXL",
+    ])
+    let play = app.buttons["kid.play"]
+    XCTAssertTrue(play.waitForExistence(timeout: 15), "the kid screen did not show")
+    waitUntilSettled(play)
+    let screen = app.windows.firstMatch.frame
+    XCTAssertTrue(element(app, "kid.lock").isHittable, "the lock is clipped")
+    XCTAssertGreaterThanOrEqual(element(app, "kid.lock").frame.height, 55.5)
+    XCTAssertTrue(screen.contains(element(app, "kid.lock").frame), "the lock is cut off")
+    func isWhole(_ element: XCUIElement) -> Bool { element.exists && screen.contains(element.frame) }
+    var swipes = 0
+    while !isWhole(play), swipes < 6 {
+      app.swipeUp()
+      swipes += 1
+    }
+    XCTAssertTrue(isWhole(play), "the play is cut off at the largest text size")
+    XCTAssertTrue(play.isHittable, "the play is clipped")
+    let tile = app.buttons["kid.tile.tests-s1-e02"]
+    swipes = 0
+    while !isWhole(tile), swipes < 6 {
+      app.swipeUp()
+      swipes += 1
+    }
+    XCTAssertTrue(isWhole(tile), "a tile cannot be reached at the largest text size")
+    XCTAssertTrue(tile.isHittable)
+    XCTAssertGreaterThanOrEqual(tile.frame.height, 55.5)
+    tile.tap()
+    let started = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == 'Pause The Quiet Pond'"), object: play)
+    XCTAssertEqual(XCTWaiter().wait(for: [started], timeout: 10), .completed, "the tile did not play")
+    play.tap()
+  }
+
+  /// The kid screen passes the accessibility audit.
+  func testKidModeAccessibilityAudit() throws {
+    let app = launch(["-KidMode", "Ivy"])
+    let play = app.buttons["kid.play"]
+    XCTAssertTrue(play.waitForExistence(timeout: 15), "the kid screen did not show")
+    waitUntilSettled(play)
+    try audit(app, "Kid mode")
   }
 
   /// Elements the audit reports for contrast but that are verified fine elsewhere, by screen.
@@ -64,6 +280,11 @@ final class SmokeTests: XCTestCase {
       "Tests, season 1, story 1. 1 min",
     ],
     "Collection": ["1 season"],
+    // A tile's title: `ink` on the page background (ContrastTests: 4.5:1 or better), but the audit
+    // reports the element whose frame also holds the cover art above it.
+    "Kid mode": [
+      "The Quiet Pond", "The Sleepy Fox", "Doggie Falls in Love", "Doggie\u{2019}s Magic Wand",
+    ],
     "Now Playing": ["Ivy and Theo", "AirPlay"],
     // A big-cover tile is one element: the cover picture and the title under it.
     "Voice results": ["Doggie Falls in Love", "Doggie\u{2019}s Magic Wand"],

@@ -57,6 +57,8 @@ import os
   let selection: ListenerSelection
   let who: WhoListeningModel
   let home: HomeModel
+  /// What the kid screen shows (kid mode replaces the tabs with it).
+  let kidScreen: KidScreenModel
   /// Search over the whole library (Home's search field).
   let search: SearchModel
   /// The microphone button next to it: listens on the device and fills the field.
@@ -101,6 +103,9 @@ import os
   /// Family's grown-up check: its edits are unlocked while this is open. Each guarded thing has its
   /// own gate; this one belongs to Family alone.
   var familyGate = GrownUpGate()
+  /// Kid mode's own grown-up check, held at the lock corner on the kid screen to leave. Never
+  /// unlocks Family (or anything else), and is locked again the moment kid mode ends.
+  var kidGate = GrownUpGate()
   /// Bumped when Home should reload (selection, playback or profile changes).
   private(set) var modelsVersion = 0
   /// Set by DEBUG `-StartScreen`; read once by the main view.
@@ -242,6 +247,7 @@ import os
     home = HomeModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, favourites: favourites,
       selection: selection, defaults: defaults)
+    kidScreen = KidScreenModel(home: home, catalog: catalog)
     search = SearchModel(
       catalog: catalog, engine: engine, store: store, profiles: profiles, selection: selection)
     voice = VoiceSearchModel(
@@ -646,6 +652,39 @@ import os
     collectionRequest = CollectionRequest(place: place)
   }
 
+  // MARK: Kid mode
+
+  /// Starts kid mode for `profileId`, once Family's grown-up check is open (the row that calls
+  /// this is only there then). The story that is playing carries on: the engine follows the
+  /// selection to the child without a stop (`ListenerSync`). Family is locked again, so the
+  /// grown-up's unlock does not outlast the hand-over. False when nothing changed.
+  @discardableResult
+  func startKidMode(profileId: String) async -> Bool {
+    guard !isPairing, selection.enterKidMode(profileId: profileId, gate: familyGate) else {
+      return false
+    }
+    familyGate.lock()
+    kidGate.lock()
+    showNowPlaying = false
+    await listenersChanged()
+    return true
+  }
+
+  /// Leaves kid mode once the lock corner's hold has opened `kidGate`, and locks it again. When
+  /// the grown-ups had nobody chosen on this device, a story that is playing keeps the child as
+  /// its listener (the empty selection is held, as when "Who's listening?" closes empty) rather
+  /// than being stopped. Whatever happens the gate ends locked: a gate left open would make the
+  /// next hold on the corner a no-op.
+  @discardableResult
+  func leaveKidMode() async -> Bool {
+    defer { kidGate.lock() }
+    guard selection.exitKidMode(gate: kidGate) else { return false }
+    holdEmptySelection = ListenerChoosing.holdsEmptySelection(
+      choosingEnded: true, isPlaying: engine.isPlaying)
+    await listenersChanged()
+    return true
+  }
+
   // MARK: Favourites
 
   /// A heart was tapped: hearts the story for the selected listeners, or clears it when all of
@@ -737,5 +776,13 @@ enum StartScreen: String {
   extension AppContainer {
     /// Unlocks the grown-up check (DEBUG launch arguments only).
     func debugUnlock() { familyGate.unlock() }
+
+    /// Starts kid mode for `profileId` without a grown-up having held anything (DEBUG launch
+    /// arguments only).
+    func debugEnterKidMode(profileId: String) {
+      var gate = GrownUpGate()
+      gate.unlock()
+      selection.enterKidMode(profileId: profileId, gate: gate)
+    }
   }
 #endif

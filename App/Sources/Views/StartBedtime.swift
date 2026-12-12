@@ -21,7 +21,9 @@ struct StartBedtimeControls: View {
         : AnyLayout(HStackLayout(spacing: 10))
       layout {
         start(button)
-        options
+        // Kid mode has no Home, so this is never on screen then; a child still must not reach
+        // the Bedtime sheet, which has no grown-up check of its own.
+        if !app.selection.kidMode.isOn { options }
       }
       .padding(.top, 14)
       .sheet(isPresented: $showingSheet) {

@@ -302,6 +302,21 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
   /// Continue card invites and Start bedtime plays. Nil with no catalog or no story in it.
   public var firstStoryId: String? { catalog.index.flatMap(firstStory)?.id }
 
+  /// With no history yet: the card that invites the very first story (`firstStoryId`), which
+  /// Home shows in place of Continue. Nil with no catalog or no story in it.
+  public var firstStoryCard: ContinueCard? {
+    guard let index = catalog.index, let episode = firstStory(index),
+      let season = index.season(episode.seasonId),
+      let collection = index.collection(season.collectionId)
+    else { return nil }
+    return ContinueCard(
+      episodeId: episode.id, title: episode.title,
+      subtitle:
+        "\(StoryText.shortName(collection)), season \(season.number), story \(episode.number)",
+      remainingText: StoryText.shortDuration(episode.durationSec), position: 0,
+      artworkURL: catalog.artworkURL(Self.artworkPath(episode, season, collection)))
+  }
+
   private func firstStory(_ index: CatalogIndex) -> Episode? {
     guard let collection = index.collections.first,
       let season = index.seasons(inCollection: collection.id).first
@@ -404,26 +419,8 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
       position: target.position,
       artworkURL: catalog.artworkURL(Self.artworkPath(episode, season, collection)))
 
-    // The stories after this one in library order: they may run on into the next collection,
-    // so each tile takes its artwork from its own season and collection.
-    var tiles: [StoryTile] = []
-    var tileSeasons: [Season] = []
-    var cursor = episode.id
-    while tiles.count < Self.maxUpNext, let next = index.nextEpisode(after: cursor) {
-      let nextSeason = index.season(next.seasonId)
-      if let nextSeason { tileSeasons.append(nextSeason) }
-      let nextCollection = nextSeason.flatMap { index.collection($0.collectionId) }
-      // A story in another collection says which ("Tales, story 1").
-      var detail = "Story \(next.number)"
-      if let nextCollection, nextCollection.id != collection.id {
-        detail = "\(StoryText.shortName(nextCollection)), story \(next.number)"
-      }
-      tiles.append(
-        StoryTile(
-          id: next.id, title: next.title, detail: detail,
-          artworkURL: catalog.artworkURL(Self.artworkPath(next, nextSeason, nextCollection))))
-      cursor = next.id
-    }
+    let (tiles, tileSeasons) = nextTiles(
+      after: episode.id, in: index, from: collection, limit: Self.maxUpNext)
     upNext = tiles
     // A caption only when every tile is from one season; a season of another collection than
     // the story's names its collection too ("Tales, season 1").
@@ -437,6 +434,34 @@ public enum StartBedtimeOutcome: Sendable, Equatable {
     } else {
       upNextCaption = nil
     }
+  }
+
+  /// The stories after `id` in library order, at most `limit`: they may run on into the next
+  /// collection, so each tile takes its artwork from its own season and collection, and one in
+  /// another collection than `collection` says which ("Tales, story 1"). Also their seasons.
+  func nextTiles(
+    after id: String, in index: CatalogIndex, from collection: StoryCollection, limit: Int
+  )
+    -> (tiles: [StoryTile], seasons: [Season])
+  {
+    var tiles: [StoryTile] = []
+    var seasons: [Season] = []
+    var cursor = id
+    while tiles.count < limit, let next = index.nextEpisode(after: cursor) {
+      let nextSeason = index.season(next.seasonId)
+      if let nextSeason { seasons.append(nextSeason) }
+      let nextCollection = nextSeason.flatMap { index.collection($0.collectionId) }
+      var detail = "Story \(next.number)"
+      if let nextCollection, nextCollection.id != collection.id {
+        detail = "\(StoryText.shortName(nextCollection)), story \(next.number)"
+      }
+      tiles.append(
+        StoryTile(
+          id: next.id, title: next.title, detail: detail,
+          artworkURL: catalog.artworkURL(Self.artworkPath(next, nextSeason, nextCollection))))
+      cursor = next.id
+    }
+    return (tiles, seasons)
   }
 
   /// Top stories by listens summed over the current listeners; ties keep story order;

@@ -7,7 +7,8 @@ import Observation
 /// cannot be changed. One profile only: no group listening in v1.
 ///
 /// This is the state only. Entering and leaving go through `ListenerSelection`
-/// (`enterKidMode(profileId:)`, `exitKidMode()`), which knows which profiles exist.
+/// (`enterKidMode(profileId:gate:)`, `exitKidMode(gate:)`), which knows which profiles exist and
+/// needs an unlocked grown-up gate for each.
 @MainActor @Observable
 public final class KidModeState {
   public static let defaultsKey = "mwp.kidMode.profile"
@@ -44,7 +45,7 @@ public final class KidModeState {
   }
 
   /// Turns kid mode on for `profileId`. Callers check that the profile exists
-  /// (`ListenerSelection.enterKidMode(profileId:)`).
+  /// (`ListenerSelection.enterKidMode(profileId:gate:)`).
   func enter(profileId: String) {
     mode = .on(profileId: profileId)
     defaults.set(profileId, forKey: Self.defaultsKey)

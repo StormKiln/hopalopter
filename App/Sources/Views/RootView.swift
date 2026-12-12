@@ -2,8 +2,8 @@ import MWPCore
 import MWPKit
 import SwiftUI
 
-/// Launch flow: no profiles → "Add the first listener"; nobody selected on this device →
-/// "Who's listening?"; otherwise the main tabs (iPhone) or sidebar (iPad).
+/// Launch flow: no profiles → "Add the first listener"; kid mode on → the kid screen; nobody
+/// selected on this device → "Who's listening?"; otherwise the main tabs (iPhone) or sidebar (iPad).
 struct RootView: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
@@ -17,6 +17,10 @@ struct RootView: View {
       } else if app.profiles.profiles.isEmpty {
         OnboardingView()
           .transition(.opacity)
+      } else if app.selection.kidMode.isOn {
+        // Before "Who's listening?": a child is never asked, or shown the grown-ups' screens.
+        KidModeView()
+          .transition(.opacity)
       } else if app.needsWhoListening {
         WhoListeningView {
           withAnimation(.easeInOut(duration: 0.35)) { app.needsWhoListening = false }
@@ -29,6 +33,7 @@ struct RootView: View {
     }
     .animation(.easeInOut(duration: 0.35), value: app.isReady)
     .animation(.easeInOut(duration: 0.35), value: app.profiles.profiles.isEmpty)
+    .animation(.easeInOut(duration: 0.35), value: app.selection.kidMode.isOn)
     .tint(palette.ink)
     // Connect lives here, not in a tab or onboarding, so "Connected" stays up when pairing
     // brings in profiles and onboarding gives way to the main tabs.

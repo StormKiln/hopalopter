@@ -16,6 +16,8 @@
   /// - `-SeedKidModeRemoved`: with `-UITestFixture`, kid mode was on for a profile that no longer
   ///   exists (written before the selection is created, as a relaunch would find it), so
   ///   "Who's listening?" shows "The listener for kid mode was removed".
+  /// - `-KidMode <name>`: starts in kid mode for the profile with that name (Ivy under
+  ///   `-UITestFixture` or `-SeedProfiles`), as if a grown-up had started it from Family.
   /// - `-SimulateStoreFailure`: the first attempt to open the family store fails (Retry works).
   /// - `-PairLink <mwp://pair?…>`: opens Family → Connect with that link, as if it had been
   ///   opened from outside. Under `-UITestFixture` the grown-up check is skipped and Join is
@@ -108,6 +110,14 @@
           }
         } catch {
           print("SeedProfiles failed: \(error)")
+        }
+      }
+      if let i = args.firstIndex(of: "-KidMode"), i + 1 < args.count {
+        app.who.reconcile()
+        if let kid = app.profiles.profiles.first(where: { $0.name == args[i + 1] && !$0.deleted }) {
+          app.debugEnterKidMode(profileId: kid.id)
+        } else {
+          print("-KidMode: no listener named \(args[i + 1])")
         }
       }
       if let i = args.firstIndex(of: "-StartScreen"), i + 1 < args.count {

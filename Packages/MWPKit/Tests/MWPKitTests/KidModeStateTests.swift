@@ -11,6 +11,13 @@ import Testing
   private let theo = "22222222-0000-0000-0000-000000000002"
   private let mum = "33333333-0000-0000-0000-000000000003"
 
+  /// A grown-up check that has been passed: what entering and leaving kid mode require.
+  private var open: GrownUpGate {
+    var gate = GrownUpGate()
+    gate.unlock()
+    return gate
+  }
+
   private func defaults() -> UserDefaults {
     UserDefaults(suiteName: "mwp.test.\(UUID().uuidString)")!
   }
@@ -33,7 +40,7 @@ import Testing
     let s = ListenerSelection(defaults: d)
     s.reconcile(with: family())
     for id in grownUps { s.toggle(id) }
-    #expect(s.enterKidMode(profileId: kid))
+    #expect(s.enterKidMode(profileId: kid, gate: open))
     return (s, d)
   }
 
@@ -87,13 +94,13 @@ import Testing
   @Test func entryNeedsALiveKnownProfile() {
     let d = defaults()
     let s = ListenerSelection(defaults: d)
-    #expect(!s.enterKidMode(profileId: ivy))  // profiles not read yet
+    #expect(!s.enterKidMode(profileId: ivy, gate: open))  // profiles not read yet
     s.reconcile(with: family(deleted: [theo]))
-    #expect(!s.enterKidMode(profileId: theo))  // deleted
-    #expect(!s.enterKidMode(profileId: "nobody"))  // unknown
+    #expect(!s.enterKidMode(profileId: theo, gate: open))  // deleted
+    #expect(!s.enterKidMode(profileId: "nobody", gate: open))  // unknown
     #expect(!s.kidMode.isOn)
     #expect(s.selectedIds.isEmpty)
-    #expect(s.enterKidMode(profileId: ivy))
+    #expect(s.enterKidMode(profileId: ivy, gate: open))
     #expect(s.kidMode.mode == .on(profileId: ivy))
   }
 
@@ -112,7 +119,7 @@ import Testing
 
   @Test func leavingKidModeRestoresThePreviousGrownUpSelection() {
     let (s, d) = inKidMode(ivy, grownUps: [theo, mum])
-    s.exitKidMode()
+    #expect(s.exitKidMode(gate: open))
     #expect(s.selectedIds == [theo, mum])
     #expect(ListenerSelection(defaults: d).selectedIds == [theo, mum])
   }
@@ -121,7 +128,7 @@ import Testing
     let (_, d) = inKidMode(ivy, grownUps: [mum])
     let relaunched = ListenerSelection(defaults: d)
     relaunched.reconcile(with: family())
-    relaunched.exitKidMode()
+    relaunched.exitKidMode(gate: open)
     #expect(relaunched.selectedIds == [mum])
   }
 
@@ -166,7 +173,7 @@ import Testing
     let (s, _) = inKidMode(ivy, grownUps: [theo, mum])
     s.reconcile(with: family(deleted: [theo]))
     #expect(s.selectedIds == [ivy])
-    s.exitKidMode()
+    s.exitKidMode(gate: open)
     #expect(s.selectedIds == [mum])
   }
 
@@ -183,13 +190,13 @@ import Testing
   @Test func startingKidModeAgainClearsTheNotice() {
     let (s, _) = inKidMode(ivy)
     s.reconcile(with: family(deleted: [ivy]))
-    #expect(s.enterKidMode(profileId: theo))
+    #expect(s.enterKidMode(profileId: theo, gate: open))
     #expect(!s.kidMode.removedNoticePending)
   }
 
   @Test func leavingKidModeOnPurposeLeavesNoNotice() {
     let (s, _) = inKidMode(ivy)
-    s.exitKidMode()
+    s.exitKidMode(gate: open)
     #expect(!s.kidMode.removedNoticePending)
   }
 
@@ -212,7 +219,7 @@ import Testing
       episodeId: "legends-s1-e01", listeners: s.selectedIds, reason: .userSelected)
     #expect(h.engine.listeners == [a, b])
 
-    #expect(s.enterKidMode(profileId: b))
+    #expect(s.enterKidMode(profileId: b, gate: open))
     #expect(action(s, h) == .change([b]))
     await h.engine.changeListeners(s.selectedIds)
     #expect(h.engine.listeners == [b])
@@ -231,7 +238,7 @@ import Testing
     let s = ListenerSelection(defaults: d)
     s.reconcile(with: family())
     s.toggle(theo)
-    #expect(s.enterKidMode(profileId: ivy))
+    #expect(s.enterKidMode(profileId: ivy, gate: open))
     #expect(d.string(forKey: KidModeState.defaultsKey) == ivy)
     #expect(d.stringArray(forKey: ListenerSelection.defaultsKey) == [theo])
     let keys = Set(d.dictionaryRepresentation().keys.filter { $0.hasPrefix("mwp.") })
@@ -239,5 +246,83 @@ import Testing
     s.reconcile(with: family(deleted: [ivy]))
     #expect(d.string(forKey: KidModeState.defaultsKey) == nil)
     #expect(d.bool(forKey: KidModeState.removedNoticeKey))
+  }
+
+  // MARK: Review decision: a gate on enter and exit
+
+  @Test func enteringNeedsAnUnlockedGate() {
+    let s = ListenerSelection(defaults: defaults())
+    s.reconcile(with: family())
+    s.toggle(theo)
+    #expect(!s.enterKidMode(profileId: ivy, gate: GrownUpGate()))  // never unlocked
+    var lapsed = GrownUpGate()
+    lapsed.unlock(until: .now.advanced(by: .seconds(-1)))
+    #expect(!s.enterKidMode(profileId: ivy, gate: lapsed))  // ran out
+    var locked = open
+    locked.lock()
+    #expect(!s.enterKidMode(profileId: ivy, gate: locked))  // locked again
+    #expect(!s.kidMode.isOn)
+    #expect(s.selectedIds == [theo])
+    #expect(s.enterKidMode(profileId: ivy, gate: open))
+  }
+
+  @Test func leavingNeedsAnUnlockedGate() {
+    let (s, _) = inKidMode(ivy, grownUps: [theo])
+    #expect(!s.exitKidMode(gate: GrownUpGate()))
+    #expect(s.kidMode.mode == .on(profileId: ivy))
+    #expect(s.selectedIds == [ivy])
+    #expect(s.exitKidMode(gate: open))
+    #expect(s.selectedIds == [theo])
+  }
+
+  // MARK: Review decision: leaving with nobody chosen never stops a playing story
+
+  /// The grown-ups never chose anyone on this device (it is the child's): leaving kid mode while
+  /// the story plays holds the empty selection, so the engine keeps the child as the listener
+  /// until someone is chosen. Without the hold the same state stops the story.
+  @Test func leavingWithNobodyChosenKeepsAPlayingStoryGoing() async throws {
+    let h = try await Harness()
+    let s = ListenerSelection(defaults: defaults())
+    s.reconcile(with: [profile(a, 0), profile(b, 1)])
+    #expect(s.enterKidMode(profileId: b, gate: open))
+    await h.engine.play(
+      episodeId: "legends-s1-e01", listeners: s.selectedIds, reason: .userSelected)
+    #expect(h.engine.isPlaying)
+    #expect(s.exitKidMode(gate: open))
+    #expect(s.selectedIds.isEmpty)
+
+    func action(hold: Bool) -> ListenerAction {
+      ListenerSync.action(
+        selected: s.selectedIds, engineListeners: h.engine.listeners, liveProfileIds: [a, b],
+        profilesLoaded: true, storyLoaded: h.engine.current != nil, holdEmptySelection: hold)
+    }
+    #expect(action(hold: false) == .askWhoIsListening(stopPlayback: true))
+    let hold = ListenerChoosing.holdsEmptySelection(
+      choosingEnded: true, isPlaying: h.engine.isPlaying)
+    #expect(hold)
+    #expect(action(hold: hold) == .none)
+    #expect(h.engine.isPlaying)
+    #expect(h.engine.listeners == [b])
+  }
+
+  // MARK: Acceptance: the child's place is saved to their profile and queued for sync
+
+  @Test func aStoryPlayedInKidModeSavesTheKidsPlaceAndQueuesItForSync() async throws {
+    let h = try await Harness()
+    let s = ListenerSelection(defaults: defaults())
+    s.reconcile(with: [profile(a, 0), profile(b, 1)])
+    s.toggle(a)
+    #expect(s.enterKidMode(profileId: b, gate: open))
+    await h.engine.play(
+      episodeId: "legends-s1-e01", listeners: s.selectedIds, reason: .userSelected)
+    await h.send(.time(12))
+    await h.engine.pause()
+    #expect(try await h.saved(b, "legends-s1-e01") == 12)
+    #expect(try await h.saved(a, "legends-s1-e01") == nil)
+    let progress = try await h.outbox.pending(limit: .max).compactMap { entry -> String? in
+      if case .progress(let p) = entry.op { p.profileId } else { nil }
+    }
+    #expect(!progress.isEmpty)
+    #expect(Set(progress) == [b])
   }
 }

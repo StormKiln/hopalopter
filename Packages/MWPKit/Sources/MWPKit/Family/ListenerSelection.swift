@@ -45,19 +45,31 @@ public final class ListenerSelection {
     if let kid = kidMode.profileId, !order.contains(kid) { kidMode.listenerRemoved() }
   }
 
-  /// Starts kid mode for one existing profile. False (nothing changes) when the profile is not
-  /// among the profiles last reconciled. The grown-ups' selection is kept for when it ends.
-  /// Callers must have passed a grown-up gate (`GrownUpGate`): nothing here checks one.
+  /// Starts kid mode for one existing profile. False (nothing changes) when `gate` is not
+  /// unlocked right now, or the profile is not among the profiles last reconciled. The grown-ups'
+  /// selection is kept for when it ends.
+  ///
+  /// `gate` is the grown-up check the caller has passed (`GrownUpGate`): it is a parameter so a
+  /// path that has no gate does not compile, and a gate that is locked or has run out refuses.
   @discardableResult
-  public func enterKidMode(profileId: String) -> Bool {
-    guard order.contains(profileId) else { return false }
+  public func enterKidMode(profileId: String, gate: GrownUpGate) -> Bool {
+    guard gate.isUnlocked(), order.contains(profileId) else { return false }
     kidMode.enter(profileId: profileId)
     return true
   }
 
-  /// Ends kid mode; the grown-ups' previous selection is back.
-  /// Callers must have passed a grown-up gate (`GrownUpGate`): nothing here checks one.
-  public func exitKidMode() { kidMode.exit() }
+  /// Ends kid mode; the grown-ups' previous selection is back. False (nothing changes) when
+  /// `gate` is not unlocked right now. The grown-ups' selection may be empty: the app holds it
+  /// empty while a story plays (`ListenerSync.action(holdEmptySelection:)`), so leaving never
+  /// stops the story.
+  ///
+  /// `gate` is the grown-up check the caller has passed, as for `enterKidMode`.
+  @discardableResult
+  public func exitKidMode(gate: GrownUpGate) -> Bool {
+    guard gate.isUnlocked(), kidMode.isOn else { return false }
+    kidMode.exit()
+    return true
+  }
 
   public func buttonTitle(names: [String]) -> String {
     switch names.count {
