@@ -73,7 +73,9 @@ private func testCatalog() -> Catalog {
   let catalogDir: URL
 
   init(
-    clock: any WallClock = at(12), random: any RandomNumberGenerator = SystemRandomNumberGenerator()
+    clock: any WallClock = at(12),
+    random: any RandomNumberGenerator = SystemRandomNumberGenerator(),
+    isOnline: @escaping @MainActor () -> Bool = { true }
   ) async throws {
     let dir = tempDir()
     catalogDir = dir
@@ -91,7 +93,7 @@ private func testCatalog() -> Catalog {
     engine = PlaybackEngine(
       player: player, catalog: catalog, endpoint: FixedProvider(endpoint: audioCDN),
       files: FakeFiles(), prefetcher: nil, store: store, outbox: InMemoryOutbox(),
-      deviceId: "dev", clock: TickingClock(), random: random)
+      deviceId: "dev", clock: TickingClock(), isOnline: isOnline, random: random)
     for (i, (id, name, symbol, color)) in [
       (ivy, "Ivy", "🐰", "#F6D6E1"), (theo, "Theo", "🐻", "#D5E6F7"),
       (mum, "Mum", "🦊", "#FAD7A0"),
@@ -2427,5 +2429,201 @@ private final class StepClock: WallClock, @unchecked Sendable {
     #expect(m.heart(for: "l1-12").fill == .partial)
     await h.select(ivy)  // Ivy off: Theo alone
     #expect(m.heart(for: "l1-12").fill == .empty)
+  }
+}
+
+/// What a "Start bedtime" tap handed to the player and the timer.
+@MainActor private final class BedtimeRecorder {
+  private(set) var played: [String] = []
+  private(set) var timers: [SleepTimerMode] = []
+  private let engine: PlaybackEngine
+  private let listeners: [String]
+  init(_ engine: PlaybackEngine, listeners: [String]) {
+    self.engine = engine
+    self.listeners = listeners
+  }
+  /// Records the story, then plays it as the app does.
+  func play(_ id: String) async {
+    played.append(id)
+    await engine.play(episodeId: id, listeners: listeners, reason: .userSelected)
+  }
+  func setTimer(_ mode: SleepTimerMode) {
+    timers.append(mode)
+    engine.sleepTimer.set(mode)
+  }
+}
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct StartBedtimeTests {
+  /// Ivy listening, last on "l1-12" (a saved place), so that is her Continue story.
+  fileprivate func rig() async throws -> (VMHarness, HomeModel) {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    try await h.setState(ivy, "l1-12")
+    try await h.seed(ivy, "l1-12", position: 360)
+    let m = h.home()
+    await m.refresh()
+    return (h, m)
+  }
+
+  // MARK: The button
+
+  @Test func isDisabledWithNobodySelectedAndSaysWhy() async throws {
+    let h = try await VMHarness()
+    let button = try #require(h.home().startBedtimeButton)
+    #expect(!button.isEnabled)
+    #expect(button.label == "Start bedtime")
+    #expect(button.hint == "Choose who is listening first")
+  }
+
+  @Test func isEnabledWithListenersAndNamesTheStoryAndTheCount() async throws {
+    let (_, m) = try await rig()
+    let button = try #require(m.startBedtimeButton)
+    #expect(button.isEnabled)
+    #expect(button.stories == 2)
+    #expect(button.detail == "2 stories")
+    #expect(button.hint == "Plays Story l1-12, then stops after 2 stories.")
+    m.setBedtimeStories(1)
+    #expect(m.startBedtimeButton?.detail == "1 story")
+    #expect(m.startBedtimeButton?.hint == "Plays Story l1-12, then stops after 1 story.")
+  }
+
+  @Test func withNoHistoryItNamesTheFirstStoryOfTheFirstCollection() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.home()
+    await m.refresh()
+    #expect(m.continueCard == nil)
+    #expect(m.startBedtimeButton?.hint == "Plays Story l1-10, then stops after 2 stories.")
+  }
+
+  // MARK: The count
+
+  @Test func theCountStartsAtTwoAndTheChoiceIsKeptOnThisDevice() async throws {
+    let (h, m) = try await rig()
+    #expect(m.bedtimeStories == 2)
+    m.setBedtimeStories(3)
+    #expect(m.bedtimeStories == 3)
+    #expect(h.home().bedtimeStories == 3)  // a new model (a relaunch) reads it back
+    let other = try await VMHarness()
+    #expect(other.home().bedtimeStories == 2)  // another device's settings
+  }
+
+  @Test func theCountStaysBetweenOneAndFive() async throws {
+    let (h, m) = try await rig()
+    m.setBedtimeStories(0)
+    #expect(m.bedtimeStories == 1)
+    m.setBedtimeStories(6)
+    #expect(m.bedtimeStories == 5)
+    h.defaults.set(9, forKey: HomeModel.bedtimeStoriesKey)  // a stored value out of range
+    #expect(h.home().bedtimeStories == 2)
+  }
+
+  // MARK: Starting
+
+  @Test func startsTheContinueStoryWithTwoStories() async throws {
+    let (h, m) = try await rig()
+    let outcome = await m.startBedtime(
+      play: { await h.engine.play(episodeId: $0, listeners: [ivy], reason: .userSelected) },
+      setTimer: { h.engine.sleepTimer.set($0) })
+    #expect(outcome == .started)
+    await h.engine.flush()  // the timer counts the story that is loaded when the engine gets to it
+    #expect(h.engine.current?.id == "l1-12")
+    #expect(h.engine.isPlaying)
+    #expect(h.engine.sleepTimer.mode == .stories(2))
+    #expect(h.engine.sleepTimer.storiesStarted == 1)
+    #expect(h.nowPlaying().sleepLabel == "Story 1 of 2")
+  }
+
+  @Test func theNextTapUsesTheChangedCount() async throws {
+    let (h, m) = try await rig()
+    m.setBedtimeStories(3)
+    await m.startBedtime(
+      play: { await h.engine.play(episodeId: $0, listeners: [ivy], reason: .userSelected) },
+      setTimer: { h.engine.sleepTimer.set($0) })
+    await h.engine.flush()
+    #expect(h.engine.sleepTimer.mode == .stories(3))
+    #expect(h.nowPlaying().sleepLabel == "Story 1 of 3")
+  }
+
+  @Test func withNoContinueStoryItStartsTheFirstStoryOfTheFirstCollection() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let m = h.home()
+    let recorder = BedtimeRecorder(h.engine, listeners: [ivy])
+    #expect(await m.startBedtime(play: recorder.play, setTimer: recorder.setTimer) == .started)
+    #expect(recorder.played == ["l1-10"])
+  }
+
+  @Test func startsForEverySelectedListener() async throws {
+    let (h, m) = try await rig()
+    await h.select(theo)
+    await m.startBedtime(
+      play: {
+        await h.engine.play(
+          episodeId: $0, listeners: h.selection.selectedIds, reason: .userSelected)
+      },
+      setTimer: { h.engine.sleepTimer.set($0) })
+    #expect(h.engine.listeners == [ivy, theo])
+  }
+
+  @Test func aRunAlreadyOnIsReplacedByANewOneAtStoryOne() async throws {
+    let (h, m) = try await rig()
+    h.engine.sleepTimer.set(.stories(2))
+    await h.engine.play(episodeId: "l1-15", listeners: [ivy], reason: .userSelected)
+    await h.engine.next()
+    #expect(h.engine.sleepTimer.storiesStarted == 2)
+    await m.startBedtime(
+      play: { await h.engine.play(episodeId: $0, listeners: [ivy], reason: .userSelected) },
+      setTimer: { h.engine.sleepTimer.set($0) })
+    await h.engine.flush()
+    #expect(h.engine.sleepTimer.mode == .stories(2))
+    #expect(h.engine.sleepTimer.storiesStarted == 1)
+  }
+
+  @Test func whenTheContinueStoryIsAlreadyPlayingItIsNotRestarted() async throws {
+    let (h, m) = try await rig()
+    await h.engine.play(episodeId: "l1-12", listeners: [ivy], reason: .userSelected)
+    let recorder = BedtimeRecorder(h.engine, listeners: [ivy])
+    #expect(await m.startBedtime(play: recorder.play, setTimer: recorder.setTimer) == .started)
+    #expect(recorder.played.isEmpty)
+    #expect(recorder.timers == [.stories(2)])
+  }
+
+  // MARK: Nothing risky
+
+  @Test func nobodySelectedStartsNothing() async throws {
+    let h = try await VMHarness()
+    let recorder = BedtimeRecorder(h.engine, listeners: [])
+    #expect(
+      await h.home().startBedtime(play: recorder.play, setTimer: recorder.setTimer)
+        == .needsListeners)
+    #expect(recorder.played.isEmpty && recorder.timers.isEmpty)
+  }
+
+  @Test func aStoryThatIsNotDownloadedLeavesTheTimerOffAndSaysSo() async throws {
+    let h = try await VMHarness(isOnline: { false })
+    await h.select(ivy)
+    let m = h.home()
+    let outcome = await m.startBedtime(
+      play: { await h.engine.play(episodeId: $0, listeners: [ivy], reason: .userSelected) },
+      setTimer: { h.engine.sleepTimer.set($0) })
+    #expect(outcome == .notStarted)
+    #expect(h.engine.lastError == PlaybackEngine.notDownloadedMessage)
+    #expect(h.engine.current == nil)
+    #expect(h.engine.sleepTimer.mode == .off)
+  }
+
+  @Test func aSecondTapRightAfterTheFirstStartsNoSecondRun() async throws {
+    let h = try await VMHarness()
+    await h.select(ivy)
+    let clock = StepClock()
+    let m = h.home(clock: clock)
+    let recorder = BedtimeRecorder(h.engine, listeners: [ivy])
+    #expect(await m.startBedtime(play: recorder.play, setTimer: recorder.setTimer) == .started)
+    clock.advance(0.3)
+    #expect(await m.startBedtime(play: recorder.play, setTimer: recorder.setTimer) == .ignored)
+    #expect(recorder.played.count == 1)
+    clock.advance(2)  // a deliberate tap later is a new run
+    #expect(await m.startBedtime(play: recorder.play, setTimer: recorder.setTimer) == .started)
   }
 }

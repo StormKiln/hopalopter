@@ -921,6 +921,67 @@ final class SmokeTests: XCTestCase {
       mini.label.contains("The Quiet Pond"), "Play favourites started: \(mini.label)")
   }
 
+  /// Waits until Now Playing's sleep tile reads `value` ("Story 1 of 2"). The count is applied by
+  /// the engine a moment after the tap, so it is waited for, not read once.
+  private func assertSleepTile(_ app: XCUIApplication, reads value: String) {
+    let tile = element(app, "nowplaying.sleep")
+    XCTAssertTrue(tile.waitForExistence(timeout: 10), "Now Playing has no sleep tile")
+    let reads = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "value == %@", value), object: tile)
+    XCTAssertEqual(
+      XCTWaiter().wait(for: [reads], timeout: 10), .completed,
+      "the sleep timer reads '\(tile.value as? String ?? "nil")', not '\(value)'")
+  }
+
+  /// One tap on Home's Start bedtime plays the Continue story (here the first story) and sets the
+  /// sleep timer to two stories; the Bedtime sheet, opened from the menu beside the button, makes
+  /// it three, and the next tap sets three. The fixture stories last 30 s and the runner can be
+  /// slow, so each start is paused at once, before anything is read.
+  func testStartBedtimePlaysTheContinueStoryWithTheChosenCount() {
+    let app = launch()
+    chooseListeners(app)
+    let start = app.buttons["home.bedtime.start"]
+    XCTAssertTrue(start.waitForExistence(timeout: 10), "Home has no Start bedtime")
+    XCTAssertEqual(start.label, "Start bedtime")
+    XCTAssertTrue(start.isEnabled)
+    XCTAssertGreaterThanOrEqual(start.frame.height, 55.5, "Start bedtime is under 56 pt")
+    XCTAssertGreaterThanOrEqual(
+      app.buttons["home.bedtime.options"].frame.height, 55.5, "the menu is under 56 pt")
+    XCTAssertFalse(element(app, "mini.title").exists, "a story was playing before the tap")
+
+    start.tap()
+    XCTAssertTrue(element(app, "mini.title").waitForExistence(timeout: 10))
+    pauseFromMiniPlayer(app)
+    XCTAssertTrue(
+      element(app, "mini.title").label.contains("The Lantern Path"),
+      "Start bedtime played: \(element(app, "mini.title").label)")
+    presentNowPlaying(app)
+    assertSleepTile(app, reads: "Story 1 of 2")
+    closeNowPlaying(app)
+
+    app.buttons["home.bedtime.options"].tap()
+    let settings = app.buttons["home.bedtime.settings"]
+    XCTAssertTrue(settings.waitForExistence(timeout: 5), "the menu has no Bedtime settings")
+    settings.tap()
+    let more = app.buttons["bedtime.more"]
+    XCTAssertTrue(more.waitForExistence(timeout: 5), "the Bedtime sheet did not open")
+    waitUntilSettled(more)
+    XCTAssertGreaterThanOrEqual(more.frame.height, 55.5, "More stories is under 56 pt")
+    XCTAssertEqual(element(app, "bedtime.count").value as? String, "2")
+    more.tap()
+    XCTAssertEqual(element(app, "bedtime.count").value as? String, "3")
+    app.buttons["bedtime.done"].tap()
+    waitForDisappearance(more)
+
+    XCTAssertTrue(start.waitForExistence(timeout: 5))
+    XCTAssertEqual(start.value as? String, "3 stories")
+    start.tap()
+    XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 10), "did not play")
+    pauseFromMiniPlayer(app)
+    presentNowPlaying(app)
+    assertSleepTile(app, reads: "Story 1 of 3")
+  }
+
   /// "Elapsed 0:07" -> 7.
   private func seconds(of elapsed: XCUIElement) -> Int {
     let clock = elapsed.label.replacingOccurrences(of: "Elapsed ", with: "")
@@ -1289,13 +1350,38 @@ final class SmokeTests: XCTestCase {
     // The Favourites row's Play favourites and Shuffle are whole and hittable on Home.
     closeNowPlaying(app)
     let screen = app.windows.firstMatch.frame
-    for id in ["home.favourites.play", "home.favourites.shuffle"] {
+    for id in [
+      "home.bedtime.start", "home.bedtime.options", "home.favourites.play",
+      "home.favourites.shuffle",
+    ] {
       let button = element(app, id)
       var swipes = 0
       func isWhole() -> Bool { button.exists && button.isHittable && screen.contains(button.frame) }
       while !isWhole(), swipes < 6 {
         app.swipeUp()
         swipes += 1
+      }
+      XCTAssertTrue(isWhole(), "\(id) cannot be reached at the largest text size")
+    }
+
+    // The Bedtime sheet: its buttons are whole and hittable too.
+    var swipes = 0
+    while !element(app, "home.bedtime.options").isHittable, swipes < 6 {
+      app.swipeDown()
+      swipes += 1
+    }
+    element(app, "home.bedtime.options").tap()
+    app.buttons["home.bedtime.settings"].tap()
+    for id in ["bedtime.fewer", "bedtime.more", "bedtime.done"] {
+      let button = app.buttons[id]
+      XCTAssertTrue(button.waitForExistence(timeout: 5), "\(id) is not in the Bedtime sheet")
+      waitUntilSettled(button)
+      // The sheet scrolls: a button below the fold is reached by scrolling to it.
+      func isWhole() -> Bool { button.isHittable && screen.contains(button.frame) }
+      var scrolls = 0
+      while !isWhole(), scrolls < 4 {
+        app.swipeUp()
+        scrolls += 1
       }
       XCTAssertTrue(isWhole(), "\(id) cannot be reached at the largest text size")
     }

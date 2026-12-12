@@ -670,6 +670,18 @@ import os
     if outcome == .needsListeners { needsWhoListening = true }
   }
 
+  /// Start bedtime: the Continue story and a sleep timer of the Bedtime count (see
+  /// `HomeModel.startBedtime`). Plays through `play(_:)`, so Cast and the offline message are the
+  /// ordinary ones. With nobody selected it asks who's listening, as a story does.
+  func startBedtime() async {
+    guard !isPairing else { return }
+    if !selection.selectedIds.isEmpty { holdEmptySelection = false }  // as `play(_:)`
+    let outcome = await home.startBedtime(
+      play: { [self] id in await play(id) },
+      setTimer: { [audio] mode in audio.setSleepTimer(mode) })
+    if outcome == .needsListeners { needsWhoListening = true }
+  }
+
   /// The Continue card's Play: toggles when that story is already loaded.
   func playOrToggle(_ episodeId: String) async {
     if engine.current?.id == episodeId, engine.isLoaded {

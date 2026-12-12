@@ -79,6 +79,8 @@ struct HomeView: View {
     }
     .padding(.top, 16)
 
+    StartBedtimeControls()
+
     if !home.upNext.isEmpty {
       SectionHeader(title: "Up next", caption: home.upNextCaption)
       StoryRowScroller(tiles: home.upNext)

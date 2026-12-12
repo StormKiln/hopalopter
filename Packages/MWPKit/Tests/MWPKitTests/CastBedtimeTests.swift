@@ -41,6 +41,41 @@ import Testing
     #expect(queue.prefix { $0.autoplay }.count == 2)
   }
 
+  /// "Start bedtime" on Home while a Cast session exists: the Continue story goes to the speaker
+  /// through the engine's own play (so the session model's hold and rejoin apply), and the
+  /// speaker's queue carries the stop after story 2.
+  @Test func startBedtimeWhileCastingPlaysOnTheSpeakerWithTheStop() async throws {
+    let rig = try await Rig()
+    await rig.playLocally(at: 100)
+    await rig.send(.started(deviceName: "Living Room"))
+    await rig.h.engine.pause()
+    let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+    let selection = ListenerSelection(defaults: defaults)
+    selection.toggle(a)
+    let home = HomeModel(
+      catalog: rig.h.catalog, engine: rig.h.engine, store: rig.h.store,
+      profiles: ProfileService(
+        store: rig.h.store, outbox: rig.h.outbox, deviceId: "dev", clock: TickingClock()),
+      favourites: FavouritesService(
+        store: rig.h.store, outbox: rig.h.outbox, deviceId: "dev", clock: TickingClock()),
+      selection: selection, defaults: defaults)
+    let loads = rig.remote.loads.count
+
+    let outcome = await home.startBedtime(
+      play: { await rig.h.engine.play(episodeId: $0, listeners: [a], reason: .userSelected) },
+      setTimer: { rig.h.engine.sleepTimer.set($0) })
+    await rig.h.engine.flush()
+
+    #expect(outcome == .started)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(rig.remote.loads.count > loads)  // it was sent to the speaker, not played here
+    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 1)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [e01, e02, s2e01, t01])
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, true, false, true])
+  }
+
   @Test func oneStoryFlagsTheSecondItemJustLikeEndOfStory() async throws {
     let one = try await castingWithStories(1)
     let end = try await Rig()
