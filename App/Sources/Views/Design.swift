@@ -168,6 +168,28 @@ struct RowButtonStyle: ButtonStyle {
   }
 }
 
+extension EnvironmentValues {
+  /// How far the iPad's floating mini player card reaches up from the bottom of the window, 0
+  /// when it isn't showing (and always 0 on iPhone, where the tab bar's accessory insets the
+  /// screens itself). Every screen's vertical ScrollView adds it as bottom content margin
+  /// (`clearsMiniPlayer`), so its last row can scroll to above the card. The system does not
+  /// do this here: the card sits over the split view, and neither the root screens nor the
+  /// screens pushed on them get a safe-area inset for it.
+  @Entry var miniPlayerClearance: CGFloat = 0
+}
+
+extension View {
+  /// For a screen's vertical ScrollView: room at the end for the mini player card.
+  func clearsMiniPlayer() -> some View { modifier(ClearsMiniPlayer()) }
+}
+
+private struct ClearsMiniPlayer: ViewModifier {
+  @Environment(\.miniPlayerClearance) private var clearance
+  func body(content: Content) -> some View {
+    content.contentMargins(.bottom, clearance, for: .scrollContent)
+  }
+}
+
 /// The navigation bar of a root screen (Home, Stories, Family). The screens draw their own
 /// headers, so on iPhone there is no bar. On iPad's split layout the bar stays, empty, clear and
 /// inline, because the system's sidebar toggle lives in it: with the sidebar hidden (by the user,

@@ -188,6 +188,8 @@ struct MainView: View {
   /// current while that is showing (it does not report under a pushed screen). Unlike the
   /// binding it also sees the system hiding the sidebar when the window is narrow.
   @State private var detailEdge: CGFloat?
+  /// The mini player card's height with its bottom padding: what the screens leave clear.
+  @State private var cardHeight: CGFloat = 0
   private static let splitSpace = "main.split"
   @Namespace private var playerNamespace
 
@@ -296,9 +298,12 @@ struct MainView: View {
     .coordinateSpace(.named(Self.splitSpace))
     // On the split view, not on the detail column: a screen pushed in the detail column is
     // hosted by the split view's own navigation controller, outside anything the column's
-    // content declares, so an inset there is lost under every pushed screen. Here it is one
-    // card for every screen of every section, and it insets all their scroll views.
-    .safeAreaInset(edge: .bottom, spacing: 0) {
+    // content declares, so a card there is lost under every pushed screen. Here it is one card
+    // (and one Now Playing zoom source) for every screen of every section.
+    // An overlay, not a safe-area inset: no screen under it gets an inset for it here (checked
+    // with a probe on Home, Stories and a pushed collection), so each screen makes room itself
+    // from `miniPlayerClearance`.
+    .overlay(alignment: .bottom) {
       if app.nowPlaying.hasStory {
         MiniPlayerView(namespace: playerNamespace, style: .card)
           .padding(.horizontal, 12)
@@ -307,9 +312,11 @@ struct MainView: View {
           .frame(maxWidth: .infinity)
           // Centred under the detail column, not across the sidebar too.
           .padding(.leading, detailColumnStart)
+          .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
           .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
       }
     }
+    .environment(\.miniPlayerClearance, app.nowPlaying.hasStory ? cardHeight : 0)
     .animation(
       reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85),
       value: app.nowPlaying.hasStory)

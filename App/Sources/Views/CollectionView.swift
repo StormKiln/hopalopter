@@ -18,6 +18,7 @@ struct CollectionView: View {
       ScrollView {
         content(model, collection)
       }
+      .clearsMiniPlayer()
       // Scrolls to the story asked for once it is among the rows (its season may still be
       // loading). The request is spent only after the scroll has run: a task that is cancelled
       // first (the screen went away) leaves it for the next one.

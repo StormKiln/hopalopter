@@ -43,6 +43,7 @@ struct HomeView: View {
       .frame(maxWidth: 720)
       .frame(maxWidth: .infinity)
     }
+    .clearsMiniPlayer()
     .scrollDismissesKeyboard(.interactively)
     .background(palette.bg.ignoresSafeArea())
     .rootNavigationBar()

@@ -110,6 +110,7 @@ struct FamilyView: View {
         .contentShape(Rectangle())
         .grownUpHold(Bindable(app).familyGate)
       }
+      .clearsMiniPlayer()
     }
     .background(palette.bg.ignoresSafeArea())
     .rootNavigationBar()

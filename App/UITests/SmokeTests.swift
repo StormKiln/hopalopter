@@ -342,15 +342,27 @@ final class SmokeTests: XCTestCase {
     let card = element(app, "mini.card")
     XCTAssertTrue(card.waitForExistence(timeout: 5), "the mini player is gone")
     let last = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Story 5, '")).firstMatch
+    // Swipes in the right-hand part of the window: the middle of a narrow one is the sidebar.
+    func swipeUp() {
+      let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.75))
+      from.press(
+        forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.25)),
+        withVelocity: .slow, thenHoldForDuration: 0.2)
+    }
     var swipes = 0
     // The list is lazy: the last row isn't there until the page has scrolled to it.
     while !(last.exists && last.isHittable), swipes < 8 {
-      app.swipeUp()
+      swipeUp()
       swipes += 1
     }
-    // A few more, to be sure the list is at its end.
-    app.swipeUp()
-    app.swipeUp()
+    // Keep going until the list is at its end: a swipe that moves nothing.
+    var end = last.frame
+    for _ in 0..<10 {
+      swipeUp()
+      Thread.sleep(forTimeInterval: 0.7)  // the swipe's momentum
+      if last.frame == end { break }
+      end = last.frame
+    }
     XCTAssertTrue(last.isHittable, "cannot reach the last story")
     XCTAssertLessThanOrEqual(
       last.frame.maxY, card.frame.minY, "the last row ends under the mini player card")
