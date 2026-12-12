@@ -51,7 +51,9 @@ import MWPKit
     sessions.add(self)
     // A session the SDK already holds at launch (resumed after a relaunch).
     if let session = sessions.currentCastSession, sessions.hasConnectedCastSession() {
-      started(session.remoteMediaClient, deviceName: session.device.friendlyName, resumed: true)
+      started(
+        session.remoteMediaClient, deviceName: session.device.friendlyName,
+        deviceID: session.device.uniqueID, resumed: true)
       volumeStarted(session)
     }
   }
@@ -67,7 +69,7 @@ import MWPKit
   /// Started or resumed: the bridge follows the client, and the model learns what the receiver
   /// has loaded (to adopt it after a suspension).
   private func started(
-    _ client: GCKRemoteMediaClient?, deviceName: String?, resumed: Bool
+    _ client: GCKRemoteMediaClient?, deviceName: String?, deviceID: String?, resumed: Bool
   ) {
     bridge.attach(client, resumed: resumed)
     // Only a resumed session can have a story of ours on the speaker; its status may still be
@@ -76,7 +78,7 @@ import MWPKit
     model.send(
       .started(
         deviceName: Self.displayName(deviceName), receiver: bridge.receiverMedia(),
-        resumed: resumed))
+        resumed: resumed, deviceID: deviceID))
   }
 
   private func ended() {
@@ -115,9 +117,10 @@ extension CastController: GCKSessionManagerListener {
   nonisolated func sessionManager(_ manager: GCKSessionManager, didStart session: GCKCastSession) {
     nonisolated(unsafe) let client = session.remoteMediaClient
     let name = session.device.friendlyName
+    let deviceID = session.device.uniqueID
     nonisolated(unsafe) let session = session
     MainActor.assumeIsolated {
-      started(client, deviceName: name, resumed: false)
+      started(client, deviceName: name, deviceID: deviceID, resumed: false)
       volumeStarted(session)
     }
   }
@@ -142,9 +145,10 @@ extension CastController: GCKSessionManagerListener {
   ) {
     nonisolated(unsafe) let client = session.remoteMediaClient
     let name = session.device.friendlyName
+    let deviceID = session.device.uniqueID
     nonisolated(unsafe) let session = session
     MainActor.assumeIsolated {
-      started(client, deviceName: name, resumed: true)
+      started(client, deviceName: name, deviceID: deviceID, resumed: true)
       volumeStarted(session)
     }
   }

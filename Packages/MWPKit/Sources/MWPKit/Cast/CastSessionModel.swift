@@ -78,6 +78,19 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
 ///   started, or its session fails to start, the story stays here paused and the app says so
 ///   (`PlaybackEngine.lastError`).
 ///
+/// - Commands that start playback (`PlaybackEngine.beforeStartingPlayback`) are held while the
+///   session is settling (`awaitSettled`): connecting, reconnecting after a suspension, ending,
+///   or being re-joined. Which player a command lands on is only right once it has settled; a
+///   story started here meanwhile plays over the speaker, which still has the old queue (#101).
+///   A hold is short (`commandHold`), then the command goes ahead as it would have.
+/// - Lost (the SDK ended a session the user did not end: the phone was locked or away and the
+///   connection could not be had back): the story comes back here paused as above, but the
+///   speaker is not stopped (the connection is gone) and may still be playing our queue. The
+///   chip says so (`notice`), and the next command that would start playback here first joins
+///   the speaker again (`Hooks.startSession`, once) and then goes to it: the speaker follows
+///   the phone, replacing its queue, and nothing plays on both. If the speaker can't be
+///   reached, the command plays here and the notice says the speaker may still be playing.
+///
 /// Events are handled one at a time, in the order they were sent.
 @MainActor @Observable public final class CastSessionModel {
   public enum State: Sendable, Equatable {
@@ -96,7 +109,10 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     /// `resumed` is true for a session the SDK resumed (after a suspension or an app relaunch),
     /// false for one the user just started: only a resumed session can have a story of ours on
     /// the speaker to adopt.
-    case started(deviceName: String, receiver: ReceiverMedia? = nil, resumed: Bool = false)
+    /// `deviceID` is the app's id for the speaker (`Hooks.startSession` takes it), when known.
+    case started(
+      deviceName: String, receiver: ReceiverMedia? = nil, resumed: Bool = false,
+      deviceID: String? = nil)
     case startFailed
     case ending
     case ended
@@ -155,6 +171,10 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     }
   }
 
+  /// What Now Playing says while there is no session but the speaker may still be playing our
+  /// queue (the session was lost, `Event.ended` not asked for). Nil otherwise.
+  public private(set) var notice: String?
+
   @ObservationIgnored public var hooks = Hooks()
   @ObservationIgnored private let engine: PlaybackEngine
   @ObservationIgnored private let castPlayer: any RemoteAudioPlayer
@@ -176,20 +196,36 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   /// How long after a refused start a move tries again.
   @ObservationIgnored private let moveRetryDelay: Duration
   @ObservationIgnored private var moveRetryTask: Task<Void, Never>?
+  /// How long a command that starts playback waits for the session to settle.
+  @ObservationIgnored private let commandHold: Duration
+  /// The speaker of the current (or last) session: name and the app's id for it, if known.
+  @ObservationIgnored private var speaker: (name: String, id: String?)?
+  /// The app asked for the session to end (stop casting, a move, a failed handover): its end
+  /// is not a loss.
+  @ObservationIgnored private var endAskedFor = false
+  /// The session ended without our asking while the story was on the speaker: the speaker may
+  /// still be playing our queue.
+  @ObservationIgnored private var lostSpeaker: (name: String, id: String?)?
+  /// A session with `lostSpeaker` was asked for, and has neither started nor failed.
+  @ObservationIgnored private var rejoining = false
+  @ObservationIgnored private var holdWaiters: [Int: HoldWaiter] = [:]
+  @ObservationIgnored private var nextWaiterID = 0
   @ObservationIgnored private let log = Logger(subsystem: "MWPKit", category: "cast")
 
   public init(
     engine: PlaybackEngine, castPlayer: any RemoteAudioPlayer,
     endpoint: any ContentEndpointProvider,
     catalog: CatalogStore, receiverWait: Duration = .seconds(3),
-    moveRetryDelay: Duration = .milliseconds(250)
+    moveRetryDelay: Duration = .milliseconds(250), commandHold: Duration = .seconds(8)
   ) {
+    self.commandHold = commandHold
     self.receiverWait = receiverWait
     self.moveRetryDelay = moveRetryDelay
     self.engine = engine
     self.castPlayer = castPlayer
     self.endpoint = endpoint
     self.catalog = catalog
+    engine.beforeStartingPlayback = { [weak self] in await self?.awaitSettled() }
   }
 
   /// Queues `event` behind the ones already sent. The returned task finishes once it's handled.
@@ -205,6 +241,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     let task = Task { @MainActor in
       await previous?.value
       await self.handle(event)
+      self.wakeHeldCommands()
     }
     tail = task
     return task
@@ -213,19 +250,29 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   private func handle(_ event: Event) async {
     switch event {
     case .starting:
-      state = .connecting
-    case .started(let name, let receiver, let resumed):
-      await connected(name, receiver: receiver, resumed: resumed)
+      starting()
+    case .started(let name, let receiver, let resumed, let deviceID):
+      await connected(name, receiver: receiver, resumed: resumed, deviceID: deviceID)
     case .startFailed:
       stopWaitingForReceiver()
+      if rejoining, let name = speaker?.name { noteUnreachable(name) }
+      rejoining = false
       if pendingMove != nil { moveFailed() }
+      // A resume that failed leaves the story on a speaker that can't be reached: the same as
+      // the session being lost.
+      let lost = engine.activePlayerKind == .remote
+      await moveBackHere()
+      if lost { noteLost() }
       state = .idle
     case .ending:
       if state != .idle { state = .ending }
     case .ended:
       stopWaitingForReceiver()
       resumedSession = false
+      let lost = engine.activePlayerKind == .remote && !endAskedFor
       await moveBackHere()
+      if lost { noteLost() }
+      endAskedFor = false
       state = .idle
       // The SDK has let the old session go (it refuses a new one before), so the move can go on.
       startMove()
@@ -252,13 +299,16 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     case .stopRequested:
       forgetMove()
       switch state {
-      case .connected, .suspended: hooks.stopCasting()
+      case .connected, .suspended:
+        endAskedFor = true
+        hooks.stopCasting()
       case .idle, .connecting, .ending: break
       }
     case .moveRequested(let deviceID, let name):
       guard case .connected = state else { return }
       forgetMove()
       pendingMove = (deviceID, name, engine.isPlaying, false)
+      endAskedFor = true
       hooks.stopCasting()
     case .moveRetryElapsed:
       // Only while the move is still wanted and no session has come up meanwhile.
@@ -301,7 +351,30 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     "Couldn't start \(name); the story is paused here."
   }
 
-  private func connected(_ name: String, receiver: ReceiverMedia?, resumed: Bool) async {
+  /// The SDK is about to start or resume a session. A resume of the one we have (the story is on
+  /// the speaker) is a reconnect, not a new start: the chip says "Reconnecting", not "Cast".
+  private func starting() {
+    if engine.activePlayerKind == .remote {
+      switch state {
+      case .connected(let name):
+        state = .suspended(deviceName: name)  // the SDK found the connection dead
+        castPlayer.freeze()
+        return
+      case .suspended: return
+      case .idle, .connecting, .ending: break
+      }
+    }
+    notice = nil
+    state = .connecting
+  }
+
+  private func connected(
+    _ name: String, receiver: ReceiverMedia?, resumed: Bool, deviceID: String?
+  ) async {
+    speaker = (name, deviceID)
+    lostSpeaker = nil
+    rejoining = false
+    notice = nil
     resumedSession = resumed
     // Whatever session this is, a move asked for earlier is settled by it.
     let move = pendingMove
@@ -329,6 +402,88 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     }
     state = .idle
     hooks.endSession()
+  }
+
+  // MARK: Commands while the session settles
+
+  private struct HoldWaiter {
+    var continuation: CheckedContinuation<Void, Never>
+    var timeout: Task<Void, Never>
+  }
+
+  /// Whether the session is between states: a command that starts playback now would pick its
+  /// player on stale information.
+  private var isSettling: Bool {
+    if rejoining { return true }
+    switch state {
+    case .connecting, .suspended, .ending: return true
+    case .connected, .idle: return false
+    }
+  }
+
+  /// Holds a command that starts playback (`PlaybackEngine.beforeStartingPlayback`) until the
+  /// session has settled, for at most `commandHold`. A session that was lost is joined again
+  /// first (once), so the command lands on the speaker that still has the old queue.
+  private func awaitSettled() async {
+    guard isSettling || lostSpeaker != nil else { return }
+    let clock = ContinuousClock()
+    let deadline = clock.now + commandHold
+    while true {
+      if let lost = lostSpeaker, state == .idle, !rejoining {
+        lostSpeaker = nil
+        guard let id = lost.id, hooks.startSession(id) else {
+          noteUnreachable(lost.name)
+          return
+        }
+        rejoining = true
+      }
+      guard isSettling else { return }
+      let remaining = deadline - clock.now
+      guard remaining > .zero else { break }
+      await waitForChange(upTo: remaining)
+    }
+    // Still not settled: go ahead, as the command would have without a hold.
+    log.error("a command gave up waiting for the Cast session")
+    if rejoining, let name = speaker?.name {
+      rejoining = false
+      noteUnreachable(name)
+    }
+  }
+
+  private func waitForChange(upTo hold: Duration) async {
+    nextWaiterID += 1
+    let id = nextWaiterID
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      let timeout = Task { [weak self] in
+        try? await Task.sleep(for: hold)
+        guard !Task.isCancelled else { return }
+        self?.wakeHeldCommand(id)
+      }
+      holdWaiters[id] = HoldWaiter(continuation: continuation, timeout: timeout)
+    }
+  }
+
+  private func wakeHeldCommand(_ id: Int) {
+    guard let waiter = holdWaiters.removeValue(forKey: id) else { return }
+    waiter.timeout.cancel()
+    waiter.continuation.resume()
+  }
+
+  /// After every event: held commands look at the session again, oldest first.
+  private func wakeHeldCommands() {
+    for id in holdWaiters.keys.sorted() { wakeHeldCommand(id) }
+  }
+
+  /// The story was on the speaker and the session ended without our asking (or a resume
+  /// failed): the speaker is out of reach and may still be playing our queue.
+  private func noteLost() {
+    guard let speaker else { return }
+    lostSpeaker = speaker
+    notice = "Lost connection to \(speaker.name)."
+  }
+
+  private func noteUnreachable(_ name: String) {
+    notice = "Couldn\u{2019}t reach \(name). It may still be playing."
   }
 
   /// Saves the place, then loads the story here paused at it.

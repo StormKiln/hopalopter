@@ -92,6 +92,15 @@ struct NowPlayingView: View {
               .padding(.top, 6)
               .accessibilityIdentifier("nowplaying.castDevice")
             StopCastingButton()
+          } else if let notice = app.cast.notice {
+            // The session was lost: the speaker may still be playing, and this says so (#101).
+            Label(notice, systemImage: "wifi.exclamationmark")
+              .font(.sans(13, .semibold, .footnote))
+              .foregroundStyle(palette.ink)
+              .multilineTextAlignment(.center)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.top, 6)
+              .accessibilityIdentifier("nowplaying.castNotice")
           }
           // The story's own words, under its title; a new story starts folded again.
           if let description = np.storyDescription {
@@ -503,7 +512,7 @@ private struct CastTile: View {
     }
     .buttonStyle(SquishButtonStyle())
     .accessibilityLabel(CastButton.accessibilityLabel)
-    .accessibilityValue(app.cast.statusLine ?? "")
+    .accessibilityValue(app.cast.statusLine ?? app.cast.notice ?? "")
     .accessibilityIdentifier("nowplaying.cast")
     .sheet(isPresented: $choosingSpeaker) { CastSpeakersSheet() }
     .alert(

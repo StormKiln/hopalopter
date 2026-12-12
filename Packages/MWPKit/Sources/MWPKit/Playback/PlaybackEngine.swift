@@ -94,6 +94,15 @@ import os
   /// The speed the story really plays at: remote receivers (Cast) always play at 1x.
   public var effectiveRate: Float { activePlayerKind == .remote ? 1 : rate }
 
+  /// Awaited before a command that starts or resumes playback (`play`, `play(list:)`, `next`,
+  /// `previous`, `resume`, and `togglePlayPause` when it would start), outside the command queue.
+  /// The Cast session model holds the command here while the speaker's session is coming back
+  /// or lost, because which player the command lands on (`activePlayerKind`) is only right once
+  /// the session has settled: a story started on this device meanwhile would play over a
+  /// speaker that still has the old queue (#101). Never held: pause, seek, skip, and the engine's
+  /// own advance. Must not call the engine's commands.
+  @ObservationIgnored public var beforeStartingPlayback: (@MainActor () async -> Void)?
+
   /// Replaced only by `switchPlayer(to:kind:)` and `replaceLocalPlayer(_:)`.
   @ObservationIgnored private(set) var player: any AudioPlayer
   /// This device's player: the active one while `.local`, the one playback comes back to after
@@ -186,6 +195,7 @@ import os
   /// `.userSelected` resumes the earliest saved place among `listeners`; `.startOver` and
   /// `.sequentialAdvance` start at 0:00.
   public func play(episodeId: String, listeners ids: [String], reason: StartReason) async {
+    await beforeStartingPlayback?()
     await enqueue { await self.doPlay(episodeId, ids, reason) }.value
   }
 
@@ -196,19 +206,28 @@ import os
   /// dropped. With nothing to play it says so (`lastError`) and leaves the current story alone.
   /// Replaces any list already playing.
   public func play(list episodeIds: [String], shuffled: Bool, listeners ids: [String]) async {
+    await beforeStartingPlayback?()
     await enqueue { await self.doPlayList(episodeIds, shuffled: shuffled, ids) }.value
   }
 
   /// Next story from 0:00: the next in the list, in list mode; else the next in the library
   /// (crossing seasons and collections). Does nothing after the list's or the library's last
   /// story.
-  public func next() async { await enqueue { await self.doNext() }.value }
+  public func next() async {
+    await beforeStartingPlayback?()
+    await enqueue { await self.doNext() }.value
+  }
 
   /// Restarts the current story when more than 5 s in; otherwise the previous story from 0:00
   /// (of the list, in list mode). Before the first story, restarts it.
-  public func previous() async { await enqueue { await self.doPrevious() }.value }
+  public func previous() async {
+    await beforeStartingPlayback?()
+    await enqueue { await self.doPrevious() }.value
+  }
 
   public func togglePlayPause() async {
+    // Pausing is never held: only the toggle that would start playback.
+    if !isPlaying { await beforeStartingPlayback?() }
     await enqueue {
       if self.isPlaying { await self.doPause() } else { await self.doResume() }
     }.value
@@ -218,7 +237,10 @@ import os
   public func pause() async { await enqueue { await self.doPause() }.value }
 
   /// Resumes the loaded story; after a story ended, plays it again from its saved place.
-  public func resume() async { await enqueue { await self.doResume() }.value }
+  public func resume() async {
+    await beforeStartingPlayback?()
+    await enqueue { await self.doResume() }.value
+  }
 
   /// Seeks relative to the current position, clamped to the story.
   public func skip(by seconds: Double) async {

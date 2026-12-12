@@ -121,6 +121,24 @@ this manual run on real hardware before each release that touches Cast or playba
       per listener after the next sync and story 3 has none; Now Playing shows story 3 at the
       speaker's place. **Story 1 with no listen, or any story with two, blocks the build.**
    Record the result. A failure here blocks the build.
+8a. **Skip after a long lock (#101). Required before every TestFlight build.** Cast, play a story
+   and lock the phone for **10 minutes or more** (long enough for iOS to suspend the app and
+   drop its connection to the speaker). Wake the phone, open Magic Woods and, without waiting,
+   tap Next twice.
+   - The speaker follows: it plays story 2, then story 3 from 0:00, and the phone stays quiet
+     the whole time. Now Playing says "Playing on <device>" (or "Reconnecting to <device>…" for a
+     moment first) and the Cast tile is filled in. A story that starts on the phone while the
+     speaker plays on **blocks the build**.
+   - The first Next may take a few seconds (it waits up to 8 s for the session to come back or
+     be joined again); nothing else in the app freezes meanwhile.
+   - Repeat with the speaker's power cut during the lock, and switch it back on after waking:
+     the app says "Couldn't reach <device>. It may still be playing." (or "Lost connection to
+     <device>." before any tap), the next story then plays on the phone, and the Cast tile is
+     not filled in. Note which of the two outcomes you got and how long the wake took.
+   - Repeat once with the app force-quit during the lock: after relaunch, tap a story at once.
+     It must not play on the phone and then jump: it waits for the resumed session, then plays
+     on the speaker. (If the SDK finds no session to resume, it plays on the phone after the
+     wait.)
 9. **Relaunch while casting.** Cast with a listener selected, then force-quit the app while a
    story plays on the speaker, and reopen it. The SDK resumes the session. Within a few
    seconds Now Playing shows "Playing on …" with the story the speaker is on (not an empty
