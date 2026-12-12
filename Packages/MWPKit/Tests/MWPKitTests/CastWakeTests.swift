@@ -307,7 +307,7 @@ import Testing
     let rig = try await casting(lostWindow: .milliseconds(50))
     await lose(rig)
     #expect(rig.model.notice == lostNotice)
-    try await Task.sleep(for: .milliseconds(200))
+    try await waitFor { rig.model.notice == nil }
     #expect(rig.model.notice == nil)
     await rig.h.engine.next()  // the next morning: nothing is cast to anywhere
     #expect(rig.sessionStarts.isEmpty)
@@ -434,11 +434,12 @@ import Testing
     await lose(rig)
     rig.startSessionResult = false  // discovery hasn't found it again
     let next = await start { await rig.h.engine.next() }
-    try await Task.sleep(for: .milliseconds(100))
+    try await waitFor { rig.sessionStarts.count > 2 }
     #expect(rig.sessionStarts.count > 2, "tried again")
     #expect(!rig.h.player.isPlaying)
+    let failedTries = rig.sessionStarts.count
     rig.startSessionResult = true  // found
-    try await Task.sleep(for: .milliseconds(100))
+    try await waitFor { rig.sessionStarts.count > failedTries }
     let tries = rig.sessionStarts.count
     #expect(rig.model.isRejoining)
     await rejoined(rig, on: e01)
@@ -757,6 +758,66 @@ import Testing
     #expect(rig.remote.queues.count == 2)
   }
 
+  /// Home's "Start bedtime" for listener `a`, whose Continue story is the one the rig casts.
+  func bedtimeHome(_ rig: Rig) throws -> HomeModel {
+    let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+    let selection = ListenerSelection(defaults: defaults)
+    selection.toggle(a)
+    return HomeModel(
+      catalog: rig.h.catalog, engine: rig.h.engine, store: rig.h.store,
+      profiles: ProfileService(
+        store: rig.h.store, outbox: rig.h.outbox, deviceId: "dev", clock: TickingClock()),
+      favourites: FavouritesService(
+        store: rig.h.store, outbox: rig.h.outbox, deviceId: "dev", clock: TickingClock()),
+      selection: selection, defaults: defaults)
+  }
+
+  /// Start bedtime while the lost session is being joined again: the tap is held, and once the
+  /// speaker is back the story plays there and the timer is set.
+  @Test func startBedtimeHeldForTheSessionPlaysOnTheSpeakerAndThenSetsTheTimer() async throws {
+    let rig = try await casting()
+    await lose(rig)
+    let home = try bedtimeHome(rig)
+    let tap = Task { @MainActor in
+      await home.startBedtime(
+        play: { await rig.h.engine.play(episodeId: $0, listeners: [a], reason: .userSelected) },
+        setTimer: { rig.h.engine.sleepTimer.set($0) })
+    }
+    for _ in 0..<50 { await Task.yield() }
+    #expect(rig.model.isHoldingCommand)
+    #expect(rig.h.engine.sleepTimer.mode == .off, "nothing is armed while the tap waits")
+    #expect(!rig.h.player.isPlaying, "nothing plays on the phone while it waits")
+
+    await rejoined(rig, on: e01)
+    #expect(await tap.value == .started)
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(!rig.h.player.isPlaying)
+    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    #expect(rig.h.engine.sleepTimer.storiesStarted == 1)
+  }
+
+  /// Pause cancels the held start, and e01 is still the loaded story: the timer stays off.
+  @Test func startBedtimeCancelledWhileHeldForTheSessionLeavesTheTimerOff() async throws {
+    let rig = try await casting()
+    await lose(rig)
+    let home = try bedtimeHome(rig)
+    let tap = Task { @MainActor in
+      await home.startBedtime(
+        play: { await rig.h.engine.play(episodeId: $0, listeners: [a], reason: .userSelected) },
+        setTimer: { rig.h.engine.sleepTimer.set($0) })
+    }
+    for _ in 0..<50 { await Task.yield() }
+    #expect(rig.model.isHoldingCommand)
+    await rig.h.engine.pause()
+    await rejoined(rig, on: e01)
+    #expect(await tap.value == .notStarted)
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(!rig.remote.isPlaying)
+  }
+
   @Test func pausingWhileHeldCancelsTheHeldStarts() async throws {
     let rig = try await casting()
     await lose(rig)
@@ -822,5 +883,16 @@ import Testing
     #expect(rig.model.notice != nil)
     await rig.send(.starting)  // the user picked the speaker in the chooser
     #expect(rig.model.notice == nil)
+  }
+}
+
+/// Polls `condition` on the real clock until it holds, for timers the model runs in real time
+/// (retries, expiry). Generous on purpose: a loaded CI runner can delay a 10 ms timer a lot.
+@MainActor private func waitFor(
+  within limit: Duration = .seconds(10), _ condition: @MainActor () -> Bool
+) async throws {
+  let deadline = ContinuousClock.now + limit
+  while !condition(), ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
   }
 }

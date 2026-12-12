@@ -213,10 +213,14 @@ import os
   // MARK: - Public commands (each queued behind the previous one)
 
   /// `.userSelected` resumes the earliest saved place among `listeners`; `.startOver` and
-  /// `.sequentialAdvance` start at 0:00.
-  public func play(episodeId: String, listeners ids: [String], reason: StartReason) async {
-    guard await admitStart() != nil else { return }
+  /// `.sequentialAdvance` start at 0:00. Returns false when the command was cancelled while held
+  /// for the Cast session (a pause, or a later start, came in first): nothing was started. True
+  /// means it ran, not that the story started: a failure is in `lastError` and `errorCount`.
+  @discardableResult
+  public func play(episodeId: String, listeners ids: [String], reason: StartReason) async -> Bool {
+    guard await admitStart() != nil else { return false }
     await enqueue { await self.doPlay(episodeId, ids, reason) }.value
+    return true
   }
 
   /// Plays `episodeIds` in that order (`shuffled`: in an order chosen once, now, and kept for the

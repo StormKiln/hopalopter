@@ -184,6 +184,7 @@ import os
     self.defaults = defaults
     #if DEBUG
       try DebugLaunch.simulateStoreFailureOnce()
+      DebugLaunch.seedKidModeIfRequested(defaults)
     #endif
     let stack = try SwiftDataStack.make(url: storage.storeURL)
     store = stack.store
@@ -470,6 +471,7 @@ import os
       await DebugLaunch.apply(to: self)
     #endif
     needsWhoListening = !profiles.profiles.isEmpty && who.selectedProfiles.isEmpty
+    showKidModeRemovalNotice()
     await listenersChanged()
     isReady = true
     adoptDownloads()
@@ -551,6 +553,7 @@ import os
   /// (place saved, nothing more recorded) and "Who's listening?" is shown.
   func listenersChanged() async {
     who.reconcile()
+    showKidModeRemovalNotice()
     let live = Set(profiles.profiles.filter { !$0.deleted }.map(\.id))
     if selection.selectedIds.contains(where: live.contains) { holdEmptySelection = false }
     switch ListenerSync.action(
@@ -571,6 +574,19 @@ import os
     await refreshModels()
   }
 
+  /// Kid mode's listener was deleted: "Who's listening?" opens once so a grown-up sees the notice
+  /// (it clears it when the screen closes), even when the grown-ups' selection came back.
+  private func showKidModeRemovalNotice() {
+    guard selection.kidMode.removedNoticePending else {
+      kidModeRemovalShown = false
+      return
+    }
+    guard !kidModeRemovalShown, !profiles.profiles.isEmpty else { return }
+    needsWhoListening = true
+    kidModeRemovalShown = true
+  }
+
+  @ObservationIgnored private var kidModeRemovalShown = false
   @ObservationIgnored private var pendingListeners: Task<Void, Never>?
 
   /// Called on every selection change. Ignored while "Who's listening?" is open (it applies
@@ -648,14 +664,17 @@ import os
   // MARK: Playback
 
   /// Plays for the selected listeners; with nobody selected, asks who's listening instead.
-  func play(_ episodeId: String, reason: StartReason = .userSelected) async {
-    guard !isPairing else { return }
+  /// False when nothing was started (pairing, nobody selected, or cancelled while held for Cast).
+  @discardableResult
+  func play(_ episodeId: String, reason: StartReason = .userSelected) async -> Bool {
+    guard !isPairing else { return false }
     guard !selection.selectedIds.isEmpty else {
       needsWhoListening = true
-      return
+      return false
     }
     holdEmptySelection = false
-    await audio.play(episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
+    return await audio.play(
+      episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
   }
 
   /// Play favourites: the selected listeners' hearts in library order, or shuffled once when the
@@ -667,6 +686,18 @@ import os
     let outcome = await home.playFavourites { [audio] ids, shuffled, listeners in
       await audio.play(list: ids, shuffled: shuffled, listeners: listeners)
     }
+    if outcome == .needsListeners { needsWhoListening = true }
+  }
+
+  /// Start bedtime: the Continue story and a sleep timer of the Bedtime count (see
+  /// `HomeModel.startBedtime`). Plays through `play(_:)`, so Cast and the offline message are the
+  /// ordinary ones. With nobody selected it asks who's listening, as a story does.
+  func startBedtime() async {
+    guard !isPairing else { return }
+    if !selection.selectedIds.isEmpty { holdEmptySelection = false }  // as `play(_:)`
+    let outcome = await home.startBedtime(
+      play: { [self] id in await play(id) },
+      setTimer: { [audio] mode in audio.setSleepTimer(mode) })
     if outcome == .needsListeners { needsWhoListening = true }
   }
 
