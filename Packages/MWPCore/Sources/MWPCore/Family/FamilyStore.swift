@@ -15,6 +15,23 @@ public enum Merge {
   }
 }
 
+extension Merge {
+  /// Whether `incoming` is the write `existing` already holds: the same millisecond and device.
+  static func isSameWrite(_ incoming: Profile, _ existing: Profile) -> Bool {
+    epochMillis(incoming.updatedAt) == epochMillis(existing.updatedAt)
+      && incoming.deviceId == existing.deviceId
+  }
+
+  /// A profile written by a build from before kinds is read (from the family's changes) as a kid,
+  /// and the app reads those changes again once after the upgrade. The same write then arrives
+  /// with its kind: it is not newer, so it cannot win, but it fills the kind in. Only from the
+  /// default upwards: a backend that dropped the kind sends the same write as a kid, which must
+  /// not turn a grown-up back into one.
+  static func fillsInKind(_ incoming: Profile, over existing: Profile) -> Bool {
+    isSameWrite(incoming, existing) && existing.kind == .kid && incoming.kind != .kid
+  }
+}
+
 public protocol FamilyStore: Sendable {
   /// Excludes deleted profiles, sorted by `sortOrder`.
   func profiles() async throws -> [Profile]

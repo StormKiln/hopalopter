@@ -151,6 +151,56 @@ def test_profile_validation_and_keys():
             parse_op({"type": "profile", "data": {**data, **bad}})
 
 
+def test_profile_kind_is_kept_as_sent():
+    for kind in ["kid", "grownUp"]:
+        op = parse_op(prof(kind=kind))
+        assert op.data["kind"] == kind
+        assert dump_op(op)["data"]["kind"] == kind
+
+
+def test_profile_without_a_kind_stays_without_one():
+    """An older app build sends none; the backend does not invent one (clients read it as a kid)."""
+    data = dump_op(parse_op(prof()))["data"]
+    assert "kind" not in data
+    assert dump_op(parse_op({"type": "profile", "data": data})) == dump_op(parse_op(prof()))
+
+
+def test_profile_null_kind_is_the_same_as_none():
+    assert "kind" not in dump_op(parse_op(prof(kind=None)))["data"]
+
+
+@pytest.mark.parametrize("kind", ["teen", "KID", "grown-up", "x", "k" * 32, "\U0001f600"])
+def test_profile_unknown_kind_is_accepted_and_kept(kind: str):
+    """A value from a newer app build is stored as sent: this backend does not judge it."""
+    assert dump_op(parse_op(prof(kind=kind)))["data"]["kind"] == kind
+
+
+@pytest.mark.parametrize("kind", ["", "k" * 33, 7, 1.5, True, False, [], ["kid"], {}, "a\ud800b"])
+def test_profile_malformed_kind_is_rejected(kind: object):
+    with pytest.raises(WireError):
+        parse_op(prof(kind=kind))
+
+
+def test_profile_kind_does_not_change_keys_or_ordering():
+    kid, grown = parse_op(prof(kind="kid")), parse_op(prof(kind="grownUp"))
+    assert item_key(kid) == item_key(grown) == "PROFILE#p1"
+    assert lww_key(kid) == lww_key(grown) == lww_key(parse_op(prof()))
+
+
+PROFILE_FIXTURE = Path(__file__).parents[2] / "docs" / "sync-wire-fixtures" / "profile.json"
+
+
+def test_profile_fixture_roundtrips_identically():
+    fixture = json.loads(PROFILE_FIXTURE.read_text())
+    assert len(fixture) == 2
+    for obj in fixture:
+        op = parse_op(obj)
+        assert op.type == "profile"
+        assert dump_op(op) == obj
+        assert canon(op) == json.dumps(obj, sort_keys=True, separators=(",", ":"))
+    assert [parse_op(o).data["kind"] for o in fixture] == ["kid", "grownUp"]
+
+
 def test_state_and_listen_keys():
     state = parse_op(
         {

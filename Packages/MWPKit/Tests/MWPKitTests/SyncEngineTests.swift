@@ -98,11 +98,13 @@ private final class EngineClock: WallClock, @unchecked Sendable {
 
 private let t0 = Date(timeIntervalSince1970: 1_799_990_000)
 
-private func profile(_ id: String, _ name: String, at: Date = t0, device: String) -> SyncOp {
+private func profile(
+  _ id: String, _ name: String, at: Date = t0, device: String, kind: ListenerKind = .kid
+) -> SyncOp {
   .profile(
     Profile(
       id: id, name: name, avatar: Avatar(symbol: "star", colorHex: "#112233"), sortOrder: 0,
-      updatedAt: at, deviceId: device, deleted: false))
+      updatedAt: at, deviceId: device, deleted: false, kind: kind))
 }
 
 private func progress(_ ep: String, _ pos: Double, at: Date = t0, device: String) -> SyncOp {
@@ -197,6 +199,75 @@ private func waitUntil(_ cond: @MainActor () -> Bool) async {
     #expect(try await b.store.progress(profileId: "ivy", episodeId: "ep1")?.positionSec == 99)
     #expect(try await b.store.listenCount(profileId: "ivy", episodeId: "ep1") == 2)
     #expect(a.creds.current?.cursor == b.creds.current?.cursor)
+  }
+
+  /// A listener's kind rides on the profile op: it reaches the other device, a later change
+  /// replaces it (last-writer-wins with the rest of the profile), and an older one does not.
+  @Test func aListenersKindSyncsBetweenTwoDevices() async throws {
+    let server = FakeSyncServer()
+    let a = Device(server)
+    let b = Device(server)
+    try await a.write(profile("ivy", "Ivy", device: a.deviceId))
+    try await a.write(profile("mum", "Mum", device: a.deviceId, kind: .grownUp))
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    let byName = Dictionary(
+      uniqueKeysWithValues: try await b.store.profiles().map { ($0.name, $0.kind) })
+    #expect(byName == ["Ivy": .kid, "Mum": .grownUp])
+
+    // B marks Mum a kid, later: A follows. A's older write does not win back.
+    try await b.write(
+      profile("mum", "Mum", at: t0.addingTimeInterval(5), device: b.deviceId, kind: .kid))
+    await b.engine.syncNow()
+    await a.engine.syncNow()
+    #expect(try await a.store.profiles().first { $0.id == "mum" }?.kind == .kid)
+    try await a.write(
+      profile("mum", "Mum", at: t0.addingTimeInterval(1), device: a.deviceId, kind: .grownUp))
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    #expect(try await b.store.profiles().first { $0.id == "mum" }?.kind == .kid)
+  }
+
+  /// A profile from a build (or a backend) from before kinds has none: the listener is a kid.
+  @Test func aProfileWithoutAKindFromTheServerIsAKid() async throws {
+    let server = FakeSyncServer()
+    server.injectRaw(
+      ##"{"type":"profile","data":{"id":"old","name":"Old","avatar":{"symbol":"star","colorHex":"#112233"},"sortOrder":0,"updatedAt":"2026-12-07T19:00:00.000Z","deviceId":"00000000-0000-4000-8000-000000000000","deleted":false}}"##
+    )
+    server.injectRaw(
+      ##"{"type":"profile","data":{"id":"new","name":"New","avatar":{"symbol":"star","colorHex":"#112233"},"sortOrder":1,"updatedAt":"2026-12-07T19:00:00.000Z","deviceId":"00000000-0000-4000-8000-000000000000","deleted":false,"kind":"teen"}}"##
+    )
+    let d = Device(server)
+    await d.engine.syncNow()
+    #expect(try await d.store.profiles().map(\.name) == ["Old", "New"])
+    // A kind this build does not know is kept as written, and is not a grown-up.
+    #expect(try await d.store.profiles().map(\.kind.rawValue) == ["kid", "teen"])
+    #expect(try await d.store.profiles().map(\.kind.isGrownUp) == [false, false])
+    #expect(d.engine.skippedChanges == 0)
+  }
+
+  /// A device that read a profile on the old build stored it without its kind and went past the
+  /// op. On the first launch after the upgrade it reads the family's changes again, and the same
+  /// write, now carrying its kind, restores it.
+  @Test func theOneTimeRereadRestoresAKindTheOldBuildDropped() async throws {
+    let server = FakeSyncServer()
+    let a = Device(server)
+    try await a.write(profile("mum", "Mum", device: a.deviceId, kind: .grownUp))
+    await a.engine.syncNow()
+    let b = Device(server)
+    // B on the old build: the profile without its kind, and the cursor past the op.
+    try await b.store.apply(profile("mum", "Mum", device: a.deviceId))
+    var past = try #require(b.creds.current)
+    past.cursor = try #require(a.creds.current).cursor
+    try b.creds.save(past)
+    await b.engine.syncNow()
+    #expect(try await b.store.profiles().map(\.kind) == [.kid])  // never read again
+
+    let defaults = UserDefaults(suiteName: "mwp.test.\(UUID().uuidString)")!
+    #expect(RereadForListenerKinds.runOnce(defaults: defaults, credentials: b.creds))
+    #expect(b.creds.current?.cursor == 0)
+    await b.engine.syncNow()
+    #expect(try await b.store.profiles().map(\.kind) == [.grownUp])
   }
 
   @Test func killedBeforeCursorSaveReappliesIdempotently() async throws {

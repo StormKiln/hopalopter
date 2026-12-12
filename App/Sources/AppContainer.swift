@@ -454,9 +454,11 @@ import os
     return result
   }
 
-  func createProfile(name: String, symbol: String, colorHex: String) async throws -> Profile {
+  func createProfile(
+    name: String, symbol: String, colorHex: String, kind: ListenerKind = .kid
+  ) async throws -> Profile {
     try await profileEdit {
-      try await profiles.create(name: name, symbol: symbol, colorHex: colorHex)
+      try await profiles.create(name: name, symbol: symbol, colorHex: colorHex, kind: kind)
     }
   }
 
@@ -495,6 +497,9 @@ import os
     await listenersChanged()
     isReady = true
     adoptDownloads()
+    // Once, after listeners got a kind: read the family's changes again for the kinds an older
+    // build dropped (`RereadForListenerKinds`).
+    RereadForListenerKinds.runOnce(defaults: defaults, credentials: credentials)
     sync.requestSync(reason: .launch)
     let triggers = SyncTriggers(engine: engine) { [weak self] in self?.requestSync($0) }
     triggers.start()

@@ -151,6 +151,21 @@ import Testing
     #expect(KidModeState(defaults: d).removedNoticePending)
   }
 
+  /// The kid's listener is marked a grown-up on another device: only deletion ends kid mode, so
+  /// the child is not kicked out. (A relaunch keeps it too.)
+  @Test func aKidMarkedAGrownUpDoesNotEndKidMode() {
+    let (s, d) = inKidMode(ivy, grownUps: [theo])
+    var changed = family()
+    changed[0].kind = .grownUp
+    s.reconcile(with: changed)
+    #expect(s.kidMode.isOn)
+    #expect(s.selectedIds == [ivy])
+    #expect(!s.kidMode.removedNoticePending)
+    let relaunched = ListenerSelection(defaults: d)
+    relaunched.reconcile(with: changed)
+    #expect(relaunched.kidMode.profileId == ivy)
+  }
+
   @Test func aMissingKidTurnsKidModeOffToo() {
     let (s, _) = inKidMode(ivy)
     s.reconcile(with: [profile(theo, 0), profile(mum, 1)])
