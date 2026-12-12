@@ -196,7 +196,9 @@ import Testing
     return outcome
   }
 
-  @Test func theHoldEndsWhenTheStoryAdvancesByItself() async throws {
+  @Test func theNextStoryBelongsToTheGrownUpsFromItsFirstSaveWhenTheStoryAdvancesByItself()
+    async throws
+  {
     let h = try await Harness()
     let s = selection()
     let outcome = try await heldExit(h, s)
@@ -204,23 +206,118 @@ import Testing
     let next = try #require(h.engine.current?.id)
     #expect(next != story)
     #expect(!outcome.holds(loadedStory: next))
-    await settle(s, h, hold: outcome.holds(loadedStory: next))
+    // No `settle`: the engine itself started it for the grown-ups, so nothing of it was ever
+    // saved for the child.
     #expect(h.engine.listeners == [a])
     #expect(h.engine.isPlaying)
+    #expect(try await h.saved(a, next) == 0)
+    #expect(try await h.saved(b, next) == nil)
     #expect(try await h.saved(a, story) == nil)  // never heard the child's story
+    #expect(try await h.listens(b, story) == 1)  // the child heard it to its end
+    #expect(try await h.listens(a, story) == 0)
   }
 
-  @Test func theHoldEndsWhenNextIsPressed() async throws {
+  @Test func theNextStoryBelongsToTheGrownUpsFromItsFirstSaveWhenNextIsPressed() async throws {
     let h = try await Harness()
     let s = selection()
     let outcome = try await heldExit(h, s)
     await h.engine.next()
     let next = try #require(h.engine.current?.id)
     #expect(next != story)
-    await settle(s, h, hold: outcome.holds(loadedStory: next))
+    #expect(!outcome.holds(loadedStory: next))
     #expect(h.engine.listeners == [a])
+    #expect(h.engine.isPlaying)
+    #expect(try await h.saved(b, story) == 12)  // the child's Continue is still the held story
+    #expect(try await h.saved(b, next) == nil)  // ... and never jumps to one they didn't hear
+    #expect(try await h.saved(a, next) == 0)
     #expect(try await h.saved(a, story) == nil)
-    #expect(try await h.saved(b, story) != nil)
+  }
+
+  @Test func nextWithNobodyChosenStopsInsteadOfStartingAStoryForNobody() async throws {
+    let h = try await Harness()
+    let s = ListenerSelection(defaults: UserDefaults(suiteName: "mwp.test.\(UUID().uuidString)")!)
+    s.reconcile(with: [profile(a, 0), profile(b, 1)])
+    _ = await KidModeFlow.enter(profileId: b, gate: open, selection: s, engine: h.engine)
+    await h.engine.play(episodeId: story, listeners: s.selectedIds, reason: .userSelected)
+    await h.send(.time(12))
+    _ = try #require(await KidModeFlow.leave(gate: open, selection: s, engine: h.engine))
+    #expect(s.selectedIds.isEmpty)
+    await h.engine.next()
+    #expect(h.engine.current == nil)
+    #expect(!h.engine.isPlaying)
+    #expect(h.engine.listeners.isEmpty)
+    #expect(try await h.saved(b, story) == 12)
+    #expect(try await ops(h, a) == 0)
+    #expect(try await h.saved(b, "legends-s1-e02") == nil)
+  }
+
+  @Test func autoAdvanceWithNobodyChosenStopsToo() async throws {
+    let h = try await Harness()
+    let s = ListenerSelection(defaults: UserDefaults(suiteName: "mwp.test.\(UUID().uuidString)")!)
+    s.reconcile(with: [profile(a, 0), profile(b, 1)])
+    _ = await KidModeFlow.enter(profileId: b, gate: open, selection: s, engine: h.engine)
+    await h.engine.play(episodeId: story, listeners: s.selectedIds, reason: .userSelected)
+    _ = try #require(await KidModeFlow.leave(gate: open, selection: s, engine: h.engine))
+    await h.send(.ended)
+    #expect(h.engine.current == nil)
+    #expect(!h.engine.isPlaying)
+    #expect(try await h.saved(b, "legends-s1-e02") == nil)
+    #expect(try await h.listens(b, story) == 1)
+  }
+
+  @Test func theHoldSurvivesRestartingTheSameStoryAndACastHandover() async throws {
+    let h = try await Harness()
+    let s = selection()
+    _ = try await heldExit(h, s)
+    await h.engine.previous()  // more than 5 s in: back to the start of the same story
+    #expect(h.engine.current?.id == story)
+    #expect(h.engine.listeners == [b])
+    let remote = FakeAudioPlayer()
+    #expect(await h.engine.switchPlayer(to: remote, kind: .remote))
+    #expect(h.engine.current?.id == story)
+    #expect(h.engine.listeners == [b])  // same story on the speaker: still the child's
+    await h.engine.next()
+    #expect(h.engine.listeners == [a])
+    #expect(try await h.saved(b, "legends-s1-e02") == nil)
+  }
+
+  @Test func aChosenListenerSetOrAStoppedStoryEndsTheHandOver() async throws {
+    let h = try await Harness()
+    let s = selection()
+    _ = try await heldExit(h, s)
+    await h.engine.changeListeners([b])  // someone picked the child in a chooser
+    await h.engine.next()
+    #expect(h.engine.listeners == [b])  // an explicit choice, not the hand-over
+
+    let h2 = try await Harness()
+    let s2 = selection()
+    _ = try await heldExit(h2, s2)
+    await h2.engine.stop()
+    await h2.engine.play(episodeId: "legends-s1-e02", listeners: [b], reason: .userSelected)
+    await h2.engine.next()
+    #expect(h2.engine.listeners == [b])  // the hand-over ended with the stop
+  }
+
+  @Test func enteringAgainOnTheSameStoryEndsAnEarlierHandOver() async throws {
+    let h = try await Harness()
+    let s = selection()
+    _ = try await heldExit(h, s)  // leaves with the story playing: handed over to `a`
+    #expect(h.engine.listenerHandOver != nil)
+    _ = await KidModeFlow.enter(profileId: b, gate: open, selection: s, engine: h.engine)
+    #expect(h.engine.listenerHandOver == nil)
+    await settle(s, h, hold: false)
+    await h.engine.next()
+    #expect(h.engine.listeners == [b])  // kid mode: the child's
+  }
+
+  @Test func theHandOverIsWhoIsSelectedAndStillExists() async throws {
+    let live: Set<String> = [a]
+    let s = selection()
+    s.toggle(b)  // also selected, but gone
+    #expect(
+      KidModeFlow.handOver(story: story, selected: s.selectedIds, live: live)
+        == ListenerHandOver(storyId: story, listeners: [a]))
+    #expect(KidModeFlow.handOver(story: story, selected: [b], live: live).listeners.isEmpty)
   }
 
   @Test func theHoldEndsWhenNothingIsLoadedAnyMoreAndOnlyThatStoryIsHeld() async throws {

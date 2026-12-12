@@ -40,19 +40,37 @@ import Foundation
     guard selection.canEnterKidMode(profileId: profileId, gate: gate) else { return nil }
     if !engine.isPlaying { await putAway(engine) }
     guard selection.enterKidMode(profileId: profileId, gate: gate) else { return nil }
+    engine.handOverListeners(nil)  // from now on the stories are the child's
     return Outcome(heldStoryId: nil)
   }
 
   /// Ends kid mode (see `ListenerSelection.exitKidMode`). Nil, with nothing changed or stopped,
   /// when the gate is locked or kid mode is off.
+  ///
+  /// A story that plays carries on for the child, and the engine is told it is the grown-ups'
+  /// (`liveProfileIds`: those of the selection that still exist, all of them when nil) once
+  /// another story starts (`PlaybackEngine.listenerHandOver`): Next or auto-advance must never
+  /// save that story's place for the child.
   public static func leave(
-    gate: GrownUpGate, selection: ListenerSelection, engine: PlaybackEngine
+    gate: GrownUpGate, selection: ListenerSelection, engine: PlaybackEngine,
+    liveProfileIds: Set<String>? = nil
   ) async -> Outcome? {
     guard selection.canExitKidMode(gate: gate) else { return nil }
     let held = engine.isPlaying ? engine.current?.id : nil
     if held == nil { await putAway(engine) }
     guard selection.exitKidMode(gate: gate) else { return nil }
+    engine.handOverListeners(
+      held.map { handOver(story: $0, selected: selection.selectedIds, live: liveProfileIds) })
     return Outcome(heldStoryId: held)
+  }
+
+  /// The hand-over for the held `story`: whoever is selected and still exists (`live`, all when
+  /// nil), none meaning nobody is chosen.
+  public static func handOver(
+    story: String, selected: [String], live: Set<String>? = nil
+  ) -> ListenerHandOver {
+    ListenerHandOver(
+      storyId: story, listeners: selected.filter { live?.contains($0) ?? true })
   }
 
   /// A story that is not playing goes away as it is (its place kept, not finished), and the

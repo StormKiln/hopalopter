@@ -541,13 +541,25 @@ import os
   /// Kid mode ended while this story played: it keeps the child as its listener, whatever the
   /// grown-ups' selection is, while it is the loaded story. Once another story loads (it ended,
   /// Next, Previous, a chosen one) or a chooser opens, the grown-ups' selection applies
-  /// (`KidModeFlow`, `watchHeldStory`).
+  /// (`KidModeFlow`). The engine itself starts that next story for them
+  /// (`PlaybackEngine.listenerHandOver`); `watchHeldStory` then lets the hold go.
   @ObservationIgnored private var heldKidStoryId: String?
+  /// Which `watchHeldStory` is the live one: an older one (kid mode entered and left again on
+  /// the same story) does nothing when it fires.
+  @ObservationIgnored private var heldWatchGeneration = 0
+
+  /// The hold ends: the grown-ups' selection applies to whatever is loaded, and the engine no
+  /// longer has a hand-over for it.
+  private func releaseKidHold() {
+    heldKidStoryId = nil
+    heldWatchGeneration += 1
+    engine.handOverListeners(nil)
+  }
 
   /// A chooser opened: a debounced change from before it must not land mid-choice.
   func beginChoosingListeners(_ chooser: ListenerChooser = .phone) {
     choosing.begin(chooser)
-    heldKidStoryId = nil  // the chooser's result is applied when it closes
+    releaseKidHold()  // the chooser's result is applied when it closes
     pendingListeners?.cancel()
     pendingListeners = nil
   }
@@ -568,6 +580,11 @@ import os
     showKidModeRemovalNotice()
     let live = Set(profiles.profiles.filter { !$0.deleted }.map(\.id))
     if selection.selectedIds.contains(where: live.contains) { holdEmptySelection = false }
+    if let held = heldKidStoryId, engine.current?.id == held {
+      // Whoever the grown-ups have selected by the time the next story starts.
+      engine.handOverListeners(
+        KidModeFlow.handOver(story: held, selected: selection.selectedIds, live: live))
+    }
     switch ListenerSync.action(
       selected: selection.selectedIds, engineListeners: engine.listeners, liveProfileIds: live,
       profilesLoaded: who.hasLoaded, storyLoaded: engine.current != nil,
@@ -677,7 +694,7 @@ import os
     else { return false }
     familyGate.lock()
     kidGate.lock()
-    heldKidStoryId = nil
+    releaseKidHold()
     showNowPlaying = false
     await listenersChanged()
     return true
@@ -691,7 +708,10 @@ import os
   @discardableResult
   func leaveKidMode() async -> Bool {
     defer { kidGate.lock() }
-    guard let outcome = await KidModeFlow.leave(gate: kidGate, selection: selection, engine: engine)
+    let live = Set(profiles.profiles.filter { !$0.deleted }.map(\.id))
+    guard
+      let outcome = await KidModeFlow.leave(
+        gate: kidGate, selection: selection, engine: engine, liveProfileIds: live)
     else { return false }
     heldKidStoryId = outcome.heldStoryId
     watchHeldStory()
@@ -701,25 +721,28 @@ import os
 
   /// The hold covers only the story that was playing when kid mode ended. When the loaded story
   /// changes, for any reason (it ended, Next or Previous from Now Playing, the lock screen,
-  /// CarPlay or Siri, a story chosen anywhere), the hold ends and the grown-ups' selection
-  /// applies from the start of the new story. Observed here, not in a view, so it holds with no
-  /// screen up.
+  /// CarPlay or Siri, a story chosen anywhere), the hold ends. The engine has by then started
+  /// the new story for the grown-ups (`PlaybackEngine.listenerHandOver`); this reconciles with
+  /// the selection (nobody chosen: it stopped, so ask who's listening). Observed here, not in a
+  /// view, so it holds with no screen up.
   private func watchHeldStory() {
     guard heldKidStoryId != nil else { return }
+    heldWatchGeneration += 1
+    let generation = heldWatchGeneration
     withObservationTracking {
       _ = engine.current
     } onChange: { [weak self] in
-      Task { @MainActor in await self?.heldStoryMayHaveChanged() }
+      Task { @MainActor in await self?.heldStoryMayHaveChanged(generation) }
     }
   }
 
-  private func heldStoryMayHaveChanged() async {
-    guard let held = heldKidStoryId else { return }
+  private func heldStoryMayHaveChanged(_ generation: Int) async {
+    guard generation == heldWatchGeneration, let held = heldKidStoryId else { return }
     if engine.current?.id == held {
       watchHeldStory()  // re-arm before anything else can change it
       return
     }
-    heldKidStoryId = nil
+    releaseKidHold()
     await listenersChanged()
   }
 
@@ -750,7 +773,7 @@ import os
       return false
     }
     holdEmptySelection = false
-    heldKidStoryId = nil
+    releaseKidHold()
     return await audio.play(
       episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
   }
@@ -762,7 +785,7 @@ import os
     guard !isPairing else { return }
     if !selection.selectedIds.isEmpty {  // as `play(_:)`
       holdEmptySelection = false
-      heldKidStoryId = nil
+      releaseKidHold()
     }
     let outcome = await home.playFavourites { [audio] ids, shuffled, listeners in
       await audio.play(list: ids, shuffled: shuffled, listeners: listeners)
@@ -777,7 +800,7 @@ import os
     guard !isPairing else { return }
     if !selection.selectedIds.isEmpty {  // as `play(_:)`
       holdEmptySelection = false
-      heldKidStoryId = nil
+      releaseKidHold()
     }
     let outcome = await home.startBedtime(
       play: { [self] id in await play(id) },

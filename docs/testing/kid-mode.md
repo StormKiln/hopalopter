@@ -50,7 +50,11 @@ Run it on a real iPhone (and an iPad) before a TestFlight build that touches kid
    only**: when it ends and the next one starts, or on Next or Previous (Now Playing, lock
    screen, CarPlay, Siri), the grown-ups' choice applies from the start of the new story (with
    nobody chosen, "Who's listening?" asks, as at launch). Check Family or Stories afterwards: the
-   grown-ups' profiles have no place saved in the child's story.
+   grown-ups' profiles have no place saved in the child's story. The other way round too: after
+   Next, the child's Continue is still the story they heard (at its place), and the new story is
+   saved for the grown-ups from its first second, with nothing of it saved for the child. Nobody
+   chosen: Next stops instead of starting a story for nobody. Previous within the same story
+   (restart) and a Cast handover keep the child as the listener.
 4. A story that was only **paused** is put away first: the child's place is kept as it is (also
    past 90%), nothing is written to the grown-ups, a sleep timer set for it is turned off, and
    with nobody chosen "Who's listening?" asks, as at launch.

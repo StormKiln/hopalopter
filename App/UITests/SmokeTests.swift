@@ -364,8 +364,8 @@ final class SmokeTests: XCTestCase {
   ///   by the profile beside them: contrast, clipping and Dynamic Type don't apply to them.
   /// - Disabled controls (Listen with nobody picked) are exempt from contrast (WCAG).
   /// - The labels in `contrastFalsePositives`, contrast only.
-  /// - Kid mode's tile titles (the labels listed for it in `contrastFalsePositives`), Dynamic Type
-  ///   too: capped at accessibility2 (see the note there).
+  /// - Kid mode's tile titles, Dynamic Type only: capped at accessibility2 (see the note there).
+  ///   Static text lying inside a `kid.tile.*` button, not matched by its label.
   /// - The Listen button's Dynamic Type: its text deliberately stops growing at accessibility1
   ///   so the tiles above stay visible (see WhoListeningView); the Dynamic Type test below
   ///   checks it is still whole and hittable at the largest size.
@@ -395,8 +395,12 @@ final class SmokeTests: XCTestCase {
         // Kid mode's tile titles stop growing at accessibility2 on purpose (a title wider than its
         // picture breaks mid-word past that); `testKidModeIsHittableAtTheLargestTextSize` checks a
         // tile is still whole and hittable at the largest size.
-        if type == .dynamicType, screen == "Kid mode",
-          Self.contrastFalsePositives["Kid mode"]?.contains(label) == true
+        // The audit hands back the title's own text node, which has no identifier, so it is found
+        // by lying inside a tile.
+        if type == .dynamicType, screen == "Kid mode", element?.elementType == .staticText,
+          let frame = element?.frame,
+          app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'kid.tile.'"))
+            .allElementsBoundByIndex.contains(where: { $0.frame.contains(frame) })
         {
           return true
         }
