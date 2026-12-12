@@ -147,6 +147,23 @@ import Testing
     #expect(idx.nextEpisode(after: "t-e1") == nil)
   }
 
+  @Test func theFirstEpisodeIsTheFirstStoryOfTheFirstCollectionWithStories() throws {
+    let idx = try library(
+      collections: [col("none", 1), col("one", 2), col("two", 3)],
+      seasons: [sn("o1", "one", 1), sn("t1", "two", 1)],
+      episodes: [ep("t-e1", "t1", 1), ep("o-e2", "o1", 2), ep("o-e1", "o1", 1)])
+    #expect(idx.firstEpisode?.id == "o-e1")
+    #expect(idx.previousEpisode(before: "o-e1") == nil)
+  }
+
+  @Test func aLibraryWithNoStoriesHasNoFirstEpisode() throws {
+    let empty = CatalogIndex(Catalog(version: 1, collections: [], seasons: [], episodes: []))
+    #expect(empty.firstEpisode == nil)
+    let hollow = try library(
+      collections: [col("none", 1)], seasons: [sn("h1", "none", 1)], episodes: [])
+    #expect(hollow.firstEpisode == nil)
+  }
+
   @Test func skipsEmptySeasons() throws {
     let idx = try index(
       seasons: [sn("s1", "c", 1), sn("s2", "c", 2), sn("s3", "c", 3)],
