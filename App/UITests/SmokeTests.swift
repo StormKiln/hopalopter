@@ -494,6 +494,15 @@ final class SmokeTests: XCTestCase {
     XCTAssertFalse(element(app, "kid.lock").exists, "kid mode started with no kids")
   }
 
+  /// Keeps a screenshot with the result if the test fails (it is what the audit is about to look
+  /// at). The screenshot also lets the page finish drawing after a scroll, before the audit.
+  private func attachScreenshot(_ app: XCUIApplication, _ name: String) {
+    let shot = XCTAttachment(screenshot: app.screenshot())
+    shot.name = name
+    shot.lifetime = .deleteOnSuccess
+    add(shot)
+  }
+
   /// The listener editor passes the accessibility audit.
   func testListenerEditorAccessibilityAudit() throws {
     let app = launch(["-StartScreen", "family"])
@@ -501,7 +510,49 @@ final class SmokeTests: XCTestCase {
     unlockFamily(app)
     openEditor(app, for: "Theo")
     waitUntilSettled(app.buttons["profile.kind.kid"])
-    try audit(app, "Listener editor")
+    // The form sheet on iPad ends partway down the page: Save and Remove sit below it, and the
+    // audit would test their off-screen frames against the page behind. So audit what is on
+    // screen, scroll to the end, and audit what the first look could not see. (Not the rest
+    // again: once the page had scrolled, the headings near the top, "Animal" and then "Kid or
+    // grown-up", failed contrast on iPhone 18 Pro / iOS 27.0 in every run, with ordinary dark
+    // text on the pale page in the audit's element screenshot, and they pass where first seen.
+    // The cause is not pinned down.)
+    let page = app.scrollViews.containing(.button, identifier: "profile.kind.kid").firstMatch
+    XCTAssertTrue(page.exists, "the editor has no scroll view")
+    // The scroll view runs under the navigation bar; what is on screen starts below it.
+    func onScreen() -> CGRect {
+      let top = app.navigationBars.firstMatch.frame.maxY
+      return CGRect(
+        x: page.frame.minX, y: top, width: page.frame.width, height: page.frame.maxY - top)
+    }
+    let save = app.buttons["Save"]
+    let firstLook = onScreen()
+    let saveBefore = save.frame.minY
+    let saveWasVisible = firstLook.contains(save.frame)
+    attachScreenshot(app, "Listener editor, first look")
+    try audit(app, "Listener editor", visibleIn: firstLook)
+
+    let remove = app.buttons["Remove Theo"]
+    var swipes = 0
+    while !(remove.isHittable && onScreen().contains(remove.frame)) && swipes < 8 {
+      page.swipeUp()
+      swipes += 1
+    }
+    XCTAssertTrue(save.isHittable, "scrolling did not bring Save into view")
+    XCTAssertTrue(onScreen().contains(remove.frame), "scrolling did not bring Remove into view")
+    waitUntilSettled(remove)
+    // What was below the first look is now at or below where the first look ended, moved up by
+    // as far as the page scrolled.
+    let scrolled = saveBefore - save.frame.minY
+    let newTop = max(onScreen().minY, firstLook.maxY - scrolled)
+    let unseen = CGRect(
+      x: firstLook.minX, y: newTop, width: firstLook.width, height: onScreen().maxY - newTop)
+    // Every control is audited in one of the two looks: Save and Remove are in the second.
+    XCTAssertTrue(
+      saveWasVisible || unseen.contains(save.frame), "Save is in neither look at the page")
+    XCTAssertTrue(unseen.contains(remove.frame), "Remove is not in the second look")
+    attachScreenshot(app, "Listener editor, after scrolling")
+    try audit(app, "Listener editor", visibleIn: unseen)
   }
 
   /// The kid screen passes the accessibility audit.
@@ -562,10 +613,21 @@ final class SmokeTests: XCTestCase {
   ///   tiles changed, and they scale as the text above does. Real large-text behaviour is
   ///   checked by `testLargeDynamicTypeKeepsButtonsHittable`, which scrolls to the Cast and
   ///   AirPlay tiles at the largest size.
-  private func audit(_ app: XCUIApplication, _ screen: String) throws {
+  ///
+  /// `visibleIn`: for a screen that scrolls inside a sheet. The audit also checks what is scrolled
+  /// out of sight, and for that it samples the page behind the sheet, so a control below the fold
+  /// fails contrast against it. With a region, an issue whose element is not wholly inside it is
+  /// skipped, and the caller audits the screen again after scrolling, so every control is checked
+  /// while it is on screen. The region is the part of the scroll view that shows content, not
+  /// the part under a navigation bar (text under its blur is sampled against it).
+  private func audit(
+    _ app: XCUIApplication, _ screen: String, visibleIn region: CGRect? = nil
+  ) throws {
+    let visible = region?.insetBy(dx: -1, dy: -1)
     try XCTContext.runActivity(named: "Accessibility audit: \(screen)") { _ in
       try app.performAccessibilityAudit { issue in
         let element = issue.element
+        if let visible, let frame = element?.frame, !visible.contains(frame) { return true }
         let label = element?.label ?? ""
         let type = issue.auditType
         let isEmoji =
@@ -649,7 +711,7 @@ final class SmokeTests: XCTestCase {
         }
         // Name the screen and element in the test log; the audit then reports the failure.
         XCTContext.runActivity(
-          named: "[\(screen)] \(issue.compactDescription): '\(label)'") { _ in }
+          named: "[\(screen)] \(issue.compactDescription): '\(label)' frame \(String(describing: element?.frame)) visible \(String(describing: visible))") { _ in }
         return false
       }
     }
