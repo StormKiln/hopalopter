@@ -45,11 +45,13 @@ import os
 /// `.stories(n)` run, and a session that resumes onto that tag gets the list back, so the
 /// speaker's queue (and the run's count and stop, if any) go on following it. The saved list is
 /// forgotten when the list ends, a story outside it is chosen, the player goes back to this
-/// device, or 6 hours pass. End of story is kept with the list (the speaker's stop stays in its
-/// queue and the timer comes back while the speaker is on the story it was set on); a minutes
-/// timer is not restored, so the list plays on after a relaunch. If the list can't be restored (a story left the catalog), the
-/// speaker goes on in library order from the story it is on, with the run's stop if there is
-/// one, and its queue is loaded again to match.
+/// device, or 6 hours pass. End of story is kept with the list, and follows the same rule as a
+/// `.stories` run: on our own tag the speaker's queue is taken over with its stop, and the timer
+/// comes back while the speaker is on the story it was set on; on another sender's queue (or one
+/// with no tag) that holds that story, our list queue is sent in its place, with the stop. A
+/// minutes timer is not restored, so the list plays on after a relaunch. If the list can't be
+/// restored (a story left the catalog), the speaker goes on in library order from the story it
+/// is on, with the run's stop if there is one, and its queue is loaded again to match.
 ///
 /// The first story of `play(list:)` is started like a story picked in the library (it resumes the
 /// earliest saved place among the listeners); Next and the auto-advance start at 0:00.
@@ -680,10 +682,9 @@ import os
         sleepTimer.applyPendingRun()
         restoredList = saved
         // End of story kept with a list: its stop is on the item after the story it was set on.
-        // The speaker being on another story means the stop already happened.
-        if sleepTimer.mode == .endOfStory, sleepTimer.runStoryId != episode.id {
-          sleepTimer.set(.off)
-        }
+        // The speaker being on another story means the stop already happened: the timer is off
+        // but the queue is still ours, so a speaker that is playing isn't reloaded.
+        if sleepTimer.runStoryId != episode.id { sleepTimer.endStopPassed() }
       } else {
         sleepTimer.discardPendingRun()
       }

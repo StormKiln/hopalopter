@@ -268,7 +268,10 @@ this manual run on real hardware before each release that touches Cast or playba
     and nothing is sent to the speaker (it keeps its queue, stop included). Let the story end
     with the phone locked: the speaker stops on the list's next story, paused, with the timer
     off and one listen for the story that ended. If the speaker stopped while the app was closed,
-    the app shows the next story paused with the timer off (it doesn't stop a second time). A
+    the app shows the next story with the timer off (it doesn't stop a second time) and doesn't
+    reload the speaker: one that was played again keeps playing without re-buffering. If another
+    phone cast to the speaker while the app was closed, the app puts its own list queue back,
+    with the End of story stop in it, as it does for After N stories. A
     **15-minute timer** is not restored after a relaunch: the list is, and it plays on past where
     the timer would have stopped it.
     **Relaunch mid-list with a timer.** With **After 3 stories** set, force-quit the app while

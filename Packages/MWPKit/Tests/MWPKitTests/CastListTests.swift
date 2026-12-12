@@ -338,28 +338,66 @@ import Testing
     #expect(try await rig.h.listens(a, e01) == 0)
   }
 
-  /// The speaker stopped on the flagged item while the app was away: the stop already happened,
-  /// so the timer stays off (the story would otherwise be stopped a second time) and the list
-  /// is back, with the speaker's queue loaded again from it.
-  @Test func relaunchingAfterTheEndOfStoryStopDoesNotArmTheTimerAgain() async throws {
-    let store = FakeBedtimeStore()
-    let clock = HandClock()
+  /// The first launch: `[t01, e02, e01]` cast, End of story set while t01 plays, then killed.
+  func endOfStoryFirstLaunch(store: FakeBedtimeStore, clock: HandClock) async throws -> String {
     let first = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
     await first.h.engine.play(list: [t01, e02, e01], shuffled: false, listeners: [a])
     await first.h.send(.time(100))
     await first.send(.started(deviceName: "Living Room"))
     first.h.engine.sleepTimer.set(.endOfStory)
     await first.h.engine.flush()
-    let nonce = try #require(first.remote.nonces.last)
+    return try #require(first.remote.nonces.last)
+  }
+
+  /// The speaker stopped on the flagged item while the app was away and was played again from
+  /// its own controls: the stop already happened, so the timer stays off (the story would
+  /// otherwise be stopped a second time). The speaker's queue is still ours, so it is adopted
+  /// as it is: a speaker that is playing doesn't re-buffer.
+  @Test func relaunchingAfterTheEndOfStoryStopDoesNotArmTheTimerAgainOrReload() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    let nonce = try await endOfStoryFirstLaunch(store: store, clock: clock)
 
     let rig = try await relaunched(
-      store, clock, on: e02, 2, at: e02CDN, nonce: nonce, status: .paused(0))
+      store, clock, on: e02, 2, at: e02CDN, nonce: nonce, status: .playing(200))
     #expect(rig.h.engine.sleepTimer.mode == .off)
     #expect(rig.h.engine.current?.id == e02)
     #expect(rig.h.engine.playList?.ids == [t01, e02, e01])
-    #expect(!rig.h.engine.isPlaying)
-    #expect(rig.remote.queues.last?.map(\.episodeId) == [e02, e01])
-    #expect(rig.remote.queues.last?.map(\.autoplay).allSatisfy { $0 } == true)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.position == 200)
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.remote.adoptions.count == 1)
+    #expect(store.run?.listIds == [t01, e02, e01])
+    #expect(store.run?.endOfStory == nil)
+  }
+
+  /// Another sender's queue (or one with no tag) on the story End of story was set on: the stop
+  /// is ours, so our list queue is sent in its place with the stop in it, as for After N stories.
+  @Test func relaunchingOntoAnotherSendersQueueLoadsTheListWithTheEndOfStoryStop() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    _ = try await endOfStoryFirstLaunch(store: store, clock: clock)
+
+    let rig = try await relaunched(
+      store, clock, on: t01, 1, at: t01CDN, nonce: "someone-else")
+    #expect(rig.remote.adoptions.isEmpty)
+    #expect(rig.remote.queues.count == 1)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [t01, e02, e01])
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
+    #expect(rig.h.engine.playList?.ids == [t01, e02, e01])
+    #expect(rig.h.engine.sleepTimer.mode == .endOfStory)
+  }
+
+  @Test func relaunchingOntoAQueueWithNoTagLoadsTheListWithTheEndOfStoryStop() async throws {
+    let store = FakeBedtimeStore()
+    let clock = HandClock()
+    _ = try await endOfStoryFirstLaunch(store: store, clock: clock)
+
+    let rig = try await relaunched(store, clock, on: t01, 1, at: t01CDN, nonce: nil)
+    #expect(rig.remote.adoptions.isEmpty)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [t01, e02, e01])
+    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
+    #expect(rig.h.engine.sleepTimer.mode == .endOfStory)
   }
 
   @Test func relaunchingAfterTheListWasLeftGivesLibraryOrder() async throws {

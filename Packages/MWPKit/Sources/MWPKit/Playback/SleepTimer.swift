@@ -214,6 +214,17 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
     if mode != .off { onChange?() }  // no timer taken up: nothing for the queue to follow
   }
 
+  /// The End of story timer taken up again (`applyPendingRun`) found its stop already past: it is
+  /// off, but unlike `set(.off)` the queue on the speaker stays ours (its tag and list are kept),
+  /// so the engine can adopt it as it is.
+  func endStopPassed() {
+    guard mode == .endOfStory else { return }
+    mode = .off
+    runStoryId = nil
+    persist()
+    onChange?()
+  }
+
   /// Nothing resumed onto the pending run's queue (a local story started, a timer was chosen, or
   /// the grace passed): it is forgotten, here and in the store.
   func discardPendingRun() {
