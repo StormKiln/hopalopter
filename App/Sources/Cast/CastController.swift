@@ -1,6 +1,7 @@
 import Foundation
 import GoogleCast
 import MWPKit
+import os
 
 /// Google Cast setup and session events: sets up `GCKCastContext` once at launch, then turns
 /// `GCKSessionManagerListener` callbacks into `CastSessionModel` events and points the bridge at
@@ -9,6 +10,9 @@ import MWPKit
   private let model: CastSessionModel
   private let volume: CastVolumeModel
   private let bridge: GoogleCastBridge
+  /// Domains, codes and reasons only (never URLs or names): to tell on a device which way a
+  /// session was lost (#101).
+  private let log = Logger(subsystem: "MagicWoods", category: "cast")
 
   /// Once, from `application(_:didFinishLaunchingWithOptions:)`: the Default Media Receiver,
   /// none of the SDK's own media UI (the app has its own Now Playing), SDK logging off (it can
@@ -51,7 +55,9 @@ import MWPKit
     sessions.add(self)
     // A session the SDK already holds at launch (resumed after a relaunch).
     if let session = sessions.currentCastSession, sessions.hasConnectedCastSession() {
-      started(session.remoteMediaClient, deviceName: session.device.friendlyName, resumed: true)
+      started(
+        session.remoteMediaClient, deviceName: session.device.friendlyName,
+        deviceID: session.device.uniqueID, resumed: true)
       volumeStarted(session)
     }
   }
@@ -67,8 +73,11 @@ import MWPKit
   /// Started or resumed: the bridge follows the client, and the model learns what the receiver
   /// has loaded (to adopt it after a suspension).
   private func started(
-    _ client: GCKRemoteMediaClient?, deviceName: String?, resumed: Bool
+    _ client: GCKRemoteMediaClient?, deviceName: String?, deviceID: String?, resumed: Bool
   ) {
+    // A speaker joined again after the session was lost is taken over like a resumed one: the
+    // queue we loaded is still on it.
+    let resumed = resumed || model.isRejoining
     bridge.attach(client, resumed: resumed)
     // Only a resumed session can have a story of ours on the speaker; its status may still be
     // on the way.
@@ -76,10 +85,20 @@ import MWPKit
     model.send(
       .started(
         deviceName: Self.displayName(deviceName), receiver: bridge.receiverMedia(),
-        resumed: resumed))
+        resumed: resumed, deviceID: deviceID))
   }
 
-  private func ended() {
+  private func ended(error: Error?) {
+    if let error {
+      let nsError = error as NSError
+      let isCastError = nsError.domain == kGCKErrorDomain
+      log.error(
+        "session ended with an error: domain \(nsError.domain, privacy: .public) code \(nsError.code, privacy: .public)"
+      )
+      model.send(.endReported(CastSessionEndError(code: nsError.code, isCastError: isCastError)))
+    } else {
+      log.error("session ended without an error")
+    }
     model.send(.ended)
     bridge.attach(nil)
     volume.sessionEnded()
@@ -95,6 +114,18 @@ import MWPKit
     volume.sessionStarted(
       volume: session.currentDeviceVolume, muted: session.currentDeviceMuted,
       traits: traits ?? CastVolumeTraits())
+  }
+
+  private nonisolated static func suspendReason(_ reason: GCKConnectionSuspendReason)
+    -> CastSuspendReason
+  {
+    switch reason {
+    case .appBackgrounded: .appBackgrounded
+    case .networkError: .networkError
+    case .networkNotReachable: .networkNotReachable
+    case .appTerminated: .appTerminated
+    default: .other
+    }
   }
 
   private static func displayName(_ friendlyName: String?) -> String {
@@ -115,9 +146,10 @@ extension CastController: GCKSessionManagerListener {
   nonisolated func sessionManager(_ manager: GCKSessionManager, didStart session: GCKCastSession) {
     nonisolated(unsafe) let client = session.remoteMediaClient
     let name = session.device.friendlyName
+    let deviceID = session.device.uniqueID
     nonisolated(unsafe) let session = session
     MainActor.assumeIsolated {
-      started(client, deviceName: name, resumed: false)
+      started(client, deviceName: name, deviceID: deviceID, resumed: false)
       volumeStarted(session)
     }
   }
@@ -142,9 +174,10 @@ extension CastController: GCKSessionManagerListener {
   ) {
     nonisolated(unsafe) let client = session.remoteMediaClient
     let name = session.device.friendlyName
+    let deviceID = session.device.uniqueID
     nonisolated(unsafe) let session = session
     MainActor.assumeIsolated {
-      started(client, deviceName: name, resumed: true)
+      started(client, deviceName: name, deviceID: deviceID, resumed: true)
       volumeStarted(session)
     }
   }
@@ -161,7 +194,8 @@ extension CastController: GCKSessionManagerListener {
   nonisolated func sessionManager(
     _ manager: GCKSessionManager, didEnd session: GCKCastSession, withError error: Error?
   ) {
-    MainActor.assumeIsolated { ended() }
+    let error = error as NSError?
+    MainActor.assumeIsolated { ended(error: error) }
   }
 
   @objc(sessionManager:didSuspendCastSession:withReason:)
@@ -170,8 +204,11 @@ extension CastController: GCKSessionManagerListener {
     with reason: GCKConnectionSuspendReason
   ) {
     // Whatever the reason, nothing moves until the SDK resumes or ends the session.
+    let mapped = Self.suspendReason(reason)
     MainActor.assumeIsolated {
+      log.error("session suspended, reason \(reason.rawValue, privacy: .public)")
       bridge.sessionWasInterrupted()
+      _ = model.send(.suspendReported(mapped))
       _ = model.send(.suspended)
       volume.sessionEnded()  // the speaker can't be reached: no slider, buttons back to the phone
     }

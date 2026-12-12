@@ -283,6 +283,13 @@ public struct RemoteItem: Sendable, Equatable {
       item: RemoteItem(episodeId: items.first?.episodeId))
   }
 
+  public func rebind(onEvent: @escaping AudioEventSink) {
+    sink = onEvent
+    remote.onStatus = { [weak self] token, status, item in
+      self?.handle(status, token: token, item: item, live: true)
+    }
+  }
+
   /// The audio key changed: reloads the queue under the new key, starting with the item the
   /// receiver is on at the current position, keeping its metadata and whether it was playing.
   /// `url` is that item's URL under the new key; `artworkURL` its artwork under it (nil keeps the

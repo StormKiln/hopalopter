@@ -254,7 +254,8 @@ import os
     self.castBridge = castBridge
     cast = CastSessionModel(
       engine: engine, castPlayer: CastAudioPlayer(remote: castBridge),
-      endpoint: provider, catalog: catalog)
+      endpoint: provider, catalog: catalog,
+      resumeMarker: UserDefaultsCastResumeMarker(defaults: defaults))
     audio.isPairing = { [weak self] in self?.isPairing ?? false }
     voice.isCarPlayActive = { [weak self] in self?.isCarPlayConnected ?? false }
     wireSync()

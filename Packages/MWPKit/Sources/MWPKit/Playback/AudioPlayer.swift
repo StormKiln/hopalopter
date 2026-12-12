@@ -152,6 +152,9 @@ public struct AudioItemMetadata: Sendable, Equatable, CustomStringConvertible,
   func attach(
     queue: [AudioQueueItem], nonce: String, startAt: Double, playing: Bool,
     onEvent: @escaping AudioEventSink)
+  /// Sends the player's events to `onEvent` from now on, keeping its queue (a session joined
+  /// again after it was lost: the engine has a new generation, nothing is loaded or sent).
+  func rebind(onEvent: @escaping AudioEventSink)
 }
 
 /// Where the engine's player sends audio: this device, or a remote receiver (Cast).

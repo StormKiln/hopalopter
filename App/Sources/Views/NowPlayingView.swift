@@ -93,6 +93,16 @@ struct NowPlayingView: View {
               .accessibilityIdentifier("nowplaying.castDevice")
             StopCastingButton()
           }
+          if let notice = app.cast.notice {
+            // The session was lost: the speaker may still be playing, and this says so (#101).
+            Label(notice, systemImage: "wifi.exclamationmark")
+              .font(.sans(13, .semibold, .footnote))
+              .foregroundStyle(palette.ink)
+              .multilineTextAlignment(.center)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.top, 6)
+              .accessibilityIdentifier("nowplaying.castNotice")
+          }
           // The story's own words, under its title; a new story starts folded again.
           if let description = np.storyDescription {
             StoryDescriptionView(
@@ -329,11 +339,19 @@ private struct TransportControls: View {
           .foregroundStyle(palette.surface)
           .contentTransition(.symbolEffect(.replace))
           .frame(width: 92, height: 92)
+          .opacity(app.cast.isHoldingCommand ? 0.25 : 1)
+          .overlay {
+            // A tap is waiting for the Cast session (reconnecting to the speaker).
+            if app.cast.isHoldingCommand {
+              ProgressView().tint(palette.surface).accessibilityIdentifier("nowplaying.holding")
+            }
+          }
           .background(Circle().fill(palette.ink))
           .contentShape(Circle())
       }
       .buttonStyle(SquishButtonStyle(scale: 0.92))
       .accessibilityLabel(playing ? "Pause" : "Play")
+      .accessibilityValue(app.cast.isHoldingCommand ? "Reconnecting" : "")
       .accessibilityIdentifier("nowplaying.play")
       .sensoryFeedback(.impact(weight: .medium), trigger: playing)
       Spacer(minLength: 0)
@@ -503,7 +521,7 @@ private struct CastTile: View {
     }
     .buttonStyle(SquishButtonStyle())
     .accessibilityLabel(CastButton.accessibilityLabel)
-    .accessibilityValue(app.cast.statusLine ?? "")
+    .accessibilityValue(app.cast.statusLine ?? app.cast.notice ?? "")
     .accessibilityIdentifier("nowplaying.cast")
     .sheet(isPresented: $choosingSpeaker) { CastSpeakersSheet() }
     .alert(

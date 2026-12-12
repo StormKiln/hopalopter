@@ -101,6 +101,28 @@ import os
   /// The speed the story really plays at: remote receivers (Cast) always play at 1x.
   public var effectiveRate: Float { activePlayerKind == .remote ? 1 : rate }
 
+  /// Awaited before a command that starts or resumes playback (`play`, `play(list:)`, `next`,
+  /// `previous`, `resume`, and `togglePlayPause` when it would start), outside the command queue.
+  /// The Cast session model holds the command here while the speaker's session is coming back
+  /// or lost, because which player the command lands on (`activePlayerKind`) is only right once
+  /// the session has settled: a story started on this device meanwhile would play over a
+  /// speaker that still has the old queue (#101). Never held: pause, seek, skip, and the engine's
+  /// own advance. Must not call the engine's commands.
+  ///
+  /// While commands wait here, only the latest of them runs: a child pressing Next five times
+  /// while nothing seems to happen means "skip", not "skip five", and Play after Next means
+  /// Play. Pause, `stop()` and `unload()` cancel every command waiting (`holdEpoch`), and a
+  /// play/pause toggle while one waits is a pause. A toggle remembers at the tap whether it
+  /// meant play.
+  /// Returns whether it held the command (false: it ran straight away).
+  @ObservationIgnored public var beforeStartingPlayback: (@MainActor () async -> Bool)?
+  /// Counts commands that start playback, to find the latest of those held.
+  @ObservationIgnored private var startRequests = 0
+  /// Bumped by pause, stop and unload: a start held before it is dropped.
+  @ObservationIgnored private(set) var holdEpoch = 0
+  /// Commands waiting in `beforeStartingPlayback` now.
+  @ObservationIgnored private var heldStarts = 0
+
   /// Replaced only by `switchPlayer(to:kind:)` and `replaceLocalPlayer(_:)`.
   @ObservationIgnored private(set) var player: any AudioPlayer
   /// This device's player: the active one while `.local`, the one playback comes back to after
@@ -193,6 +215,7 @@ import os
   /// `.userSelected` resumes the earliest saved place among `listeners`; `.startOver` and
   /// `.sequentialAdvance` start at 0:00.
   public func play(episodeId: String, listeners ids: [String], reason: StartReason) async {
+    guard await admitStart() != nil else { return }
     await enqueue { await self.doPlay(episodeId, ids, reason) }.value
   }
 
@@ -203,29 +226,72 @@ import os
   /// dropped. With nothing to play it says so (`lastError`) and leaves the current story alone.
   /// Replaces any list already playing.
   public func play(list episodeIds: [String], shuffled: Bool, listeners ids: [String]) async {
+    guard await admitStart() != nil else { return }
     await enqueue { await self.doPlayList(episodeIds, shuffled: shuffled, ids) }.value
   }
 
   /// Next story from 0:00: the next in the list, in list mode; else the next in the library
   /// (crossing seasons and collections). Does nothing after the list's or the library's last
   /// story.
-  public func next() async { await enqueue { await self.doNext() }.value }
+  public func next() async {
+    guard await admitStart() != nil else { return }
+    await enqueue { await self.doNext() }.value
+  }
 
   /// Restarts the current story when more than 5 s in; otherwise the previous story from 0:00
   /// (of the list, in list mode). Before the first story, restarts it.
-  public func previous() async { await enqueue { await self.doPrevious() }.value }
+  public func previous() async {
+    guard await admitStart() != nil else { return }
+    await enqueue { await self.doPrevious() }.value
+  }
 
+  /// Plays or pauses. Pausing is never held, and while a start is held it is a pause (it
+  /// cancels the start). A toggle that starts playback is held like any start and, if it was,
+  /// plays what it meant at the tap even if something else started meanwhile.
   public func togglePlayPause() async {
+    if heldStarts > 0 {
+      await pause()
+      return
+    }
+    var held = false
+    if !isPlaying {
+      guard let wasHeld = await admitStart() else { return }
+      held = wasHeld
+    }
     await enqueue {
-      if self.isPlaying { await self.doPause() } else { await self.doResume() }
+      if self.isPlaying && !held { await self.doPause() } else { await self.doResume() }
     }.value
   }
 
-  /// Pauses and saves the place.
-  public func pause() async { await enqueue { await self.doPause() }.value }
+  /// Pauses and saves the place. Cancels the starts held for the Cast session.
+  public func pause() async {
+    holdEpoch += 1
+    await enqueue { await self.doPause() }.value
+  }
 
   /// Resumes the loaded story; after a story ended, plays it again from its saved place.
-  public func resume() async { await enqueue { await self.doResume() }.value }
+  public func resume() async {
+    guard await admitStart() != nil else { return }
+    await enqueue { await self.doResume() }.value
+  }
+
+  /// `resume()` for the Cast session model's own handover, which must not wait for itself.
+  func resumeAfterHandover() async { await enqueue { await self.doResume() }.value }
+
+  /// Waits in `beforeStartingPlayback`, then says whether the command still runs: not if a later
+  /// start or a pause came in meanwhile (nil). Otherwise whether it waited.
+  private func admitStart() async -> Bool? {
+    startRequests += 1
+    let mine = startRequests
+    let epoch = holdEpoch
+    guard let gate = beforeStartingPlayback else { return false }
+    heldStarts += 1
+    defer { heldStarts -= 1 }
+    let waited = await gate()
+    // Only a wait can have let something else in.
+    if waited && (mine != startRequests || epoch != holdEpoch) { return nil }
+    return waited
+  }
 
   /// Seeks relative to the current position, clamped to the story.
   public func skip(by seconds: Double) async {
@@ -248,11 +314,17 @@ import os
   /// Pauses, saves the place and unloads the story, forgetting the listeners: nothing is left
   /// to resume, so nothing more is recorded for them (e.g. the only listener was removed).
   /// Past 90% the story counts as finished (place back to 0:00).
-  public func stop() async { await enqueue { await self.doStop(keepListeners: false) }.value }
+  public func stop() async {
+    holdEpoch += 1
+    await enqueue { await self.doStop(keepListeners: false) }.value
+  }
 
   /// Like `stop()` but keeps the listeners, so Continue still offers the story (e.g. its
   /// downloads are being removed).
-  public func unload() async { await enqueue { await self.doStop(keepListeners: true) }.value }
+  public func unload() async {
+    holdEpoch += 1
+    await enqueue { await self.doStop(keepListeners: true) }.value
+  }
 
   /// Saves the place now: pause, interruption, background, route change.
   public func flush() async { await enqueue { await self.doFlush() }.value }
@@ -336,6 +408,15 @@ import os
       storyNumber: sleepTimer.storiesStarted, list: activeList)
     updater.updateUpcoming(Array(items.dropFirst()), after: episode.id)
     noteRemoteQueueSent()
+  }
+
+  /// A speaker that was lost is joined again while this device holds the story, paused (see
+  /// `CastSessionModel`): makes `newPlayer` the active remote player without loading anything.
+  /// The speaker has gone on with the queue it was given, so the story held here is stale until
+  /// the session model has taken over what the speaker is on (`adopt`), or reloaded it.
+  /// Does nothing while `.remote`.
+  public func reattachRemote(_ newPlayer: any AudioPlayer) async {
+    await enqueue { await self.doReattachRemote(newPlayer) }.value
   }
 
   /// The Cast session is about to end, or has: a story that ends on the speaker from here on
@@ -630,6 +711,26 @@ import os
       log.error("recorder for new listeners failed: \(error)")
       fail(Self.startFailedMessage)
     }
+  }
+
+  private func doReattachRemote(_ newPlayer: any AudioPlayer) async {
+    guard activePlayerKind == .local else { return }
+    guard current != nil, !itemEnded else {
+      swapPlayer(to: newPlayer, kind: .remote)
+      return
+    }
+    if isPlaying { player.pause() }
+    restoreVolume()
+    isPlaying = false
+    // The old player's events (and the speaker's, from before it left) are stale from here on.
+    generation += 1
+    let gen = generation
+    swapPlayer(to: newPlayer, kind: .remote)
+    (newPlayer as? any RemoteQueueAttaching)?.rebind { [weak self] event in
+      guard let self else { return Task {} }
+      return self.enqueue(awaited: false) { await self.handle(event, generation: gen) }
+    }
+    noteRemoteQueueSent()
   }
 
   private func doReturnToLocalPlayer() async -> Bool {

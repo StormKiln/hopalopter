@@ -291,6 +291,18 @@ public struct SavedBedtimeRun: Codable, Equatable, Sendable {
     persist()
   }
 
+  /// A `.stories` run whose last story the speaker played out and stopped on, found out when the
+  /// session came back: the run is over, and unlike `set(.off)` nothing is sent to the speaker.
+  func runFinished() {
+    guard case .stories = mode else { return }
+    mode = .off
+    storiesStarted = 0
+    runStoryId = nil
+    queueNonce = nil
+    queueListIds = nil
+    persist()
+  }
+
   /// The queue now on the speaker carries `nonce` (nil: none, e.g. playing here) and was built
   /// from the play list `listIds` (nil: library order). Kept for a relaunch if it is a list
   /// queue or a `.stories` run's.
