@@ -62,8 +62,17 @@ import SwiftData
       }
       changed = true
     }
-    if changed { try modelContext.save() }
+    guard changed else { return }
+    // Saved whole or dropped whole: a failed save must not leave its changes pending in the
+    // context, to be saved by some later, unrelated write.
+    do { try modelContext.save() } catch {
+      modelContext.rollback()
+      throw error
+    }
   }
+
+  /// Counts this store's saves from now on (tests pin one save per batch).
+  func countSaves() -> SaveCounter { SaveCounter(context: modelContext) }
 
   public func state(profileId: String) async throws -> ProfileState? {
     try fetchState(profileId)?.value

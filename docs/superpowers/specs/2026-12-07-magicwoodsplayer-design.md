@@ -128,17 +128,17 @@ written to every selected profile. (Alternatives: selected-profile-only; a "Fami
 - Client writes locally first, appends to an outbox. `POST /sync` sends outbox ops and a cursor;
   the server applies them (LWW / idempotent insert) and returns all changes since the cursor plus
   a new cursor. Triggered on launch, foreground, every 5 minutes while playing (online only;
-  was ~30 s until #116, battery), pause/stop/story change, and network-regained. Fully usable
-  offline.
+  was ~30 s until #116, battery), a story starting from nothing, pause/stop/story change, and
+  network-regained. Fully usable offline.
 
 **Playback rules**
 - Active **listeners** per device = the set of profiles selected in "Who's listening?" (≥1).
   Every progress save and every listen event is written once per listener.
 - Starting an episode that listeners have different positions for: resume from the **earliest**
   saved position among them **[call]** (nobody misses anything), with a visible "Start over".
-- Position saved every 20 s while playing (was ~5 s until #116, battery; all listeners in one
-  write) and on pause, seek, interruption, backgrounding, route change, CarPlay disconnect, Cast
-  session end.
+- Position saved every 20 s of wall-clock time while playing (was ~5 s until #116, battery; all
+  listeners in one write), so a kill loses at most about 20 s of wall-clock time, and at once on
+  pause, seek, interruption, backgrounding, route change, CarPlay disconnect, Cast session end.
 - A *listen* is recorded once per play-through on crossing **90%** or reaching the end **[call]**.
 - On completion, saved position resets to 0 (shows as finished).
 - **Sequential advance** (auto-next, Next, CarPlay/Cast/lock-screen next) starts at 0:00 ignoring

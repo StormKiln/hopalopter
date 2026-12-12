@@ -130,6 +130,17 @@ public struct AudioItemMetadata: Sendable, Equatable, CustomStringConvertible,
   /// Output volume, 0 (silent) to 1 (full): the bedtime fade lowers it. Remote receivers keep
   /// their own volume and ignore it.
   var volume: Float { get set }
+  /// Seconds between `.time` reports while playing (1 by default). The engine lengthens it while
+  /// nothing on screen shows the place (`PlaybackEngine.quietTickInterval`).
+  var tickInterval: Double { get set }
+}
+
+extension AudioPlayer {
+  /// Players that can't change their cadence report about once a second regardless.
+  public var tickInterval: Double {
+    get { PlaybackEngine.liveTickInterval }
+    set {}
+  }
 }
 
 /// A remote player that can change what it plays after the current item without touching the

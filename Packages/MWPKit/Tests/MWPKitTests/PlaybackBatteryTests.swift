@@ -147,4 +147,103 @@ final class HandWallClock: WallClock, @unchecked Sendable {
     #expect(try await h.saved(a, "legends-s1-e01") == 60)
     #expect(try await h.saved(b, "legends-s1-e01") == 60)
   }
+
+  // MARK: The lock screen after a stall (quiet position)
+
+  /// A stall (buffering here, or a Cast speaker buffering) is followed by the place, at once:
+  /// the lock screen would otherwise run on ahead for up to `quietPositionStep`.
+  @Test func theFirstTickAfterAStallReachesObservers() async throws {
+    let clock = HandWallClock()
+    let h = try await Harness(clock: clock)
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    h.engine.livePosition = false
+    await play(h, clock: clock, seconds: 5)
+    let watcher = PositionWatcher(h.engine)
+    await h.send(.stalled)
+    await settle()
+    let afterStall = watcher.notified  // the stall saves (and tells) the place
+    await h.send(.time(6))  // no wall time passed: not behind, but just after a stall
+    await settle()
+    #expect(watcher.notified == afterStall + 1)
+    await play(h, clock: clock, from: 7, seconds: 5)
+    #expect(watcher.notified == afterStall + 1)  // quiet again
+  }
+
+  /// Ticks that fall behind where the observers extrapolate the story (it played slower than
+  /// the clock, or stalled without saying) are told, so the lock screen is put right.
+  @Test func aTickBehindTheExtrapolatedPlaceReachesObservers() async throws {
+    let clock = HandWallClock()
+    let h = try await Harness(clock: clock)
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    h.engine.livePosition = false
+    let watcher = PositionWatcher(h.engine)
+    await play(h, clock: clock, seconds: 5)
+    #expect(watcher.notified == 0)
+    clock.advance(10)  // ten seconds pass with the story stuck at 5
+    await h.send(.time(6))
+    await settle()
+    #expect(watcher.notified == 1)
+    #expect(h.engine.position == 6)
+  }
+
+  // MARK: Tick cadence
+
+  @Test func theTicksSlowDownInTheBackgroundAndComeBackInFront() async throws {
+    let h = try await Harness(clock: HandWallClock())
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    #expect(h.player.tickInterval == 1)
+    h.engine.livePosition = false
+    #expect(h.player.tickInterval == PlaybackEngine.quietTickInterval)
+    h.engine.livePosition = true
+    #expect(h.player.tickInterval == 1)
+  }
+
+  /// The bedtime fade sets the volume from the ticks: on the last story of a run they stay at
+  /// one a second, in the background too.
+  @Test func theTicksStayFastWhileTheFadeMayRun() async throws {
+    let h = try await Harness(clock: HandWallClock())
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    h.engine.livePosition = false
+    #expect(h.player.tickInterval == PlaybackEngine.quietTickInterval)
+    h.engine.sleepTimer.set(.stories(1))  // this story is the run's last: the fade applies
+    await settle()
+    await h.drain()
+    #expect(h.player.tickInterval == 1)
+    h.engine.sleepTimer.set(.off)
+    await settle()
+    #expect(h.player.tickInterval == PlaybackEngine.quietTickInterval)
+  }
+
+  /// A new player (a speaker, or back to this device) gets the cadence the engine wants.
+  @Test func aNewPlayerGetsTheQuietCadence() async throws {
+    let h = try await Harness(clock: HandWallClock())
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    h.engine.livePosition = false
+    let speaker = FakeAudioPlayer()
+    await h.engine.switchPlayer(to: speaker, kind: .remote)
+    #expect(speaker.tickInterval == PlaybackEngine.quietTickInterval)
+  }
+
+  /// With a tick every 5 s the place is still saved every 20 s, and the listen still counts at
+  /// 90%.
+  @Test func quietTicksKeepTheSaveCadenceAndTheListen() async throws {
+    let clock = HandWallClock()
+    let h = try await Harness(clock: clock)
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a, b], reason: .userSelected)
+    h.engine.livePosition = false
+    await h.send(.time(0))
+    let writesBefore = await h.outbox.writes
+    for second in stride(from: 5, through: 60, by: 5) {
+      clock.advance(5)
+      await h.send(.time(Double(second)))
+    }
+    #expect(await h.outbox.writes - writesBefore == 3)  // at 20, 40 and 60 s
+    #expect(try await h.saved(a, "legends-s1-e01") == 60)
+    for second in stride(from: 805, through: 815, by: 5) {  // 90% of 900 s is 810
+      clock.advance(5)
+      await h.send(.time(Double(second)))
+    }
+    #expect(try await h.listens(a, "legends-s1-e01") == 1)
+    #expect(try await h.listens(b, "legends-s1-e01") == 1)
+  }
 }

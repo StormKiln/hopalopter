@@ -25,6 +25,11 @@ import Testing
   private(set) var playingAtUpdates: [Bool] = []
   var currentTime: Double = 0
   var rate: Float = 1
+  /// The engine's choice of tick cadence; every value it set, in order.
+  var tickInterval: Double = 1 {
+    didSet { tickIntervals.append(tickInterval) }
+  }
+  private(set) var tickIntervals: [Double] = []
   /// Every volume the engine set, in order (a fade shows as a series of values).
   private(set) var volumes: [Float] = []
   /// How many times the player had been paused when each volume was set (a fade must end

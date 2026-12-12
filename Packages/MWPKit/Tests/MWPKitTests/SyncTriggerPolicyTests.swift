@@ -28,10 +28,13 @@ import Testing
     var p = SyncTriggerPolicy()
     _ = p.playbackChanged(P(storyId: "a", isPlaying: true), now: t0)
     #expect(p.playbackChanged(P(storyId: "b", isPlaying: true), now: t0) == .savePoint)
-    // Loading the first story from nothing is not.
+    // So is a story starting from nothing: other devices learn the new Continue story (#116).
     var q = SyncTriggerPolicy()
     _ = q.playbackChanged(P(storyId: nil, isPlaying: false), now: t0)
-    #expect(q.playbackChanged(P(storyId: "a", isPlaying: true), now: t0) == nil)
+    #expect(q.playbackChanged(P(storyId: "a", isPlaying: true), now: t0) == .savePoint)
+    // But not the story the app finds already loaded at launch (the first observation).
+    var r = SyncTriggerPolicy()
+    #expect(r.playbackChanged(P(storyId: "a", isPlaying: true), now: t0) == nil)
   }
 
   /// Battery: while a story plays, a sync (a request over the network, which wakes the radio)
@@ -76,6 +79,18 @@ import Testing
     _ = p.pathChanged(satisfied: false)
     #expect(p.tick(now: t0.addingTimeInterval(300), isPlaying: true) == nil)
     #expect(p.secondsUntilNextTick(now: t0.addingTimeInterval(300)) == 300)
+  }
+
+  /// The wall clock went back (set by hand, a time zone fix): the ticker never sleeps longer
+  /// than one interval, and the cadence starts again from the new time.
+  @Test func aClockThatGoesBackNeitherStallsNorSpinsTheTicker() {
+    var p = SyncTriggerPolicy()
+    _ = p.playbackChanged(P(storyId: nil, isPlaying: false), now: t0)
+    _ = p.playbackChanged(P(storyId: "a", isPlaying: true), now: t0)
+    let earlier = t0.addingTimeInterval(-3 * 3600)
+    #expect(p.secondsUntilNextTick(now: earlier) == 300)
+    #expect(p.tick(now: earlier, isPlaying: true) == .playing)
+    #expect(p.nextPlayingSync == earlier.addingTimeInterval(300))
   }
 
   /// Offline, a playing sync would only fail (and retry); the network coming back syncs anyway.

@@ -13,7 +13,7 @@ on the simulator for #116 with two listeners and the app in the background:
 
 | Work | Before #116 | After |
 |---|---|---|
-| Player ticks (AVPlayer periodic observer, 1 s; it drives the bedtime fade) | 60 | 60 |
+| Player ticks (AVPlayer periodic observer; Cast position poll) | 60 | 12 by design (every 5 s; every 1 s on a bedtime run’s last story, for the fade; not re-measured) |
 | Place saves (`PlaybackRecorder`) | 12 | 3 |
 | SQLite transactions (SwiftData saves) | ~48 | 6 |
 | Sync requests (network) | 2 | 0.2 (every 5 minutes) |
@@ -24,6 +24,11 @@ on the simulator for #116 with two listeners and the app in the background:
 
 With the app in front and Now Playing open, the fireflies draw 30 frames a second (they drew at
 the display's rate before).
+
+A place is saved every 20 s of wall-clock time while playing, and at once on pause, seek, stop,
+the end of a story and the app leaving the screen: killing the app mid-play loses at most about
+20 s of wall-clock time. A story starting from nothing syncs at once, so the family's other
+devices show the new Continue story.
 
 While a story is paused, stopped or finished, or after the sleep timer has stopped it: no ticks,
 no saves, no syncs, no timers. iOS suspends the app.
@@ -80,7 +85,7 @@ TestFlight build can't be profiled).
    may suspend the app (the Cast session then resumes when it is opened again). If the app does
    keep running while casting (the Cast SDK's session is kept in the background,
    `suspendSessionsWhenBackgrounded = NO`), it should show only the work in the table above: the
-   speaker's position is read once a second and saved every 20 s; there must be no Cast
+   speaker's position is read every 5 s and saved every 20 s; there must be no Cast
    discovery traffic (the SDK stops discovery in the background) and no reconnect attempts while
    the speaker is reachable.
 3. After the speaker finishes the bedtime run, the app must do nothing more.

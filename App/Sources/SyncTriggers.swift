@@ -4,7 +4,7 @@ import Network
 import Observation
 
 /// Feeds the sync engine its background triggers (plan "Sync triggers"): network regained,
-/// playback save points (pause, stop, story change) and every `SyncTriggerPolicy.playingInterval`
+/// playback save points (pause, stop, a story starting, story change) and every `SyncTriggerPolicy.playingInterval`
 /// while playing. Launch, foreground, profile edits and "Sync now" are requested by
 /// `AppContainer` directly. The engine coalesces everything into at most one run plus one
 /// follow-up. While a story plays, the ticker wakes only when a playing sync is due (#116).

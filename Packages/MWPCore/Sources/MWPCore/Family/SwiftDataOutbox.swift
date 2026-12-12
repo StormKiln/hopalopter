@@ -112,9 +112,19 @@ extension SyncOp {
       counter = OutboxCounterRecord()
       modelContext.insert(counter)
     }
-    for op in ops { try queue(op, counter: counter) }
-    try modelContext.save()
+    do {
+      for op in ops { try queue(op, counter: counter) }
+      try modelContext.save()
+    } catch {
+      // Nothing of a failed batch stays pending in the context (seq counter included), to be
+      // saved by a later, unrelated write.
+      modelContext.rollback()
+      throw error
+    }
   }
+
+  /// Counts this outbox's saves from now on (tests pin one save per batch).
+  func countSaves() -> SaveCounter { SaveCounter(context: modelContext) }
 
   private func queue(_ op: SyncOp, counter: OutboxCounterRecord) throws {
     let payload = try SyncOp.encoder.encode(op)

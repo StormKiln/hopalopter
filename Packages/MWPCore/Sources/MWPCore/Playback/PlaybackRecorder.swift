@@ -41,7 +41,7 @@ public actor PlaybackRecorder {
   /// How often `tick` saves the place while playing. A save is a transaction in the store and
   /// one in the outbox, so this is most of what playing costs the app in the background; pause,
   /// seek, stop, the end of the story and the app leaving the screen save at once (`flush`),
-  /// so at most this much is lost if the app is killed mid-play.
+  /// so about this much wall-clock time of place is lost at most if the app is killed mid-play.
   public static let defaultSaveInterval: TimeInterval = 20
 
   private let episode: Episode
