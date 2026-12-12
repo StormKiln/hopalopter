@@ -470,6 +470,7 @@ import os
       await DebugLaunch.apply(to: self)
     #endif
     needsWhoListening = !profiles.profiles.isEmpty && who.selectedProfiles.isEmpty
+    showKidModeRemovalNotice()
     await listenersChanged()
     isReady = true
     adoptDownloads()
@@ -551,6 +552,7 @@ import os
   /// (place saved, nothing more recorded) and "Who's listening?" is shown.
   func listenersChanged() async {
     who.reconcile()
+    showKidModeRemovalNotice()
     let live = Set(profiles.profiles.filter { !$0.deleted }.map(\.id))
     if selection.selectedIds.contains(where: live.contains) { holdEmptySelection = false }
     switch ListenerSync.action(
@@ -571,6 +573,15 @@ import os
     await refreshModels()
   }
 
+  /// Kid mode's listener was deleted: "Who's listening?" opens once so a grown-up sees the notice
+  /// (it clears it when the screen closes), even when the grown-ups' selection came back.
+  private func showKidModeRemovalNotice() {
+    let pending = selection.kidMode.removedNoticePending
+    if pending, !kidModeRemovalShown, !profiles.profiles.isEmpty { needsWhoListening = true }
+    kidModeRemovalShown = pending
+  }
+
+  @ObservationIgnored private var kidModeRemovalShown = false
   @ObservationIgnored private var pendingListeners: Task<Void, Never>?
 
   /// Called on every selection change. Ignored while "Who's listening?" is open (it applies
