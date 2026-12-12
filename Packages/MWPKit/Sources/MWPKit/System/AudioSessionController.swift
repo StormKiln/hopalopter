@@ -167,16 +167,18 @@ import os
   }
 
   /// Gives the audio focus back to other apps when a stop that is ours to hand back happened
-  /// (`AudioHandback`): the sleep timer stopped playback, or nothing is loaded any more. An
+  /// (`AudioHandback`): the engine reported a sleep timer stop (`sleepTimerFired`, set by the
+  /// controller itself from `PlaybackEngine.onSleepTimerStop`), or nothing is loaded any more. An
   /// ordinary pause and casting keep the session as it is. Waits for the engine's queued work (an
   /// auto-advance, the timer's pause) before deciding, then deactivates at once.
-  public func handBackIfStopped(sleepTimerFired: Bool) async {
+  public func handBackIfStopped(sleepTimerFired: Bool = false) async {
     guard sleepTimerFired || (!engine.isPlaying && !engine.isLoaded) else { return }
     await engine.flush()
     guard
       let reason = AudioHandback.reason(
         sleepTimerFired: sleepTimerFired, isPlaying: engine.isPlaying,
-        isLoaded: engine.isLoaded, isCasting: engine.activePlayerKind == .remote)
+        isLoaded: engine.isLoaded, isCasting: engine.activePlayerKind == .remote,
+        putAwayQuietly: engine.putAwayQuietly)
     else { return }
     await deactivateIfIdle(handingBack: reason)
   }
@@ -275,6 +277,11 @@ import os
   /// Starts listening for system notifications.
   public func start() {
     guard subscriptions.isEmpty else { return }
+    // A sleep timer stopped playback: the one stop the engine reports itself, so a timer that is
+    // merely switched off (kid mode does it directly) can never look like one.
+    engine.onSleepTimerStop = { [weak self] in
+      self?.enqueue { await $0.handBackIfStopped(sleepTimerFired: true) }
+    }
     subscriptions = [
       notifications.observe(SystemNotifications.interruption) { [weak self] in
         self?.handleInterruption($0)
@@ -292,6 +299,7 @@ import os
   }
 
   public func stop() {
+    engine.onSleepTimerStop = nil
     for subscription in subscriptions { subscription.cancel() }
     subscriptions = []
   }

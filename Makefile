@@ -40,7 +40,7 @@ app-build: app-generate
 # Siri ("play <story> on Magic Woods", App/Sources/Siri): the usage string, the intent and its media
 # category (KEY=TEXT: the value must contain TEXT), and multiple scenes, without which UIKit never
 # asks the app for its intent handler. Without these Siri never reaches the app.
-VOICE_PLIST_KEYS := NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSSiriUsageDescription INIntentsSupported=INPlayMediaIntent INSupportedMediaCategories=INMediaCategoryGeneral UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes=true LSApplicationQueriesSchemes=spotify
+VOICE_PLIST_KEYS := NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSSiriUsageDescription INIntentsSupported=INPlayMediaIntent INSupportedMediaCategories=INMediaCategoryGeneral UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes=true
 
 # The built Debug Info.plist must carry the pinned API hosts (pairing refuses everything without),
 # ATS NSAllowsLocalNetworking (the local harness is plain http on 127.0.0.1), and the microphone

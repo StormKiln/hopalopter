@@ -3,9 +3,10 @@ import Foundation
 /// The Spotify album or playlist a grown-up saved for "After bedtime". It is only ever opened for
 /// them to press play: Magic Woods never talks to Spotify. Not secret, but never logged.
 ///
-/// Accepted: `https://open.spotify.com/album/<id>`, `https://open.spotify.com/playlist/<id>`,
-/// `spotify:album:<id>` and `spotify:playlist:<id>`, where `<id>` is 22 letters and digits (as
-/// Spotify's are). Anything else is refused: another host or scheme (a look-alike such as
+/// Accepted: `https://open.spotify.com/album/<id>`, `https://open.spotify.com/playlist/<id>`
+/// (optionally behind a locale segment such as `intl-de` or `intl-pt-BR`, which Spotify's web
+/// links carry), `spotify:album:<id>` and `spotify:playlist:<id>`, where `<id>` is 22 letters and
+/// digits (as Spotify's are). Anything else is refused: another host or scheme (a look-alike such as
 /// `open.spotify.com.example`), a track or artist, a port or user in the address, extra path, or
 /// text around the link. Query items (`si`, `utm_*`) and the fragment are dropped: `stored` keeps
 /// only the canonical web link.
@@ -21,17 +22,10 @@ public struct SpotifyLink: Equatable, Sendable {
   /// The link in the one form kept on the device.
   public var stored: String { "https://\(Self.host)/\(kind.rawValue)/\(id)" }
 
-  /// Spotify's own app link: opens the app directly when it is installed.
-  var appURI: URL { URL(string: "spotify:\(kind.rawValue):\(id)")! }
-
-  /// What to open: the `spotify:` URI when Spotify is installed, else the web link (which iOS may
-  /// hand to Spotify, or show in Safari).
-  public func openURL(spotifyInstalled: Bool) -> URL {
-    spotifyInstalled ? appURI : URL(string: stored)!
-  }
-
-  /// The URL the installed-check asks about (needs `LSApplicationQueriesSchemes` `spotify`).
-  public static let installCheckURL = URL(string: "spotify:")!
+  /// What to open. The web link on purpose: iOS hands an `open.spotify.com` link to the Spotify
+  /// app when it is installed (a universal link) and shows it in Safari otherwise, so the app
+  /// never has to ask whether Spotify is installed.
+  public var webURL: URL { URL(string: stored)! }
 
   /// The link in `text` (a pasted web link or a `spotify:` URI), or nil when it is not exactly one.
   public static func parse(_ text: String) -> SpotifyLink? {
@@ -57,8 +51,16 @@ public struct SpotifyLink: Equatable, Sendable {
     guard segments.first == "" else { return nil }
     segments.removeFirst()
     if segments.last == "" { segments.removeLast() }  // one trailing slash
+    if segments.count == 3, isLocale(segments[0]) { segments.removeFirst() }
     guard segments.count == 2 else { return nil }
     return make(kind: segments[0], id: segments[1])
+  }
+
+  /// `intl-de`, `intl-pt-BR`: "intl-", two letters, and optionally "-" and two more.
+  private static func isLocale(_ segment: String) -> Bool {
+    segment.range(
+      of: "^intl-[a-z]{2}(-[a-z]{2})?$", options: [.regularExpression, .caseInsensitive])
+      != nil
   }
 
   private static func make(kind: String, id: String) -> SpotifyLink? {

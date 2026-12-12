@@ -670,10 +670,12 @@ import Testing
   /// The rule, as a table: only a stop that is the app's own doing hands the audio back.
   @Test func handbackRuleTable() {
     func reason(
-      timer: Bool = false, playing: Bool = false, loaded: Bool = true, casting: Bool = false
+      timer: Bool = false, playing: Bool = false, loaded: Bool = true, casting: Bool = false,
+      quiet: Bool = false
     ) -> AudioHandback? {
       AudioHandback.reason(
-        sleepTimerFired: timer, isPlaying: playing, isLoaded: loaded, isCasting: casting)
+        sleepTimerFired: timer, isPlaying: playing, isLoaded: loaded, isCasting: casting,
+        putAwayQuietly: quiet)
     }
     #expect(reason(timer: true) == .sleepTimer)  // a sleep timer stopped it, the story stays loaded
     #expect(reason(timer: true, loaded: false) == .sleepTimer)
@@ -684,6 +686,7 @@ import Testing
     #expect(reason(playing: true, loaded: false) == nil)
     #expect(reason(timer: true, casting: true) == nil)  // the speaker's, not this phone's session
     #expect(reason(loaded: false, casting: true) == nil)
+    #expect(reason(loaded: false, quiet: true) == nil)  // kid mode put the story away
   }
 
   @Test func aSleepTimerStopHandsTheAudioBackPromptly() async throws {
@@ -700,10 +703,10 @@ import Testing
     let rig = try await Rig()
     await rig.controller.activate()
     await rig.h.engine.pause()  // a grown-up pausing mid-story
-    await rig.controller.handBackIfStopped(sleepTimerFired: false)
+    await rig.controller.handBackIfStopped()
     #expect(rig.session.calls == ["category", "active:true"])
     // A timer still armed (not fired) changes nothing: resuming stays instant.
-    await rig.controller.handBackIfStopped(sleepTimerFired: false)
+    await rig.controller.handBackIfStopped()
     #expect(rig.session.calls == ["category", "active:true"])
   }
 
@@ -719,13 +722,13 @@ import Testing
     let stopped = try await Rig()
     await stopped.controller.activate()
     await stopped.h.engine.stop()
-    await stopped.controller.handBackIfStopped(sleepTimerFired: false)
+    await stopped.controller.handBackIfStopped()
     #expect(stopped.session.calls.last == "active:false")
 
     let unloaded = try await Rig()
     await unloaded.controller.activate()
     await unloaded.h.engine.unload()
-    await unloaded.controller.handBackIfStopped(sleepTimerFired: false)
+    await unloaded.controller.handBackIfStopped()
     #expect(unloaded.session.calls.last == "active:false")
   }
 
@@ -741,7 +744,7 @@ import Testing
     let rig = try await Rig()
     await rig.controller.setVolumeWatch(true)
     await rig.h.engine.stop()
-    await rig.controller.handBackIfStopped(sleepTimerFired: false)
+    await rig.controller.handBackIfStopped()
     #expect(rig.controller.isWatchingVolume)
     #expect(rig.session.calls == ["watch", "active:true"])
   }
@@ -762,6 +765,79 @@ import Testing
     await rig.controller.handBackIfStopped(sleepTimerFired: true)
     await rig.controller.handBackIfStopped(sleepTimerFired: true)
     #expect(rig.session.calls == ["category", "active:true", "active:false"])
+  }
+
+  /// Kid mode puts a paused story away (`unloadKeepingPlace`): that is not the end of anything,
+  /// so a Spotify that was paused by us must not start. The next story that starts clears it.
+  @Test func puttingAStoryAwayForKidModeDoesNotHandBack() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    await rig.h.engine.pause()
+    await rig.h.engine.unloadKeepingPlace()
+    #expect(!rig.h.engine.isLoaded)
+    await rig.controller.handBackIfStopped()
+    #expect(rig.session.calls == ["category", "active:true"])
+    await rig.h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    await rig.h.engine.stop()
+    await rig.controller.handBackIfStopped()
+    #expect(rig.session.calls.last == "active:false")
+  }
+
+  /// A `.minutes` timer keeps running while the story is paused. When it fires then, nothing was
+  /// playing, so this is a plain pause that happens to be late: Spotify must not start.
+  @Test func aMinutesTimerFiringOnAPausedStoryDoesNotHandBack() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    rig.h.engine.sleepTimer.set(.minutes(15))
+    await rig.h.engine.pause()
+    await rig.h.scheduler.fireLast()
+    await rig.settle()
+    #expect(rig.h.engine.sleepTimer.mode == .off)
+    #expect(rig.session.calls == ["category", "active:true"])
+  }
+
+  @Test func aMinutesTimerFiringOnAPlayingStoryHandsBack() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    rig.h.engine.sleepTimer.set(.minutes(15))
+    await rig.h.scheduler.fireLast()
+    await rig.settle()
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.session.calls == ["category", "active:true", "active:false"])
+  }
+
+  /// A one-story bedtime run that ends by itself, end to end with the fake player: the session
+  /// is released, with no help from the app (the engine reports the stop).
+  @Test func aOneStoryRunEndingNaturallyReleasesTheSession() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    rig.h.engine.sleepTimer.set(.stories(1))
+    await rig.h.send(.time(899), .ended)
+    await rig.settle()
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.session.calls == ["category", "active:true", "active:false"])
+  }
+
+  /// Switching the timer off straight on the engine (kid mode does) is not a stop.
+  @Test func turningTheTimerOffDirectlyHandsNothingBack() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    rig.h.engine.sleepTimer.set(.minutes(15))
+    await rig.h.engine.pause()
+    rig.h.engine.sleepTimer.set(.off)
+    await rig.settle()
+    #expect(rig.session.calls == ["category", "active:true"])
+  }
+
+  /// A stop that ends a run on a speaker is not this phone's to hand back.
+  @Test func aTimerStopWhileCastingHandsNothingBack() async throws {
+    let rig = try await Rig()
+    await rig.controller.activate()
+    await rig.h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    rig.h.engine.sleepTimer.set(.stories(1))
+    await rig.h.send(.time(899), .ended)
+    await rig.settle()
+    #expect(rig.session.calls == ["category", "active:true"])
   }
 
   @Test func stopCancelsSubscriptions() async throws {

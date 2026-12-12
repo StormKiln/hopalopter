@@ -415,8 +415,9 @@ final class SmokeTests: XCTestCase {
       "Start bedtime plays this many stories, then stops. Kept on this device.",
       // The count, `ink` on the surface card.
       "2",
-      // The grown-ups card, unlocked (title `ink`, hint `inkSoft`, both on the surface card; the
-      // card is one element with its lock icon).
+      // The grown-ups card, unlocked. The text itself is fine (`ink` and `inkSoft` on the surface
+      // card, ContrastTests); the audit most likely trips on the card's open-lock icon, which is
+      // `firefly` on the surface (2.02:1) and part of the same element.
       "Changes unlocked",
     ],
     // A tile's title: `ink` on the page background (ContrastTests: 4.5:1 or better), but the audit
@@ -1862,6 +1863,34 @@ final class SmokeTests: XCTestCase {
     waitUntilSettled(done)
   }
 
+  /// Scrolls the Bedtime sheet back to its top. Typing in the field scrolls the sheet, and the
+  /// audit calls the top sentence clipped when it sits under the sheet's edge. Only swipes while
+  /// the title or that sentence is not hittable (a swipe down at the top would close the sheet).
+  private func scrollBedtimeSheetToTop(_ app: XCUIApplication) {
+    let title = app.staticTexts["Bedtime"].firstMatch
+    let intro = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Start bedtime plays'"))
+      .firstMatch
+    func atTop() -> Bool { title.exists && title.isHittable && intro.exists && intro.isHittable }
+    var swipes = 0
+    while !atTop(), swipes < 5 {
+      app.scrollViews.firstMatch.swipeDown(velocity: .slow)
+      swipes += 1
+    }
+    XCTAssertTrue(atTop(), "the Bedtime sheet did not scroll back to its top")
+  }
+
+  /// Scrolls the Bedtime sheet to its end, until Done is whole in view.
+  private func scrollBedtimeSheetToBottom(_ app: XCUIApplication) {
+    let done = app.buttons["bedtime.done"]
+    let screen = app.windows.firstMatch.frame
+    var swipes = 0
+    while !(done.isHittable && screen.contains(done.frame)), swipes < 6 {
+      app.scrollViews.firstMatch.swipeUp(velocity: .slow)
+      swipes += 1
+    }
+    XCTAssertTrue(done.isHittable, "the Bedtime sheet did not scroll to its end")
+  }
+
   /// Holds the sheet's grown-ups card for 2.5 s; its Spotify link field appears.
   private func unlockBedtimeSheet(_ app: XCUIApplication) {
     let card = familyCard(app)
@@ -1922,21 +1951,21 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(steps.waitForExistence(timeout: 5), "the steps did not appear")
     XCTAssertFalse(element(app, "bedtime.link.error").exists)
     let open = app.buttons["bedtime.spotify.open"]
-    XCTAssertEqual(open.label, "1. Start the playlist in Spotify")
+    XCTAssertEqual(open.label, "1. Start the album in Spotify")
     XCTAssertGreaterThanOrEqual(open.frame.height, 55.5, "Open in Spotify is under 56 pt")
     XCTAssertEqual(
       element(app, "bedtime.spotify.step2").label, "2. Come back and tap Start bedtime")
     XCTAssertEqual(
       element(app, "bedtime.spotify.note").label,
-      "Magic Woods pauses Spotify for the stories, then hands back so Spotify carries on.")
+      "Magic Woods pauses Spotify for the stories, then lets Spotify carry on if Spotify allows it.")
     XCTAssertEqual(
       app.textFields["bedtime.link.field"].value as? String,
       "https://open.spotify.com/album/\(Self.spotifyId)", "the field shows the saved, plain link")
 
-    // Step 1 opens the Spotify app's link (Spotify is "installed" in the fixture).
+    // Step 1 opens the plain web link (iOS routes it to the Spotify app when it is installed).
     open.tap()
     let reads = XCTNSPredicateExpectation(
-      predicate: NSPredicate(format: "value == %@", "spotify:album:\(Self.spotifyId)"),
+      predicate: NSPredicate(format: "value == %@", "https://open.spotify.com/album/\(Self.spotifyId)"),
       object: open)
     XCTAssertEqual(
       XCTWaiter().wait(for: [reads], timeout: 5), .completed,
@@ -1960,19 +1989,24 @@ final class SmokeTests: XCTestCase {
     XCTAssertFalse(app.textFields["bedtime.link.field"].exists, "the sheet came back unlocked")
   }
 
-  /// The Bedtime sheet with a saved link and the field unlocked passes the accessibility audit.
+  /// The Bedtime sheet, unlocked, passes the accessibility audit in its two states: a refused link
+  /// (error message, no steps; scrolled to the top, where the error is) and a saved link (the two
+  /// steps; scrolled to the bottom, where they are). The sheet is taller than the screen, so each
+  /// audit looks at the part of it that carries the new content, and at no half-cut text.
   func testBedtimeSheetAccessibilityAudit() throws {
     let app = launch()
     chooseListeners(app)
     openBedtimeSheet(app)
     unlockBedtimeSheet(app)
-    saveBedtimeLink(app, "https://open.spotify.com/playlist/\(Self.spotifyId)")
-    XCTAssertTrue(element(app, "bedtime.spotify.steps").waitForExistence(timeout: 5))
-    try audit(app, "Bedtime sheet")
-    // The error state too.
     saveBedtimeLink(app, "not a link")
     XCTAssertTrue(element(app, "bedtime.link.error").waitForExistence(timeout: 5))
+    scrollBedtimeSheetToTop(app)
     try audit(app, "Bedtime sheet, error")
+
+    saveBedtimeLink(app, "https://open.spotify.com/playlist/\(Self.spotifyId)")
+    XCTAssertTrue(element(app, "bedtime.spotify.steps").waitForExistence(timeout: 5))
+    scrollBedtimeSheetToBottom(app)
+    try audit(app, "Bedtime sheet")
   }
 
   /// A family store that can't be opened blocks the app with an explanation and Retry

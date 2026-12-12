@@ -264,7 +264,7 @@ public struct ListenerHandOver: Equatable, Sendable {
     self.sleepTimer = sleepTimer
     self.isOnline = isOnline
     player.rate = rate
-    sleepTimer.onFire = { [weak self] in await self?.pause() }
+    sleepTimer.onFire = { [weak self] in await self?.sleepTimerFired() }
     sleepTimer.onChange = { [weak self] in self?.sleepTimerChanged() }
   }
 
@@ -338,6 +338,24 @@ public struct ListenerHandOver: Equatable, Sendable {
       if self.isPlaying && !held { await self.doPause() } else { await self.doResume() }
     }.value
   }
+
+  /// Told (not awaited, so it may call back into the engine) when a sleep timer stopped playback
+  /// that was playing: a `.minutes` timer that ran out, or the end of a story or of a bedtime run
+  /// (`stopAfterStory`). Not told when the timer fires on a story that is already paused, nor
+  /// when it is only switched off. The audio session uses it to hand the audio back
+  /// (`AudioHandback`).
+  public var onSleepTimerStop: (@MainActor () -> Void)?
+
+  /// The timer ran out (`.minutes`): pause. It only counts as a stop if the story was playing.
+  private func sleepTimerFired() async {
+    let wasPlaying = isPlaying
+    await pause()
+    if wasPlaying { onSleepTimerStop?() }
+  }
+
+  /// A story was put away by `unloadKeepingPlace` (kid mode) and none has started since: nothing
+  /// ended, so the audio session does not hand the audio back for it.
+  public private(set) var putAwayQuietly = false
 
   /// Pauses and saves the place. Cancels the starts held for the Cast session.
   public func pause() async {
@@ -772,6 +790,7 @@ public struct ListenerHandOver: Equatable, Sendable {
     if !keepListeners { listeners = [] }
     isPlaying = false
     position = 0
+    putAwayQuietly = !finishing
   }
 
   /// The active player's position; the last known one while that player is lost.
@@ -1123,6 +1142,7 @@ public struct ListenerHandOver: Equatable, Sendable {
     }
     ids = carried
 
+    putAwayQuietly = false
     // Tear down the current item: its events are stale from here on; save its place.
     generation += 1
     let gen = generation
@@ -1333,6 +1353,7 @@ public struct ListenerHandOver: Equatable, Sendable {
   private func stopAfterStory(settlingOn next: Episode?) async {
     // Off first: the story loaded below gets a queue without the stop.
     sleepTimer.set(.off)
+    onSleepTimerStop?()
     guard activePlayerKind == .remote, !remoteSessionEnding else { return }
     // If nothing can be loaded below, the speaker must not play on regardless.
     player.pause()

@@ -2,16 +2,14 @@ import MWPKit
 import SwiftUI
 import UIKit
 
-/// How the Bedtime sheet opens the saved link in Spotify: asks whether Spotify is installed, then
-/// opens a URL. The system one is `UIApplication`; under the UI-test fixture (`-UITestFixture`,
-/// DEBUG) nothing is launched: the link is only noted (`FixtureLinkLog`).
+/// How the Bedtime sheet opens the saved link: the system one is `UIApplication.open` (an
+/// `open.spotify.com` link goes to the Spotify app when it is installed, else Safari); under the
+/// UI-test fixture (`-UITestFixture`, DEBUG) nothing is launched: the link is only noted
+/// (`FixtureLinkLog`).
 struct LinkOpener: Sendable {
-  var canOpen: @MainActor @Sendable (URL) -> Bool
   var open: @MainActor @Sendable (URL) async -> Bool
 
-  static let system = LinkOpener(
-    canOpen: { UIApplication.shared.canOpenURL($0) },
-    open: { await UIApplication.shared.open($0) })
+  static let system = LinkOpener(open: { await UIApplication.shared.open($0) })
 }
 
 private struct LinkOpenerKey: EnvironmentKey {
@@ -39,13 +37,11 @@ extension EnvironmentValues {
   }
 
   extension LinkOpener {
-    /// Spotify counts as installed, and nothing is launched.
-    static let fixture = LinkOpener(
-      canOpen: { _ in true },
-      open: { url in
-        FixtureLinkLog.shared.lastOpened = url.absoluteString
-        return true
-      })
+    /// Nothing is launched.
+    static let fixture = LinkOpener(open: { url in
+      FixtureLinkLog.shared.lastOpened = url.absoluteString
+      return true
+    })
   }
 #endif
 
@@ -165,7 +161,9 @@ struct AfterBedtimeSection: View {
       let button = Button {
         Task { await open(link) }
       } label: {
-        PillLabel(title: "1. Start the playlist in Spotify", systemImage: "arrow.up.forward.app")
+        // Named for what was saved: an album or a playlist.
+        PillLabel(
+          title: "1. Start the \(link.kind.rawValue) in Spotify", systemImage: "arrow.up.forward.app")
       }
       .buttonStyle(SquishButtonStyle())
       .accessibilityIdentifier("bedtime.spotify.open")
@@ -186,7 +184,7 @@ struct AfterBedtimeSection: View {
         .foregroundStyle(palette.ink)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityIdentifier("bedtime.spotify.step2")
-      Text("Magic Woods pauses Spotify for the stories, then hands back so Spotify carries on.")
+      Text("Magic Woods pauses Spotify for the stories, then lets Spotify carry on if Spotify allows it.")
         .font(.sans(15, .regular, .subheadline))
         .foregroundStyle(palette.inkSoft)
         .fixedSize(horizontal: false, vertical: true)
@@ -196,9 +194,8 @@ struct AfterBedtimeSection: View {
     .accessibilityIdentifier("bedtime.spotify.steps")
   }
 
-  /// Opens the Spotify app's own link when it is installed, else the web link.
+  /// Opens the link; iOS routes an `open.spotify.com` link to the Spotify app when it is installed.
   private func open(_ link: SpotifyLink) async {
-    let installed = opener.canOpen(SpotifyLink.installCheckURL)
-    openFailed = !(await opener.open(link.openURL(spotifyInstalled: installed)))
+    openFailed = !(await opener.open(link.webURL))
   }
 }

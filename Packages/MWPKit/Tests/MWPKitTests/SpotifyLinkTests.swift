@@ -74,11 +74,37 @@ import Testing
     #expect(SpotifyLink.parse(text) == nil)
   }
 
-  @Test func opensTheAppURIWhenSpotifyIsInstalledElseTheWebLink() throws {
-    let link = try #require(SpotifyLink.parse("https://open.spotify.com/album/\(Self.id)?si=x"))
-    #expect(link.openURL(spotifyInstalled: true).absoluteString == "spotify:album:\(Self.id)")
+  @Test func opensTheWebLinkWhichIOSHandsToTheSpotifyAppWhenItIsInstalled() throws {
+    for text in ["https://open.spotify.com/album/\(Self.id)?si=x", "spotify:album:\(Self.id)"] {
+      let link = try #require(SpotifyLink.parse(text))
+      #expect(link.webURL.absoluteString == "https://open.spotify.com/album/\(Self.id)")
+    }
+  }
+
+  @Test func acceptsALocalisedWebLink() throws {
+    for prefix in ["intl-de", "intl-pt-BR", "INTL-DE", "intl-pt-br"] {
+      let album = try #require(
+        SpotifyLink.parse("https://open.spotify.com/\(prefix)/album/\(Self.id)?si=x"))
+      #expect(album.kind == .album && album.id == Self.id)
+      #expect(album.stored == "https://open.spotify.com/album/\(Self.id)")  // the prefix is dropped
+    }
     #expect(
-      link.openURL(spotifyInstalled: false).absoluteString
-        == "https://open.spotify.com/album/\(Self.id)")
+      SpotifyLink.parse("https://open.spotify.com/intl-de/playlist/\(Self.id)/")?.kind == .playlist)
+  }
+
+  @Test(
+    arguments: [
+      "https://open.spotify.com/intl-/album/AbCdEf0123456789xyzXYZ",
+      "https://open.spotify.com/intl-d/album/AbCdEf0123456789xyzXYZ",
+      "https://open.spotify.com/intl-deu/album/AbCdEf0123456789xyzXYZ",
+      "https://open.spotify.com/intl-pt-BRA/album/AbCdEf0123456789xyzXYZ",
+      "https://open.spotify.com/intl-xx/track/AbCdEf0123456789xyzXYZ",
+      "https://open.spotify.com/intl-de/intl-fr/album/AbCdEf0123456789xyzXYZ",
+      "https://open.spotify.com/intl-de/AbCdEf0123456789xyzXYZ",
+      "https://open.spotify.com/intl-de/album/AbCdEf0123456789xyzXYZ/extra",
+      "https://open.spotify.com/other/album/AbCdEf0123456789xyzXYZ",
+    ])
+  func rejectsABadLocalePrefix(_ text: String) {
+    #expect(SpotifyLink.parse(text) == nil)
   }
 }

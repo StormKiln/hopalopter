@@ -22,13 +22,22 @@ right after the engine has settled, so the session is released well inside a sec
 
 | Stop | Hands the audio back? |
 | --- | --- |
-| A sleep timer stopped playback: after N stories, end of story, or minutes | yes |
-| The user stopped, or the story was unloaded, with nothing left loaded | yes |
-| The library or the list ended (nothing left loaded) | yes |
+| A sleep timer stopped a story that was **playing**: the last story of a Start bedtime run, the end of a story, or a minutes timer running out | yes |
+| Nothing is loaded any more and nothing plays, for any of these reasons: | yes |
+| - the story ended by itself with no timer (the library or the list ended) | yes |
+| - the story could not be played (a failed load or hand-over) | yes |
+| - the story's downloads or its collection were removed, so the app unloaded it | yes |
+| - the story was stopped or unloaded by the app (for example when pairing) | yes |
+| Kid mode putting a paused story away (`unloadKeepingPlace`) | **no** (nothing ended) |
 | A user pause, mid-story (a timer may still be armed) | **no** |
+| A minutes timer that runs out while the story is **already paused** | **no** (a plain pause never resumes Spotify, however late the timer is) |
+| A sleep timer merely switched off | no |
 | Still playing | no |
 | Casting (the speaker plays; this phone's session is not the one in use) | no |
 | Voice search or the Cast volume watch is using the session | no (left as they are) |
+
+The engine reports a timer stop itself (`PlaybackEngine.onSleepTimerStop`), so nothing has to
+guess it from the timer's mode.
 
 The log line is `audio handed back to other apps (sleepTimer)` or `(nothingLoaded)`, category
 `audio-session`. It never contains the saved link.
@@ -44,14 +53,15 @@ The log line is `audio handed back to other apps (sleepTimer)` or `(nothingLoade
   settings**. Under **After bedtime** hold the grown-ups card for 2 seconds, paste the album or
   playlist link from Spotify (Share > Copy link, or a `spotify:` URI) and tap **Save link**. A link
   that is not an album or playlist on open.spotify.com is refused with a message. Tracking
-  (`?si=...`) is dropped when it is saved.
+  (`?si=...`) is dropped when it is saved, and a locale prefix such as `/intl-de/` is accepted.
 - Do not use the real family's saved link in notes or bug reports; paste the id only if you must.
 
 ## Experiment 1: one story, phone locked
 
 1. In the Bedtime sheet, set **1 story**. Tap **Done**.
-2. Reopen the sheet; tap **1. Start the playlist in Spotify**. Spotify opens (the app when it is
-   installed, otherwise the web page). Press play there and let the music play.
+2. Reopen the sheet; tap **1. Start the album in Spotify** (or "playlist", for a playlist link). The
+   link is opened as an `open.spotify.com` web link, which iOS hands to the Spotify app when it is
+   installed (otherwise it opens in Safari). Press play there and let the music play.
 3. Go back to Magic Woods (app switcher) and tap **Start bedtime**. Expected: the music stops
    (Spotify pauses) and the story plays.
 4. Lock the phone and put it down. Wait for the story to end. The fade finishes, playback stops.
@@ -64,7 +74,7 @@ The log line is `audio handed back to other apps (sleepTimer)` or `(nothingLoade
 2. Part way through story 1 pause the story (the lock screen, Now Playing or the mini player).
 3. **Expected: Spotify stays paused**, and stays paused for a minute or more. Pressing Play in
    Magic Woods resumes the story at once (the session was kept).
-4. Let the run finish (or Stop it from Now Playing): now Spotify may resume (Experiment 1).
+4. Let the run finish (a **1 story** run ending, as in Experiment 1): now Spotify may resume.
 
 ## Experiment 3: a long run (2 stories, about 30+ minutes)
 
@@ -77,7 +87,10 @@ The log line is `audio handed back to other apps (sleepTimer)` or `(nothingLoade
 
 ## Also try (quick)
 
-- Stop the story from Now Playing (not a pause): Spotify may resume, as the story is gone.
+- Set the sleep timer in Now Playing's Sleep tile to a short **minutes** option (or **End of
+  story**) while a story plays: when it stops the story Spotify may resume, as in Experiment 1.
+- The same minutes timer, but **pause** the story before the time is up and leave it: when the
+  timer runs out, Spotify must stay paused (the timer fires on a story that is not playing).
 - Start a run, then change the sleep timer to **Off** by hand mid-story: nothing should start.
 - With a Cast speaker connected: the stories play on the speaker and nothing is handed back (the
   phone's session is not in use). Spotify on the phone is untouched.
