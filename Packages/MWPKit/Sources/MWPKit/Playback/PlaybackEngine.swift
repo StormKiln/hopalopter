@@ -562,8 +562,6 @@ public struct ListenerHandOver: Equatable, Sendable {
       fail(Self.noListenersMessage)
       return
     }
-    // Another story, for listeners asked for: not the hand-over's carrying on.
-    if listenerHandOver?.storyId != episodeId { listenerHandOver = nil }
     guard let index = catalog.index else {
       fail(Self.notLoadedMessage)
       return
@@ -578,6 +576,8 @@ public struct ListenerHandOver: Equatable, Sendable {
     }
     let startAt = PlaybackRules.startPosition(
       reason: reason, savedPositions: saved, duration: episode.durationSec)
+    // Another story, for listeners asked for: not the hand-over's carrying on.
+    if listenerHandOver?.storyId != episodeId { listenerHandOver = nil }
     await start(
       episode, at: startAt, reason: reason, listeners: ids, index: index,
       alreadyCredited: alreadyCredited)
@@ -589,7 +589,6 @@ public struct ListenerHandOver: Equatable, Sendable {
       fail(Self.noListenersMessage)
       return
     }
-    listenerHandOver = nil  // a list for listeners asked for
     guard let index = catalog.index else {
       fail(Self.notLoadedMessage)
       return
@@ -612,6 +611,7 @@ public struct ListenerHandOver: Equatable, Sendable {
     for id in ids { saved.append(await savedPosition(id, first.id)) }
     let startAt = PlaybackRules.startPosition(
       reason: .userSelected, savedPositions: saved, duration: first.durationSec)
+    listenerHandOver = nil  // a list for listeners asked for
     await start(
       first, at: startAt, reason: .userSelected, listeners: ids, index: index, list: list)
   }
@@ -1047,6 +1047,7 @@ public struct ListenerHandOver: Equatable, Sendable {
     var ids = ids
     guard let carried = takeHandOver(for: episode.id, carrying: ids) else {
       await doStop(keepListeners: false)
+      fail(Self.noListenersMessage)
       return
     }
     ids = carried
@@ -1325,8 +1326,10 @@ public struct ListenerHandOver: Equatable, Sendable {
   private func moveToItem(_ episode: Episode, steps: Int = 1) async {
     creditedThisPlayThrough = []
     interruptedPlayThrough = nil
-    // The speaker went on by itself. With nobody chosen it can't be stopped from here: the
-    // listeners stay as they were, and the app asks who's listening.
+    // The speaker went on by itself. With nobody chosen it isn't stopped from here (the callers
+    // go on with this story, and the speaker plays on): the listeners stay as they were, so the
+    // story's first save is the child's, until the app asks who's listening. Accepted: it needs
+    // kid mode left on a playing story, nobody chosen, and the receiver moving on by itself.
     if let carried = takeHandOver(for: episode.id, carrying: listeners) { listeners = carried }
     do {
       let fresh = try await makeRecorder(episode, listeners)

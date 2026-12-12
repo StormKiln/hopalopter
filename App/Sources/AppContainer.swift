@@ -743,7 +743,10 @@ import os
       return
     }
     releaseKidHold()
+    let wasAsking = needsWhoListening
     await listenersChanged()
+    // The story after the held one wasn't started for nobody: ask, here and in the car, as Siri does.
+    if needsWhoListening, !wasAsking { await carPlayActions?.showListeners() }
   }
 
   // MARK: Favourites
@@ -773,9 +776,12 @@ import os
       return false
     }
     holdEmptySelection = false
-    releaseKidHold()
-    return await audio.play(
+    // Released once it started (not before: a start cancelled while held for Cast leaves the
+    // held story playing for the child).
+    let started = await audio.play(
       episodeId: episodeId, listeners: selection.selectedIds, reason: reason)
+    if started { releaseKidHold() }
+    return started
   }
 
   /// Play favourites: the selected listeners' hearts in library order, or shuffled once when the
@@ -783,12 +789,10 @@ import os
   /// does.
   func playFavourites() async {
     guard !isPairing else { return }
-    if !selection.selectedIds.isEmpty {  // as `play(_:)`
-      holdEmptySelection = false
-      releaseKidHold()
-    }
-    let outcome = await home.playFavourites { [audio] ids, shuffled, listeners in
+    if !selection.selectedIds.isEmpty { holdEmptySelection = false }  // as `play(_:)`
+    let outcome = await home.playFavourites { [audio, weak self] ids, shuffled, listeners in
       await audio.play(list: ids, shuffled: shuffled, listeners: listeners)
+      self?.releaseKidHold()  // a list is a different story from the held one
     }
     if outcome == .needsListeners { needsWhoListening = true }
   }
@@ -798,10 +802,10 @@ import os
   /// ordinary ones. With nobody selected it asks who's listening, as a story does.
   func startBedtime() async {
     guard !isPairing else { return }
-    if !selection.selectedIds.isEmpty {  // as `play(_:)`
-      holdEmptySelection = false
-      releaseKidHold()
-    }
+    // The hold is not released here: when the held story is already playing, bedtime carries it on
+    // (no `play`), so it stays the child's, and the grown-ups' from the next story. `play(_:)`
+    // releases it when bedtime does start a story.
+    if !selection.selectedIds.isEmpty { holdEmptySelection = false }
     let outcome = await home.startBedtime(
       play: { [self] id in await play(id) },
       setTimer: { [audio] mode in audio.setSleepTimer(mode) })

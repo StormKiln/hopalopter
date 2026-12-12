@@ -246,6 +246,7 @@ import Testing
     #expect(h.engine.current == nil)
     #expect(!h.engine.isPlaying)
     #expect(h.engine.listeners.isEmpty)
+    #expect(h.engine.lastError == "Tap who's listening first.")  // said, not a silent stop
     #expect(try await h.saved(b, story) == 12)
     #expect(try await ops(h, a) == 0)
     #expect(try await h.saved(b, "legends-s1-e02") == nil)
@@ -261,6 +262,7 @@ import Testing
     await h.send(.ended)
     #expect(h.engine.current == nil)
     #expect(!h.engine.isPlaying)
+    #expect(h.engine.lastError == "Tap who's listening first.")
     #expect(try await h.saved(b, "legends-s1-e02") == nil)
     #expect(try await h.listens(b, story) == 1)
   }

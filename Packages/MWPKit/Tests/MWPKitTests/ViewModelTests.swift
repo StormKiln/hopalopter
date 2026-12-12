@@ -2569,6 +2569,25 @@ private final class StepClock: WallClock, @unchecked Sendable {
     #expect(h.engine.sleepTimer.storiesStarted == 1)
   }
 
+  /// Kid mode ended on the story that plays for the child (`theo`), Ivy now selected: Start
+  /// bedtime carries it on without `play`, so nothing may drop the hand-over, and the stories after
+  /// it are Ivy's.
+  @Test func startingBedtimeOnAHeldStoryKeepsTheHandOverToTheGrownUps() async throws {
+    let (h, m) = try await rig()
+    await h.engine.play(episodeId: "l1-12", listeners: [theo], reason: .userSelected)
+    h.engine.handOverListeners(KidModeFlow.handOver(story: "l1-12", selected: [ivy]))
+    let recorder = BedtimeRecorder(h.engine, listeners: [ivy])
+    #expect(await m.startBedtime(play: recorder.play, setTimer: recorder.setTimer) == .started)
+    #expect(recorder.played.isEmpty)  // carried on: no play
+    #expect(h.engine.listeners == [theo])
+    #expect(h.engine.listenerHandOver == ListenerHandOver(storyId: "l1-12", listeners: [ivy]))
+    await h.player.drain()
+    h.player.emit(.ended)  // auto-advance
+    await h.player.drain()
+    #expect(h.engine.current?.id != "l1-12")
+    #expect(h.engine.listeners == [ivy])
+  }
+
   @Test func whenTheContinueStoryIsAlreadyPlayingItIsNotRestarted() async throws {
     let (h, m) = try await rig()
     await h.engine.play(episodeId: "l1-12", listeners: [ivy], reason: .userSelected)
