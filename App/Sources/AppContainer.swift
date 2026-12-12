@@ -256,8 +256,6 @@ import os
       endpoint: provider, catalog: catalog)
     audio.isPairing = { [weak self] in self?.isPairing ?? false }
     voice.isCarPlayActive = { [weak self] in self?.isCarPlayConnected ?? false }
-    // Any Cast session: a favourites list isn't followed on a speaker after a relaunch (#59).
-    home.isCasting = { [weak self] in self.map { $0.cast.state != .idle } ?? false }
     wireSync()
     wireCast()
   }

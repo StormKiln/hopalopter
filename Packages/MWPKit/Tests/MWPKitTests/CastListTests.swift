@@ -47,6 +47,36 @@ import Testing
     #expect(rig.h.engine.current?.id == t01)
   }
 
+  /// The Play favourites button while a Cast session exists: it is shown, and a tap sends the
+  /// favourites (library order) to the speaker as its queue.
+  @Test func playFavouritesWhileCastingSendsTheListToTheSpeaker() async throws {
+    let rig = try await Rig()
+    await rig.playLocally(at: 100)
+    await rig.send(.started(deviceName: "Living Room"))
+    let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+    let service = FavouritesService(
+      store: rig.h.store, outbox: rig.h.outbox, deviceId: "dev", clock: TickingClock())
+    let selection = ListenerSelection(defaults: defaults)
+    selection.toggle(a)
+    let home = HomeModel(
+      catalog: rig.h.catalog, engine: rig.h.engine, store: rig.h.store,
+      profiles: ProfileService(
+        store: rig.h.store, outbox: rig.h.outbox, deviceId: "dev", clock: TickingClock()),
+      favourites: service, selection: selection, defaults: defaults)
+    try await service.set(true, episodeId: t01, for: [a])
+    try await service.set(true, episodeId: e02, for: [a])
+
+    #expect(home.playFavouritesButton != nil)
+    let outcome = await home.playFavourites { ids, shuffled, listeners in
+      await rig.h.engine.play(list: ids, shuffled: shuffled, listeners: listeners)
+    }
+    #expect(outcome == .started)
+    #expect(rig.remote.queues.last?.map(\.episodeId) == [e02, t01])
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.playList?.ids == [e02, t01])
+    #expect(home.playFavouritesButton != nil)
+  }
+
   @Test func aStoryChosenOutsideTheListGivesTheSpeakerLibraryOrderAgain() async throws {
     let rig = try await castingList([e02, s2e01])
     await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)

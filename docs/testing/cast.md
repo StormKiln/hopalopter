@@ -242,11 +242,11 @@ this manual run on real hardware before each release that touches Cast or playba
     apps' audio and cost battery, so it isn't done (see `AudioSessionController.setVolumeWatch`,
     which keeps only a quiet `.ambient` session, and only while the app is in front and casting).
 
-13. **A play list on the speaker.** Start a list on the phone with Play favourites (see
-    [play-favourites.md](play-favourites.md); the button is hidden while a session exists, so tap
-    it first) with three or four favourites that are not in library order (for example the last
-    story of a collection first, then two from the start) and cast it to the speaker at the first
-    story. The speaker plays the list's stories in the list's order, from the first story's saved
+13. **A play list on the speaker.** Start a list with Play favourites (see
+    [play-favourites.md](play-favourites.md)) with three or four favourites that are not in
+    library order (for example the last story of a collection first, then two from the start),
+    either on the phone and then cast it at the first story, or with the speaker already
+    connected (the button stays while casting). The speaker plays the list's stories in the list's order, from the first story's saved
     place (0:00 for a story that is new or finished) and then each next one from 0:00, and stops
     after the last; it never goes on into the library. Lock the phone through the first two stories
     and unlock: Now Playing shows the speaker's story, and each story that finished has exactly one
