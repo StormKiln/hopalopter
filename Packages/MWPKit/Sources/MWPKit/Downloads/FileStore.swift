@@ -61,8 +61,35 @@ public enum InstallResult: Sendable, Equatable {
   case ioError(String)
 }
 
+/// A story that was asked for and has no verified file yet. Saved when it is queued and when it
+/// fails, and dropped when it installs or is removed, so a relaunch can queue it again.
+public struct PendingDownload: Codable, Sendable, Equatable {
+  public var episodeId: String
+  /// The catalog's sha256 when it was queued: a checksum failure is only worth retrying once
+  /// the catalog's sha has changed.
+  public var sha256: String
+  /// Why the last attempt failed; nil while it is queued or running (an interrupted attempt).
+  public var failure: String?
+
+  /// A list saved before the sha was kept has none: "" differs from every catalog sha, so a
+  /// checksum failure in it is tried once more.
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    episodeId = try c.decode(String.self, forKey: .episodeId)
+    sha256 = try c.decodeIfPresent(String.self, forKey: .sha256) ?? ""
+    failure = try c.decodeIfPresent(String.self, forKey: .failure)
+  }
+
+  public init(episodeId: String, sha256: String, failure: String?) {
+    self.episodeId = episodeId
+    self.sha256 = sha256
+    self.failure = failure
+  }
+}
+
 /// On-disk audio cache: `<root>/<episodeId>-<sha256 prefix 12>.<ext>`, plus a manifest of files
-/// that passed sha256 verification (so lookups never re-hash).
+/// that passed sha256 verification (so lookups never re-hash), and `pending.json`, the stories
+/// still to fetch (`PendingDownload`).
 public actor FileStore: LocalFileResolving {
   struct Entry: Codable, Equatable {
     var episodeId: String
@@ -75,7 +102,10 @@ public actor FileStore: LocalFileResolving {
     root.appendingPathComponent("Staging", isDirectory: true)
   }
   private var manifestURL: URL { root.appendingPathComponent("manifest.json") }
+  private static let pendingName = "pending.json"
+  private var pendingURL: URL { root.appendingPathComponent(Self.pendingName) }
   private var manifest: [String: Entry]?
+  private var pending: [PendingDownload]?
 
   public init(root: URL) {
     self.root = root
@@ -175,14 +205,68 @@ public actor FileStore: LocalFileResolving {
     }
   }
 
-  /// Deletes every stored file (any hash) for the episode.
-  func remove(episodeId: String) {
+  /// Deletes every stored file (any hash) for the episode, and forgets that it was wanted.
+  public func remove(episodeId: String) {
     var entries = loadManifest()
     for (name, entry) in entries where entry.episodeId == episodeId {
       if let url = safeURL(name) { try? FileManager.default.removeItem(at: url) }
       entries[name] = nil
     }
     try? saveManifest(entries)
+    clearPending([episodeId])
+  }
+
+  // MARK: Pending
+
+  /// Stories still to fetch, in the order they were asked for.
+  public func pendingDownloads() -> [PendingDownload] { loadPending() }
+
+  /// Records that the stories are wanted (queued): new ones go last, and a story already there
+  /// takes the new sha and forgets its old failure. Callers pass valid descriptors only.
+  public func markPending(_ wanted: [DownloadDescriptor]) {
+    var list = loadPending()
+    for d in wanted {
+      if let i = list.firstIndex(where: { $0.episodeId == d.episodeId }) {
+        list[i].sha256 = d.sha256
+        list[i].failure = nil
+      } else {
+        list.append(PendingDownload(episodeId: d.episodeId, sha256: d.sha256, failure: nil))
+      }
+    }
+    savePending(list)
+  }
+
+  /// Notes why a story failed. Never adds one: a story removed meanwhile must stay forgotten.
+  public func recordFailure(episodeId: String, message: String) {
+    var list = loadPending()
+    guard let i = list.firstIndex(where: { $0.episodeId == episodeId }) else { return }
+    list[i].failure = message
+    savePending(list)
+  }
+
+  public func clearPending(_ ids: some Sequence<String>) {
+    let drop = Set(ids)
+    let list = loadPending()
+    let kept = list.filter { !drop.contains($0.episodeId) }
+    if kept.count != list.count { savePending(kept) }
+  }
+
+  private func loadPending() -> [PendingDownload] {
+    if let pending { return pending }
+    let loaded =
+      (try? Data(contentsOf: pendingURL)).flatMap {
+        try? JSONDecoder().decode([PendingDownload].self, from: $0)
+      } ?? []
+    pending = loaded
+    return loaded
+  }
+
+  /// Best effort, like the other writes here: a failed write only loses the memory of what was
+  /// wanted (the story is still fetched this session).
+  private func savePending(_ list: [PendingDownload]) {
+    pending = list
+    guard let data = try? JSONEncoder().encode(list) else { return }
+    try? data.write(to: pendingURL, options: .atomic)
   }
 
   // MARK: Install
@@ -232,6 +316,7 @@ public actor FileStore: LocalFileResolving {
     for name in stale.keys {
       if let url = safeURL(name) { try? FileManager.default.removeItem(at: url) }
     }
+    clearPending([d.episodeId])
     return .installed
   }
 
@@ -258,7 +343,11 @@ public actor FileStore: LocalFileResolving {
     }
     for url in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
       let name = url.lastPathComponent
-      if name == "manifest.json" || name == "Staging" || entries[name] != nil { continue }
+      if name == "manifest.json" || name == Self.pendingName || name == "Staging"
+        || entries[name] != nil
+      {
+        continue
+      }
       try? fm.removeItem(at: url)
     }
     if entries.count != loadManifest().count { try? saveManifest(entries) }

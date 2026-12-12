@@ -2,9 +2,11 @@ import Foundation
 
 /// Collections whose downloads the user removed, kept across launches so nothing downloads them
 /// again behind the user's back. A collection leaves the set when the user plays a story in it
-/// or asks to download everything.
+/// or asks to download everything. The same set, under `storiesKey`, holds the single stories the
+/// user removed (they leave it when the user downloads them again).
 @MainActor public final class RemovedCollections {
   public static let defaultKey = "mwp.downloads.removedCollections"
+  public static let storiesKey = "mwp.downloads.removedStories"
 
   private let defaults: UserDefaults
   private let key: String

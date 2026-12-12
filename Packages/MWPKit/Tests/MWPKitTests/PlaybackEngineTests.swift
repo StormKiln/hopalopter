@@ -346,6 +346,47 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     #expect(h.engine.listeners == [a, b])
   }
 
+  @Test func theLoadedStoryIsInUseWhilePlayingPausedAndOnASpeaker() async throws {
+    let h = try await Harness()
+    #expect(h.engine.episodesInUse.isEmpty)
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    #expect(h.engine.episodesInUse == ["legends-s1-e01"])
+    await h.engine.pause()
+    #expect(h.engine.episodesInUse == ["legends-s1-e01"])  // paused, still open
+    await h.engine.switchPlayer(to: FakeAudioPlayer(), kind: .remote)
+    #expect(h.engine.activePlayerKind == .remote)
+    #expect(h.engine.episodesInUse == ["legends-s1-e01"])  // it can come back to this device
+    await h.engine.stop()
+    #expect(h.engine.episodesInUse.isEmpty)
+  }
+
+  @Test func aStoryThatEndsOnItsOwnIsNoLongerInUse() async throws {
+    let h = try await Harness()
+    // The library's last story: nothing follows it.
+    await h.engine.play(episodeId: "tales-s1-e01", listeners: [a], reason: .userSelected)
+    #expect(h.engine.episodesInUse == ["tales-s1-e01"])
+    await h.send(.time(100), .ended)
+    #expect(h.engine.episodesInUse.isEmpty)
+  }
+
+  @Test func theStoryBeingStartedIsInUseBeforeItsFileIsLoaded() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    var during: Set<String> = []
+    h.player.onLoad = { during = h.engine.episodesInUse }
+    await h.engine.play(episodeId: "legends-s1-e02", listeners: [a], reason: .userSelected)
+    #expect(during == ["legends-s1-e01", "legends-s1-e02"])
+    #expect(h.engine.episodesInUse == ["legends-s1-e02"])
+  }
+
+  @Test func aStoryThatCouldNotStartIsNotLeftInUse() async throws {
+    let h = try await Harness()
+    h.player.loadError = URLError(.badURL)
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    #expect(h.engine.lastError != nil)
+    #expect(h.engine.episodesInUse.isEmpty)
+  }
+
   @Test func nextOverwritesNextStorysSavedPlace() async throws {
     let h = try await Harness()
     try await h.seed(a, "legends-s1-e02", 300)

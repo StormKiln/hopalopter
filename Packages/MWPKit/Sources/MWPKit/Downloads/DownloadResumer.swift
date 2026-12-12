@@ -3,15 +3,19 @@ import MWPCore
 
 /// Something that can finish a collection's downloads without overriding the user's choices.
 @MainActor public protocol DownloadResuming: AnyObject {
+  /// Queues the stories that were asked for and never installed (interrupted or failed).
+  func resumePending(index: CatalogIndex) async
+
   /// Queues the collection's missing stories when it has failed or partly-downloaded ones and
   /// the user hasn't removed it. Returns whether anything was queued.
   @discardableResult
   func resumeIfIncomplete(_ collectionId: String, index: CatalogIndex) async -> Bool
 }
 
-/// Finishes interrupted downloads: at launch, and again when the app becomes active (at most
-/// every `minInterval`), so downloads that failed are retried without a relaunch. Collections
-/// the user removed, never-downloaded and complete ones are left alone (`DownloadResuming`).
+/// Finishes interrupted downloads, stories first and then collections: at launch, and again when
+/// the app becomes active (at most every `minInterval`), so downloads that failed are retried
+/// without a relaunch. Collections the user removed, never-downloaded and complete ones are left
+/// alone (`DownloadResuming`).
 @MainActor public final class DownloadResumer {
   public static let defaultMinInterval: TimeInterval = 5 * 60
 
@@ -37,6 +41,7 @@ import MWPCore
     running = true
     defer { running = false }
     lastRun = now()
+    await downloads.resumePending(index: index)
     for collection in index.collections {
       await downloads.resumeIfIncomplete(collection.id, index: index)
     }

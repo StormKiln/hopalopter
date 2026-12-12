@@ -12,8 +12,16 @@ import Testing
   var incomplete: Set<String> = []
   private(set) var asked: [String] = []
   private(set) var resumed: [String] = []
+  private(set) var pendingRuns = 0
+  /// Every call in order: "pending" for stories, the collection id for a collection.
+  private(set) var calls: [String] = []
+  func resumePending(index: CatalogIndex) async {
+    pendingRuns += 1
+    calls.append("pending")
+  }
   func resumeIfIncomplete(_ collectionId: String, index: CatalogIndex) async -> Bool {
     asked.append(collectionId)
+    calls.append(collectionId)
     guard incomplete.contains(collectionId) else { return false }
     resumed.append(collectionId)
     return true
@@ -39,6 +47,8 @@ import Testing
     await resumer.resume(index: try await index())
     #expect(downloads.asked == ["legends", "tales"])
     #expect(downloads.resumed == ["tales"])
+    #expect(downloads.pendingRuns == 1)  // stories that never finished are queued too
+    #expect(downloads.calls == ["pending", "legends", "tales"])  // before any collection
   }
 
   @Test func becomingActiveRetriesAtMostEveryFiveMinutes() async throws {
@@ -52,8 +62,10 @@ import Testing
     clock.now += 60
     await resumer.resumeIfDue(index: idx)
     #expect(downloads.resumed == ["legends"])  // too soon
+    #expect(downloads.pendingRuns == 1)
     clock.now += 240
     await resumer.resumeIfDue(index: idx)
     #expect(downloads.resumed == ["legends", "legends"])
+    #expect(downloads.pendingRuns == 2)
   }
 }
