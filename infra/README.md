@@ -200,6 +200,30 @@ Keep that output private: do not paste it into issues, PRs or chat.
    function update takes a short while to reach every edge; if the real key does not give 200,
    wait a minute and run it again.
 
+### Checking the key-store writer
+
+`AWS_PROFILE=<profile> make kvs-writer-check` exercises the real writer (`mwp.edgekeys.KvsEdgeKeys`,
+the code `mwp-admin` writes the live store with) against the **test store `mwp-audio-keys-test`
+only**. Any other store name is refused before an AWS call; the live `mwp-audio-keys` is never
+touched. It needs the test store to exist (`make infra-apply-cdn-candidate`), `make backend-sync`
+(for `awscrt`) and the usual `AWS_PROFILE`, in `us-east-1`. It uses fresh random `k-<64 hex>` names
+and removes them in a `finally`. One line per step, `ok|FAIL <step>: <outcome>`, where the outcome
+is only an exception class, an AWS error code or an HTTP status (no ARN, account id, ETag, store id
+or name is ever printed):
+
+| Step | Expected |
+|---|---|
+| a. `put` a name | succeeds |
+| b. `names()` | contains it |
+| c. `delete` it | succeeds |
+| d. delete it again | **reported, not judged**: what the service itself answers for a missing key (success or an error code, with its HTTP status), and that `KvsEdgeKeys.delete` treats it as success |
+| e. `names()` | no longer contains it |
+| f. `PutKey` of a second random name with a stale `IfMatch`, straight on the client | **reported, not judged**: the error code and HTTP status (`ConflictException` / 409 is expected; the writer's retry also treats a 412 as a conflict, and this shows which one the service sends); the name is then removed if it was written |
+| g. cleanup, always | both names deleted (a missing one is fine) and absent from `names()` |
+
+Exit status is non-zero if a, b, c, e or g does not go as listed, or if the run could not start.
+The writer always writes the value `1`; the names are the random part.
+
 If `cdn-function-test` shows the dummy legacy key passing but the dummy family key getting `403`,
 the store was read (the legacy entry came from it), so `TestFunction` does read the associated store.
 The cause is then the hashed path itself: most likely `require('crypto')` cannot be mixed with

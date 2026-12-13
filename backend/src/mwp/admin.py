@@ -13,7 +13,6 @@ from typing import Any
 import boto3
 import boto3.dynamodb.conditions
 import segno
-from botocore.exceptions import BotoCoreError, ClientError
 
 from mwp import edgekeys, edgeprobe, keyadmin, repo
 from mwp.audiokeys import FamilyKeys, KeyBusyError, KeyDisabledError, NoKeyError
@@ -394,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
     except (KeyAdminError, EdgeKeyError) as e:  # messages carry no key, id, host or ARN
         print(f"error: {e}", file=sys.stderr)
         return 1
-    except (ClientError, BotoCoreError, ValueError, LookupError) as e:
+    except Exception as e:  # noqa: BLE001 - every other path is redacted by construction
         # Class and AWS error code only: the message can hold an account id or a role ARN.
         print(f"error: {error_summary(e)}", file=sys.stderr)
         return 1

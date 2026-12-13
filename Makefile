@@ -333,7 +333,7 @@ content-sync:
 	@test -n "$(MWP_BUCKET)" || { echo "MWP_BUCKET is empty: set it, or authenticate gh so it can read the Actions variable (usage: make content-sync [MWP_BUCKET=<bucket>] [MWP_DISTRIBUTION=<cloudfront-id>])" >&2; exit 2; }
 	dir="$$(cd "$(CONTENT_DIR)" && pwd)" && cd backend && MWP_BUCKET="$(MWP_BUCKET)" MWP_DISTRIBUTION="$(MWP_DISTRIBUTION)" uv run --locked python -m mwp.content sync "$$dir"
 
-.PHONY: backend-package infra-fmt infra-validate infra-test infra-lint infra-plan infra-apply infra-guard infra-output infra-plan-cdn-candidate infra-apply-cdn-candidate cdn-function-test cdn-check
+.PHONY: backend-package infra-fmt infra-validate infra-test infra-lint infra-plan infra-apply infra-guard infra-output infra-plan-cdn-candidate infra-apply-cdn-candidate cdn-function-test cdn-check kvs-writer-check
 
 # Pin the region so every aws/terraform call agrees (override: make AWS_REGION=...).
 export AWS_REGION ?= us-east-1
@@ -366,10 +366,10 @@ infra-validate:
 infra-test:
 	node --test infra/modules/audio-cdn/*.test.mjs
 
-# Offline: the CDN check scripts (their tests run in `make backend-test`).
+# Offline: the CDN and KVS check scripts (their tests run in `make backend-test`).
 infra-lint:
-	uv run --quiet --project backend --locked ruff check --config backend/pyproject.toml scripts/cdn_function_test.py scripts/cdn_check.py
-	uv run --quiet --project backend --locked ruff format --check --config backend/pyproject.toml scripts/cdn_function_test.py scripts/cdn_check.py
+	uv run --quiet --project backend --locked ruff check --config backend/pyproject.toml scripts/cdn_function_test.py scripts/cdn_check.py scripts/kvs_writer_check.py
+	uv run --quiet --project backend --locked ruff format --check --config backend/pyproject.toml scripts/cdn_function_test.py scripts/cdn_check.py scripts/kvs_writer_check.py
 
 infra-guard:
 	@test -n "$(AWS_PROFILE)" || { echo "AWS_PROFILE is not set (export AWS_PROFILE=<profile>)" >&2; exit 2; }
@@ -424,6 +424,13 @@ cdn-function-test:
 # Prints the four statuses only.
 cdn-check:
 	@uv run --quiet --project backend --locked python -I scripts/cdn_check.py
+
+# The real KVS writer (mwp.edgekeys.KvsEdgeKeys) against the TEST store mwp-audio-keys-test only
+# (any other store is refused; the live store is never touched): put, list, delete, delete again,
+# a stale-ETag put, cleanup. Needs AWS_PROFILE. Prints `ok|FAIL <step>: <outcome>` lines of class
+# names, AWS error codes and HTTP statuses only.
+kvs-writer-check:
+	@uv run --quiet --project backend --locked python -I scripts/kvs_writer_check.py
 
 # Import downloaded season zips (<SRC>/<n> - <Collection>/Season <N> - <Title>.zip) into
 # $(CONTENT_DIR) and write metadata.yaml if missing. Example: make content-import SRC="~/Downloads/Magic Woods"
