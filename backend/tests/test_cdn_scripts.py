@@ -269,9 +269,53 @@ def test_cdn_check_main_reports_exceptions_by_class_only(monkeypatch, capsys) ->
 def test_head_status_returns_the_http_error_code_without_reading_it(monkeypatch) -> None:
     import urllib.error
 
+    seen = []
+
     def refuse(request, timeout):
+        seen.append(request)
         assert request.get_method() == "HEAD"
         raise urllib.error.HTTPError(request.full_url, 403, "ERR-MARKER", {}, None)
 
-    monkeypatch.setattr(cdn_check.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(cdn_check._OPENER, "open", refuse)
     assert cdn_check.head_status("d.example.invalid", "k" * 20) == 403
+    assert seen[0].full_url.startswith("https://")
+
+
+def test_the_opener_ignores_proxies_and_does_not_follow_redirects(monkeypatch) -> None:
+    """The real key is in the URL: it must not go through a proxy or to a redirect target."""
+    import http.server
+    import threading
+    import urllib.error
+
+    hits: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):  # noqa: N802
+            hits.append(self.path)
+            if self.path.startswith("/redirect"):
+                self.send_response(302)
+                self.send_header("Location", "/followed")
+            else:
+                self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        # A proxy in the environment that would swallow the request if it were used.
+        monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+        monkeypatch.delenv("no_proxy", raising=False)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        request = cdn_check.urllib.request.Request(
+            f"http://127.0.0.1:{server.server_port}/redirect?k=x", method="HEAD"
+        )
+        with pytest.raises(urllib.error.HTTPError) as err:
+            cdn_check._OPENER.open(request, timeout=5)
+        assert err.value.code == 302
+        assert hits == ["/redirect?k=x"], "the redirect target was not requested"
+    finally:
+        server.shutdown()

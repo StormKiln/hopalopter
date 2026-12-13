@@ -48,13 +48,24 @@ def domain_of(cloudfront: Any) -> str:
     return found[0]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would send the key to another URL; surface it as its own status instead."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+# No proxy (the real key must not pass through one, whatever the environment says) and no redirects.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
 def head_status(domain: str, key: str) -> int:
     """The status of `HEAD https://<domain>/catalog.json?k=<key>`. Error bodies are not read."""
     request = urllib.request.Request(f"https://{domain}{PATH}?k={key}", method="HEAD")
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310 - https only
+        with _OPENER.open(request, timeout=20) as response:
             return response.status
-    except urllib.error.HTTPError as exc:
+    except urllib.error.HTTPError as exc:  # includes an unfollowed 3xx
         return exc.code
 
 

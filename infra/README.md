@@ -129,7 +129,10 @@ fails when a key is miswired). Run `make backend-test` to run it.
 
 ### Rolling out a change to `function.js`
 
-All commands need `AWS_PROFILE=<profile>`; none of them prints a key, an id or the API host.
+All commands need `AWS_PROFILE=<profile>`. `make cdn-function-test` and `make cdn-check` print
+no key, id or host. **`make infra-plan`, `infra-apply` and their `-cdn-candidate` forms do**: plan
+diffs show the key store id, and apply prints the outputs (API URL, distribution id, bucket).
+Keep that output private: do not paste it into issues, PRs or chat.
 
 1. `make infra-test`: the function's unit tests (no AWS).
 2. `make infra-plan-cdn-candidate`, then `make infra-apply-cdn-candidate`: create or update only
@@ -160,12 +163,16 @@ All commands need `AWS_PROFILE=<profile>`; none of them prints a key, an id or t
    function update takes a short while to reach every edge; if the real key does not give 200,
    wait a minute and run it again.
 
-If `cdn-function-test` shows the dummy family key getting `403` while the legacy key passes, the
-hashed path does not work on the runtime: either `TestFunction` does not read the associated store,
-or `require('crypto')` cannot be mixed with `import cf from 'cloudfront'`. Both are unproven on the
-real runtime. The legacy key is unaffected either way. If it is the second, change `function.js` to
-`import crypto from 'crypto'` and drop the `require` line; `make cdn-check` against the
-distribution then settles the first.
+If `cdn-function-test` shows the dummy legacy key passing but the dummy family key getting `403`,
+the store was read (the legacy entry came from it), so `TestFunction` does read the associated store.
+The cause is then the hashed path itself: most likely `require('crypto')` cannot be mixed with
+`import cf from 'cloudfront'` (the function catches that and falls back to the legacy key, which is
+why the legacy key still passes). Both are unproven on the real runtime. If so, the fix is
+`import crypto from 'crypto'` at the top of `function.js` in place of the `require` call. That
+drops the fail-safe: a runtime that rejects the import would reject the whole function, so it
+must be re-run on the candidate before the live function is touched, and `function.test.mjs`
+must change too (it injects `require`, not an imported `crypto`). If instead the legacy key gets
+`403` as well, the store was not read: check the candidate's store association first.
 
 ### Rolling back
 

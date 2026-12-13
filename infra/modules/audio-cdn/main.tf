@@ -34,11 +34,12 @@ resource "aws_cloudfront_function" "auth" {
   runtime = "cloudfront-js-2.0"
   comment = "Allow only requests whose k query parameter is a known audio key"
   publish = true
-  # cf.kvs() takes the store id, the last segment of its ARN.
+  # cf.kvs() takes the store id, the last segment of its ARN. Only that call is rewritten, so the
+  # id appears once in the deployed code (and in plan diffs), not in comments.
   code = replace(
     local.function_source,
-    "__KVS_ID__",
-    element(split("/", aws_cloudfront_key_value_store.audio.arn), 1),
+    "cf.kvs('__KVS_ID__')",
+    "cf.kvs('${element(split("/", aws_cloudfront_key_value_store.audio.arn), 1)}')",
   )
   key_value_store_associations = [aws_cloudfront_key_value_store.audio.arn]
 }
@@ -78,8 +79,8 @@ resource "aws_cloudfront_function" "candidate" {
   publish = true
   code = replace(
     local.function_source,
-    "__KVS_ID__",
-    element(split("/", aws_cloudfront_key_value_store.test.arn), 1),
+    "cf.kvs('__KVS_ID__')",
+    "cf.kvs('${element(split("/", aws_cloudfront_key_value_store.test.arn), 1)}')",
   )
   key_value_store_associations = [aws_cloudfront_key_value_store.test.arn]
 

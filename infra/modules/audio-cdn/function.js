@@ -8,7 +8,7 @@
 // A `k` that is not 16-128 characters of [A-Za-z0-9_-] (the shape the app accepts) gets 403
 // without any store read. The exception is an OPTIONS (CORS preflight) request: the function
 // answers it with a 204 at the edge, without a key check and without forwarding to S3 (which
-// would reject it). Terraform substitutes __KVS_ID__ with the store's id. Tested by
+// would reject it). Terraform fills in the store id in the cf.kvs() call below (and only there). Tested by
 // function.test.mjs.
 import cf from 'cloudfront';
 

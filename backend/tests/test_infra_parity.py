@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -166,8 +167,67 @@ def fixture_wiring_problems(text: str) -> list[str]:
     return problems
 
 
+FIXTURE_JSON = INFRA_DIR.parent / "docs" / "sync-wire-fixtures" / "audio-key-id.json"
+
+
+def fixture_leak_problems(files: dict[str, str], values: list[str]) -> list[str]:
+    """Every .tf file other than audio-cdn/main.tf must not name the fixture or hold its values.
+
+    `files` maps a path (relative to infra/) to its text; `values` are the fixture's literals.
+    The values must not appear even in audio-cdn/main.tf: it reads them from the file.
+    """
+    problems = []
+    for path, text in files.items():
+        code = _code(text)
+        if path != "modules/audio-cdn/main.tf":
+            problems += [f"{path} names {t}" for t in FIXTURE_TOKENS if t in code]
+        problems += [f"{path} contains a fixture value" for v in values if v in text]
+    return problems
+
+
+def _all_tf() -> dict[str, str]:
+    return {str(p.relative_to(INFRA_DIR)): p.read_text() for p in INFRA_DIR.rglob("*.tf")}
+
+
 def test_fixture_fed_keys_use_only_the_test_store() -> None:
     assert fixture_wiring_problems(CDN_TF.read_text()) == []
+
+
+def test_no_other_terraform_reads_or_repeats_the_fixture() -> None:
+    values = list(json.loads(FIXTURE_JSON.read_text()).values())
+    assert len(values) == 4 and all(len(v) > 16 for v in values)
+    files = _all_tf()
+    assert "modules/audio-cdn/main.tf" in files and len(files) > 3
+    assert fixture_leak_problems(files, values) == []
+
+
+def test_the_fixture_leak_check_fails_on_a_leak() -> None:
+    values = list(json.loads(FIXTURE_JSON.read_text()).values())
+    files = _all_tf()
+    named = {
+        **files,
+        "envs/prod/main.tf": files["envs/prod/main.tf"] + "\n# x\nv = local.fixture.key\n",
+    }
+    assert any(
+        "envs/prod/main.tf names local.fixture" in p for p in fixture_leak_problems(named, values)
+    )
+    path = {
+        **files,
+        "modules/sync-api/x.tf": 'f = file("../../docs/sync-wire-fixtures/audio-key-id.json")',
+    }
+    assert any(
+        "sync-api/x.tf names audio-key-id.json" in p for p in fixture_leak_problems(path, values)
+    )
+    literal = {**files, "envs/prod/x.tf": f'key = "{values[0]}"'}
+    assert any(
+        "envs/prod/x.tf contains a fixture value" in p
+        for p in fixture_leak_problems(literal, values)
+    )
+    in_cdn = {
+        **files,
+        "modules/audio-cdn/main.tf": files["modules/audio-cdn/main.tf"] + f"\n# {values[3]}\n",
+    }
+    assert fixture_leak_problems(in_cdn, values), "values must not be written into main.tf either"
 
 
 def test_the_parity_check_fails_when_a_fixture_key_is_miswired() -> None:

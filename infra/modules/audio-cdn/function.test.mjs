@@ -84,6 +84,11 @@ async function status(handler, k) {
   return res === ev.request ? "pass" : res.statusCode;
 }
 
+test("the store id placeholder appears only in the cf.kvs() call Terraform rewrites", () => {
+  assert.equal(source.split("__KVS_ID__").length - 1, 1);
+  assert.ok(source.includes("cf.kvs('__KVS_ID__')"));
+});
+
 test("the shared fixture is self-consistent and its dummy keys have the shape we serve", () => {
   assert.equal(sha256hex(fixture.key), fixture.keyId);
   assert.equal(familyName(fixture.key), fixture.kvsName);
@@ -291,6 +296,18 @@ test("answers an OPTIONS preflight even when the key store fails", async () => {
   ev.request.method = "OPTIONS";
   assert.equal((await handler(ev)).statusCode, 204);
   assert.deepEqual(kvs.calls, [], "a preflight never reads the store");
+});
+
+test("an OPTIONS preflight with a valid k on a failing store makes no store calls", async () => {
+  for (const k of [KEY, FAMILY_A]) {
+    const kvs = makeKvs({ "audio-key": KEY, [familyName(FAMILY_A)]: "1" }, ["exists", "get"]);
+    const { handler } = load(kvs);
+    const ev = withKey(k);
+    ev.request.method = "OPTIONS";
+    const res = await handler(ev);
+    assert.equal(res.statusCode, 204);
+    assert.deepEqual(kvs.calls, []);
+  }
 });
 
 test("GET and HEAD without k are still 403", async () => {
