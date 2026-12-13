@@ -427,3 +427,153 @@ def test_nothing_secret_is_logged(
         _run(["audio-status", "--family", fid], capsys)
     item = _audiokey(table, fid)
     assert item["audioKey"] not in caplog.text and item["keyId"] not in caplog.text
+
+
+# review follow-ups ----------------------------------------------------------------------------
+
+ACCOUNT = "999988887777"  # stands in for an account id inside an AWS error message
+
+
+def _denied() -> Exception:
+    from botocore.exceptions import ClientError
+
+    msg = f"User: arn:aws:sts::{ACCOUNT}:assumed-role/some-role/me is not authorized"
+    return ClientError({"Error": {"Code": "AccessDenied", "Message": msg}}, "PutKey")
+
+
+@pytest.mark.parametrize(
+    ("argv", "issued"),
+    [
+        (["audio-key", "--family", "FID"], 0),
+        (["audio-status"], 1),
+        (["audio-reconcile"], 1),
+        (["audio-retire-previous", "--family", "FID"], 2),  # needs a previous key
+        (["devices", "--family", "FID"], 0),
+    ],
+)
+def test_aws_errors_print_the_class_and_code_never_the_message(
+    table: Any,
+    edge: Edge,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    issued: int,
+) -> None:
+    fid = Auth(table).create_family()
+    for _ in range(issued):
+        assert _run(["audio-key", "--family", fid], capsys)[0] == 0
+    argv = [fid if a == "FID" else a for a in argv]
+
+    def boom(*_: Any, **__: Any) -> Any:
+        raise _denied()
+
+    monkeypatch.setattr(edge.keys, "put", boom)
+    monkeypatch.setattr(edge.keys, "names", boom)
+    monkeypatch.setattr(edge.keys, "delete", boom)
+    monkeypatch.setattr(admin.Auth, "list_devices", boom)
+    code, out, err = _run(argv, capsys)
+    assert code == 1
+    assert "AccessDenied" in err and ACCOUNT not in out + err and "arn:" not in out + err
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize(
+    "exc", [ValueError("account 999988887777"), LookupError("account 999988887777")]
+)
+def test_value_and_lookup_errors_print_only_the_class(
+    table: Any,
+    edge: Edge,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exc: Exception,
+) -> None:
+    fid = Auth(table).create_family()
+
+    def boom(*_: Any, **__: Any) -> Any:
+        raise exc
+
+    monkeypatch.setattr(edge.keys, "put", boom)
+    code, out, err = _run(["audio-key", "--family", fid], capsys)
+    assert code == 1 and type(exc).__name__ in err and ACCOUNT not in out + err
+
+
+def test_reconcile_clean_stale_and_foreign_names(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid, _, _ = _create(capsys)
+    stale = "d" * 64
+    table.update_item(
+        Key={"pk": f"FAMILY#{fid}", "sk": "AUDIOKEY"},
+        UpdateExpression="ADD liveKeyIds :x",
+        ExpressionAttributeValues={":x": {stale}},
+    )
+    edge.keys.put(kvs_name(stale))
+    code, out, _ = _run(["audio-reconcile"], capsys)
+    assert code == 1 and "stale 1" in out and stale not in out
+    code, out, _ = _run(["audio-reconcile", "--clean-stale"], capsys)
+    assert code == 0 and "cleaned 1" in out and kvs_name(stale) not in edge.keys.names()
+    edge.keys.put_raw("k-not-a-hash")
+    code, out, _ = _run(["audio-reconcile", "--delete-orphans"], capsys)
+    assert code == 1 and "foreign 1" in out and "k-not-a-hash" in edge.keys.names()
+    assert "k-not-a-hash" not in out
+
+
+def test_status_exits_non_zero_while_an_issue_is_pending(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid = Auth(table).create_family()
+    edge.keys.fail_on = {"put": EdgeKeyError("x")}
+    _run(["audio-key", "--family", fid], capsys)
+    edge.keys.fail_on = {}
+    assert _run(["audio-status", "--family", fid], capsys)[0] == 1
+    assert _run(["audio-reconcile"], capsys)[0] == 1
+
+
+@pytest.mark.parametrize("value", ["-1", "-0.5", "nan", "soon"])
+def test_settle_must_be_a_non_negative_number(
+    value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as e:
+        admin.main(["audio-key", "--family", "f", "--settle", value])
+    assert e.value.code == 2
+
+
+def test_settle_zero_is_allowed(table: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    fid = Auth(table).create_family()
+    assert _run(["audio-key", "--family", fid, "--settle", "0"], capsys)[0] == 0
+
+
+def test_pair_code_refuses_a_family_with_no_live_key_yet(
+    table: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid = Auth(table).create_family(keyed=True)  # created keyed, key never issued
+    code, out, err = _run(["pair-code", "--family", fid], capsys)
+    assert code == 1 and "no live key" in err and "RESUME=1" in err
+    assert not CODE_RE.search(out)
+    assert not [i for i in table.scan()["Items"] if i["pk"].startswith("PAIR#")]
+
+
+def test_pair_code_refuses_a_disabled_family_and_allows_the_others(
+    table: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    legacy = Auth(table).create_family()
+    assert _run(["pair-code", "--family", legacy], capsys)[0] == 0  # the shared-key family
+    keyed, _, _ = _create(capsys)
+    assert _run(["pair-code", "--family", keyed], capsys)[0] == 0  # a keyed family with a key
+    table.update_item(
+        Key={"pk": f"FAMILY#{keyed}", "sk": "AUDIOKEY"},
+        UpdateExpression="SET #s = :d",
+        ExpressionAttributeNames={"#s": "state"},
+        ExpressionAttributeValues={":d": "disabled"},
+    )
+    code, _, err = _run(["pair-code", "--family", keyed], capsys)
+    assert code == 1 and "disabled" in err
+
+
+def test_family_create_reports_the_family_id_on_stderr_when_the_key_fails(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edge.keys.fail_on = {"put": EdgeKeyError("put key failed: ClientError")}
+    code, out, err = _run(["family-create"], capsys)
+    fid = UUID_RE.search(err)
+    assert code == 1 and fid and "created family" in err and fid.group(0) not in out

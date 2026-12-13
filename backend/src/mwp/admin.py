@@ -13,11 +13,12 @@ from typing import Any
 import boto3
 import boto3.dynamodb.conditions
 import segno
+from botocore.exceptions import BotoCoreError, ClientError
 
 from mwp import edgekeys, edgeprobe, keyadmin, repo
-from mwp.audiokeys import FamilyKeys
+from mwp.audiokeys import FamilyKeys, KeyBusyError, KeyDisabledError, NoKeyError
 from mwp.auth import Auth, now_ms
-from mwp.edgekeys import EdgeKeyError, EdgeKeys, LocalEdgeKeys
+from mwp.edgekeys import EdgeKeyError, EdgeKeys, LocalEdgeKeys, error_summary
 from mwp.keyadmin import KeyAdminError, Services
 from mwp.localguard import loopback_endpoint_error
 from mwp.wire import format_ms
@@ -119,12 +120,32 @@ def _family_missing(auth: Auth, family_id: str) -> bool:
     return True
 
 
+def _no_live_key(family_id: str) -> bool:
+    """A code for a family that cannot be served a key (created keyed and never issued, off-design,
+    or disabled) would only fail at redeem: refuse it here with the way out."""
+    try:
+        FamilyKeys(_table(), legacy=None).current(family_id)
+    except KeyBusyError:
+        print(
+            f"error: family {family_id} has no live key yet; finish it with "
+            f"`make family-audio-key FAMILY={family_id} RESUME=1` (see family-audio-status)",
+            file=sys.stderr,
+        )
+        return True
+    except KeyDisabledError:
+        print(f"error: family {family_id} is disabled", file=sys.stderr)
+        return True
+    except NoKeyError:
+        pass  # the shared-key family: served the shared key, nothing to wait for
+    return False
+
+
 def _cmd_pair_code(args: argparse.Namespace) -> int:
     api_url = _api_url()
     if api_url is None:
         return 2
     auth = _auth()
-    if _family_missing(auth, args.family):
+    if _family_missing(auth, args.family) or _no_live_key(args.family):
         return 1
     _print_pairing(auth, args.family, api_url, as_json=args.json)
     return 0
@@ -259,13 +280,18 @@ def _print_reconcile(r: keyadmin.ReconcileReport | None) -> None:
         print("reconcile: skipped (the local harness has no key-value store)")
         return
     print(
-        f"reconcile: orphans {r.orphans}, missing {len(r.missing_families)}, "
-        f"issues pending {len(r.pending_families)}"
+        f"reconcile: orphans {r.orphans}, foreign {r.foreign}, stale {r.stale}, "
+        f"missing {len(r.missing_families)}, issues pending {len(r.pending_families)}"
     )
-    if r.missing_families:
-        print("  families with a key id absent from the KVS: " + ", ".join(r.missing_families))
-    if r.pending_families:
-        print("  families with an issue in progress: " + ", ".join(r.pending_families))
+    for label, families in (
+        ("families with a stale tracked id", r.stale_families),
+        ("families with a key id absent from the KVS", r.missing_families),
+        ("families with an issue in progress", r.pending_families),
+    ):
+        if families:
+            print(f"  {label}: " + ", ".join(families))
+    if r.foreign:
+        print("  foreign `k-` names are never deleted by this tool: inspect the store by hand")
 
 
 def _cmd_audio_reconcile(args: argparse.Namespace) -> int:
@@ -273,17 +299,32 @@ def _cmd_audio_reconcile(args: argparse.Namespace) -> int:
     if not svc.edge.reconcilable:
         _print_reconcile(None)
         return 0
-    r = keyadmin.reconcile(svc, delete_orphans=args.delete_orphans)
+    r = keyadmin.reconcile(svc, delete_orphans=args.delete_orphans, clean_stale=args.clean_stale)
     _print_reconcile(r)
-    if args.delete_orphans:
-        print(f"deleted {r.deleted} orphan name(s)")
-        return 0 if r.orphans == r.deleted and not r.missing_families else 1
+    if args.delete_orphans or args.clean_stale:
+        print(
+            f"deleted {r.deleted} orphan name(s); cleaned {r.stale_cleaned} stale id(s); "
+            f"{r.failed} failed"
+        )
+        print("after:")
+        r = keyadmin.reconcile(svc)  # the exit status is what is left, not what was found
+        _print_reconcile(r)
     return 0 if r.clean else 1
 
 
 def _cmd_audio_retire_previous(args: argparse.Namespace) -> int:
     keyadmin.retire_previous(_services(), args.family)
     return 0
+
+
+def _non_negative_seconds(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not value >= 0:  # also rejects nan
+        raise argparse.ArgumentTypeError("must be zero or more")
+    return value
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -318,7 +359,7 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--abort", action="store_true", help="undo an interrupted issue")
     ak.add_argument(
         "--settle",
-        type=float,
+        type=_non_negative_seconds,
         default=keyadmin.DEFAULT_SETTLE_S,
         help="seconds to wait for other edges when the family has devices (default: %(default)s)",
     )
@@ -329,7 +370,10 @@ def _parser() -> argparse.ArgumentParser:
     st.add_argument("--family")
     st.set_defaults(func=_cmd_audio_status)
     rc = sub.add_parser("audio-reconcile", help="compare the KVS with what families record")
-    rc.add_argument("--delete-orphans", action="store_true")
+    rc.add_argument("--delete-orphans", action="store_true", help="delete unrecorded hashed names")
+    rc.add_argument(
+        "--clean-stale", action="store_true", help="delete and forget ids nothing refers to"
+    )
     rc.set_defaults(func=_cmd_audio_reconcile)
     rp = sub.add_parser(
         "audio-retire-previous", help="delete a family's previous key once every device has moved"
@@ -349,6 +393,10 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args))
     except (KeyAdminError, EdgeKeyError) as e:  # messages carry no key, id, host or ARN
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    except (ClientError, BotoCoreError, ValueError, LookupError) as e:
+        # Class and AWS error code only: the message can hold an account id or a role ARN.
+        print(f"error: {error_summary(e)}", file=sys.stderr)
         return 1
 
 

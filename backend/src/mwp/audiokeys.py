@@ -272,17 +272,23 @@ class FamilyKeys:
             names={"#state": "state"},
         )
 
-    def abort_issue(self, family_id: str, kid: str) -> None:
-        """The DynamoDB half of ABORT (the caller deletes the KVS name first): drop the pending
-        key and its tracking, then delete the item if step 1 created it, which is exactly the
-        shape with nothing else left. A `keyedAtCreation` item keeps its flag, and an active
-        family keeps its current key. Raises KeyStateChangedError unless `kid` is pending."""
+    def claim_pending(self, family_id: str, kid: str) -> None:
+        """ABORT step 1: take the pending key away so no run can promote it. Removes only the
+        pending fields; the id stays in `liveKeyIds` until its KVS name is deleted, so a stop
+        after this leaves a tracked dead id (reconcile reports it as stale) and nothing nameless
+        is ever served. Raises KeyStateChangedError unless `kid` is still pending."""
         self._write(
             family_id,
-            "REMOVE pendingKey, pendingKeyId DELETE liveKeyIds :ids",
+            "REMOVE pendingKey, pendingKeyId",
             "pendingKeyId = :id",
-            {":id": kid, ":ids": {kid}},
+            {":id": kid},
         )
+
+    def finish_abort(self, family_id: str, kid: str) -> None:
+        """ABORT step 3, after the KVS name is deleted: stop tracking the id, then delete the item
+        if step 1 of the issue created it, which is exactly the shape with nothing else left. A
+        `keyedAtCreation` item keeps its flag, and an active family keeps its current key."""
+        self.forget(family_id, kid)
         try:
             retry_on_conflict(
                 lambda: self._table.delete_item(

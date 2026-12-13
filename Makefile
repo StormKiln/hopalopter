@@ -243,25 +243,27 @@ family-revoke:
 # Per-family audio keys (docs/design/family-invite-and-audio-keys.md). The admin CLI is the only
 # writer of the CDN key-value store, so these need AWS_PROFILE (and `make backend-sync`, which
 # installs awscrt). Nothing secret is printed. Issue a key: make family-audio-key FAMILY=<id>.
-# An interrupted issue: RESUME=1 to finish it, ABORT=1 to undo it. SETTLE is the wait, in seconds,
-# for the other edges when the family already has devices.
+# An interrupted issue: RESUME=1 to finish it, ABORT=1 to undo it (only `=1` counts; never ABORT
+# while another issue or RESUME for the family may still be running). SETTLE is the wait, in
+# seconds, for the other edges when the family already has devices.
 .PHONY: family-audio-key family-audio-status family-audio-reconcile family-audio-retire-previous
 
 SETTLE ?= 60
 
 family-audio-key:
 	@test -n "$(FAMILY)" || { echo "usage: make family-audio-key FAMILY=<family-id> [RESUME=1|ABORT=1] [SETTLE=60]" >&2; exit 2; }
-	cd backend && uv run --locked mwp-admin audio-key --family "$(FAMILY)" --settle "$(SETTLE)" $(if $(RESUME),--resume) $(if $(ABORT),--abort)
+	cd backend && uv run --locked mwp-admin audio-key --family "$(FAMILY)" --settle "$(SETTLE)" $(if $(filter 1,$(RESUME)),--resume) $(if $(filter 1,$(ABORT)),--abort)
 
 # Which key each device has, then the reconcile check. Exits non-zero unless every device has its
 # family's current key and the KVS matches what families record.
 family-audio-status:
 	cd backend && uv run --locked mwp-admin audio-status $(if $(FAMILY),--family "$(FAMILY)")
 
-# KVS names that no family records (orphans) and ids recorded but absent. DELETE_ORPHANS=1 deletes
-# orphans; it is refused while any key issue is pending.
+# KVS names that no family records (orphans), ids a family tracks that nothing refers to (stale),
+# and ids recorded but absent. DELETE_ORPHANS=1 deletes orphans; CLEAN_STALE=1 deletes the names
+# of stale ids and forgets them. Both are refused while any key issue is pending.
 family-audio-reconcile:
-	cd backend && uv run --locked mwp-admin audio-reconcile $(if $(DELETE_ORPHANS),--delete-orphans)
+	cd backend && uv run --locked mwp-admin audio-reconcile $(if $(filter 1,$(DELETE_ORPHANS)),--delete-orphans) $(if $(filter 1,$(CLEAN_STALE)),--clean-stale)
 
 family-audio-retire-previous:
 	@test -n "$(FAMILY)" || { echo "usage: make family-audio-retire-previous FAMILY=<family-id>" >&2; exit 2; }
@@ -297,7 +299,7 @@ family-pair-code-local: local-guard
 
 family-audio-key-local: local-guard
 	@test -n "$(FAMILY)" || { echo "usage: make family-audio-key-local FAMILY=<family-id> [RESUME=1|ABORT=1]" >&2; exit 2; }
-	cd backend && $(LOCAL_ENV) uv run --locked mwp-admin audio-key --family "$(FAMILY)" $(if $(RESUME),--resume) $(if $(ABORT),--abort)
+	cd backend && $(LOCAL_ENV) uv run --locked mwp-admin audio-key --family "$(FAMILY)" $(if $(filter 1,$(RESUME)),--resume) $(if $(filter 1,$(ABORT)),--abort)
 
 family-audio-status-local: local-guard
 	cd backend && $(LOCAL_ENV) uv run --locked mwp-admin audio-status $(if $(FAMILY),--family "$(FAMILY)")

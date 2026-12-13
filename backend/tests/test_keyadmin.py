@@ -381,23 +381,95 @@ def test_abort_without_an_issue_in_progress_is_an_error(env: Env, fid: str) -> N
     assert "no issue in progress" in str(e.value)
 
 
-def test_abort_that_loses_a_race_with_a_promote_puts_the_name_back(env: Env, fid: str) -> None:
-    env.edge.fail_on = {"put": EdgeKeyError("x")}
-    with pytest.raises(EdgeKeyError):
+def stopped_after_put(env: Env, fid: str) -> str:
+    """An issue that put its name and then died: pending, tracked, named in the KVS."""
+    env.probe_error = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
         env.issue(fid)
-    env.edge.fail_on = {}
-    kid = env.item(fid)["pendingKeyId"]
+    env.probe_error = None
+    return str(env.item(fid)["pendingKeyId"])
+
+
+def test_abort_claims_in_dynamodb_before_it_deletes_the_name(env: Env, fid: str) -> None:
+    kid = stopped_after_put(env, fid)
+    seen: list[dict[str, Any]] = []
     real_delete = env.edge.delete
 
-    def delete_then_promote(name: str) -> None:
+    def spy(name: str) -> None:
+        seen.append(env.item(fid))  # what DynamoDB holds at the moment of the KVS delete
         real_delete(name)
-        env.keys.promote(fid, kid, env.ms)  # the issue run promotes in the gap
 
-    env.edge.delete = delete_then_promote  # type: ignore[method-assign]
+    env.edge.delete = spy  # type: ignore[method-assign]
+    keyadmin.abort(env.svc, fid)
+    assert len(seen) == 1
+    assert "pendingKeyId" not in seen[0] and kid in seen[0]["liveKeyIds"]  # claimed, still tracked
+
+
+def test_abort_that_loses_the_claim_to_a_promote_deletes_nothing(env: Env, fid: str) -> None:
+    """M1: the promote wins the race, so the live key's name must still be there."""
+    kid = stopped_after_put(env, fid)
+    real_claim = env.keys.claim_pending
+
+    def promote_first(family_id: str, pending_id: str) -> None:
+        env.keys.promote(family_id, pending_id, env.ms)
+        real_claim(family_id, pending_id)
+
+    env.keys.claim_pending = promote_first  # type: ignore[method-assign]
+    env.edge.calls.clear()
     with pytest.raises(KeyAdminError) as e:
         keyadmin.abort(env.svc, fid)
     assert "promoted" in str(e.value)
-    assert env.edge.names() == {kvs_name(kid)}  # the live key's name is back
+    assert env.edge.calls == [] and env.edge.names() == {kvs_name(kid)}
+    assert env.item(fid)["keyId"] == kid
+
+
+def test_an_issue_still_running_cannot_promote_after_abort_claimed_it(env: Env, fid: str) -> None:
+    aborted: list[bool] = []
+
+    def abort_mid_issue() -> None:
+        if not aborted:
+            aborted.append(True)
+            keyadmin.abort(env.svc, fid)
+
+    env.on_probe = abort_mid_issue
+    with pytest.raises(KeyAdminError) as e:
+        env.issue(fid)
+    assert "undone" in str(e.value)
+    assert env.edge.names() == set() and env.keys.current(fid).legacy is True
+    assert "keyId" not in env.item(fid)
+
+
+def test_a_stop_after_the_claim_leaves_a_stale_id_that_clean_stale_removes(
+    env: Env, fid: str
+) -> None:
+    kid = stopped_after_put(env, fid)
+    env.edge.fail_on = {"delete": EdgeKeyError("delete key failed: ClientError")}
+    with pytest.raises(EdgeKeyError):
+        keyadmin.abort(env.svc, fid)  # dies at the KVS delete, after the claim
+    env.edge.fail_on = {}
+    item = env.item(fid)
+    assert "pendingKeyId" not in item and kid in item["liveKeyIds"]
+    assert env.edge.names() == {kvs_name(kid)} and env.served(fid) == LEGACY
+    r = keyadmin.reconcile(env.svc)
+    assert r.stale == 1 and r.stale_families == [fid] and r.orphans == 0 and not r.clean
+    r = keyadmin.reconcile(env.svc, clean_stale=True)
+    assert r.stale_cleaned == 1 and env.edge.names() == set()
+    assert keyadmin.reconcile(env.svc).clean
+
+
+def test_a_stop_after_the_kvs_delete_also_leaves_only_a_stale_id(env: Env, fid: str) -> None:
+    kid = stopped_after_put(env, fid)
+
+    def die(*_: Any) -> None:
+        raise KeyboardInterrupt
+
+    env.keys.finish_abort = die  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        keyadmin.abort(env.svc, fid)
+    assert env.edge.names() == set() and kid in env.item(fid)["liveKeyIds"]
+    assert keyadmin.reconcile(env.svc).stale == 1
+    keyadmin.reconcile(env.svc, clean_stale=True)
+    assert keyadmin.reconcile(env.svc).clean and env.keys.current(fid).legacy is True
 
 
 # retire-previous ----------------------------------------------------------------------------------
@@ -609,7 +681,7 @@ def test_an_id_recorded_after_the_report_is_skipped_by_the_consistent_recheck(
     env.edge.put(kvs_name(orphan_id))
     stale_report = {kvs_name(orphan_id)}  # it was an orphan when the report was made...
     put_audiokey(table, fid, keyedAtCreation=True, liveKeyIds={orphan_id})  # ...then recorded
-    assert keyadmin.delete_orphan_names(env.svc, stale_report) == 0
+    assert keyadmin.delete_orphan_names(env.svc, stale_report) == (0, 0)
     assert kvs_name(orphan_id) in env.edge.names()
 
 
@@ -618,6 +690,179 @@ def test_reconcile_output_never_contains_key_ids(env: Env, fid: str) -> None:
     env.edge.put(kvs_name("e" * 64))
     r = keyadmin.reconcile(env.svc)
     assert kid not in repr(r) and "e" * 64 not in repr(r)
+
+
+# reconcile: foreign names, failed deletes, stale tracked ids ---------------------------------
+
+
+def test_a_prefixed_name_that_is_not_a_family_hash_is_counted_and_never_deleted(
+    env: Env, fid: str
+) -> None:
+    env.issue(fid)
+    env.edge.put_raw("k-not-a-hash")
+    env.edge.put_raw("k-" + "G" * 64)
+    r = keyadmin.reconcile(env.svc)
+    assert r.foreign == 2 and r.orphans == 0 and not r.clean
+    r = keyadmin.reconcile(env.svc, delete_orphans=True)  # must not raise mid-loop
+    assert r.foreign == 2 and {"k-not-a-hash", "k-" + "G" * 64} <= env.edge.names()
+
+
+def test_a_failed_orphan_delete_is_counted_and_the_loop_goes_on(env: Env, fid: str) -> None:
+    env.issue(fid)
+    orphans = [kvs_name(c * 64) for c in "efa"]
+    for name in orphans:
+        env.edge.put(name)
+    real = env.edge.delete
+
+    def flaky(name: str) -> None:
+        if name == sorted(orphans)[0]:
+            raise EdgeKeyError("delete key failed: ClientError")
+        real(name)
+
+    env.edge.delete = flaky  # type: ignore[method-assign]
+    r = keyadmin.reconcile(env.svc, delete_orphans=True)
+    assert (r.orphans, r.deleted, r.failed) == (3, 2, 1)
+    assert env.edge.names() & set(orphans) == {sorted(orphans)[0]}
+
+
+def test_stale_ids_are_tracked_ids_that_nothing_refers_to(env: Env, table: Any, fid: str) -> None:
+    k1 = env.issue(fid)
+    k2 = env.issue(fid)
+    assert keyadmin.reconcile(env.svc).stale == 0  # current, previous: both referenced
+    table.update_item(
+        Key={"pk": f"FAMILY#{fid}", "sk": "AUDIOKEY"},
+        UpdateExpression="ADD liveKeyIds :x",
+        ExpressionAttributeValues={":x": {"d" * 64}},
+    )
+    env.edge.put(kvs_name("d" * 64))
+    r = keyadmin.reconcile(env.svc)
+    assert (r.stale, r.stale_families, r.orphans, r.missing_families) == (1, [fid], 0, [])
+    assert k1 != k2 and "d" * 64 not in repr(r)
+
+
+def test_a_stale_id_whose_name_is_already_gone_is_stale_not_missing(
+    env: Env, table: Any, fid: str
+) -> None:
+    env.issue(fid)
+    table.update_item(
+        Key={"pk": f"FAMILY#{fid}", "sk": "AUDIOKEY"},
+        UpdateExpression="ADD liveKeyIds :x",
+        ExpressionAttributeValues={":x": {"d" * 64}},
+    )  # tracked, nothing refers to it, and no KVS name
+    r = keyadmin.reconcile(env.svc)
+    assert (r.stale, r.missing_families) == (1, [])
+
+
+def test_an_issue_pending_with_its_name_in_place_is_still_not_clean(env: Env, fid: str) -> None:
+    stopped_after_put(env, fid)
+    r = keyadmin.reconcile(env.svc)
+    assert (r.orphans, r.stale, r.missing_families) == (0, 0, [])  # nothing else is wrong
+    assert r.pending_families == [fid] and r.clean is False
+
+
+def test_a_pending_id_is_not_stale(env: Env, fid: str) -> None:
+    env.edge.fail_on = {"put": EdgeKeyError("x")}
+    with pytest.raises(EdgeKeyError):
+        env.issue(fid)
+    assert keyadmin.reconcile(env.svc).stale == 0
+
+
+def stale_family(env: Env, table: Any, fid: str) -> str:
+    env.issue(fid)
+    stale = "d" * 64
+    table.update_item(
+        Key={"pk": f"FAMILY#{fid}", "sk": "AUDIOKEY"},
+        UpdateExpression="ADD liveKeyIds :x",
+        ExpressionAttributeValues={":x": {stale}},
+    )
+    env.edge.put(kvs_name(stale))
+    return stale
+
+
+def test_clean_stale_deletes_the_name_then_forgets_the_id(env: Env, table: Any, fid: str) -> None:
+    stale = stale_family(env, table, fid)
+    env.edge.calls.clear()
+    r = keyadmin.reconcile(env.svc, clean_stale=True)
+    assert r.stale_cleaned == 1 and env.edge.calls == [("delete", kvs_name(stale))]
+    assert stale not in env.item(fid)["liveKeyIds"]
+    assert keyadmin.reconcile(env.svc).clean
+
+
+def test_clean_stale_keeps_the_id_tracked_when_the_delete_fails(
+    env: Env, table: Any, fid: str
+) -> None:
+    stale = stale_family(env, table, fid)
+    env.edge.fail_on = {"delete": EdgeKeyError("delete key failed: ClientError")}
+    r = keyadmin.reconcile(env.svc, clean_stale=True)
+    assert (r.stale_cleaned, r.failed) == (0, 1)
+    assert stale in env.item(fid)["liveKeyIds"]
+
+
+def test_clean_stale_is_refused_while_any_issue_is_pending(env: Env, table: Any, fid: str) -> None:
+    stale = stale_family(env, table, fid)
+    other = Auth(table).create_family()
+    env.edge.fail_on = {"put": EdgeKeyError("x")}
+    with pytest.raises(EdgeKeyError):
+        env.issue(other)
+    env.edge.fail_on = {}
+    with pytest.raises(KeyAdminError) as e:
+        keyadmin.reconcile(env.svc, clean_stale=True)
+    assert "pending" in str(e.value) and kvs_name(stale) in env.edge.names()
+
+
+def test_clean_stale_rechecks_each_id_with_a_consistent_read(
+    env: Env, table: Any, fid: str
+) -> None:
+    """An id that has since become the current key is never deleted, whatever the report said."""
+    k = env.issue(fid)
+    assert keyadmin.clean_stale_ids(env.svc, [(fid, k)]) == (0, 0)
+    assert env.edge.names() == {kvs_name(k)}
+    assert env.keys.current(fid).key_id == k
+
+
+# pending issues and odd shapes fail status ----------------------------------------------------
+
+
+def test_status_and_reconcile_are_not_clean_while_an_issue_is_pending(env: Env, fid: str) -> None:
+    env.edge.fail_on = {"put": EdgeKeyError("x")}
+    with pytest.raises(EdgeKeyError):
+        env.issue(fid)
+    env.edge.fail_on = {}
+    assert keyadmin.reconcile(env.svc).clean is False
+    assert keyadmin.status(env.svc, fid).ok is False
+
+
+def test_status_not_ok_while_pending_even_without_a_kvs(env: Env, fid: str) -> None:
+    env.edge.fail_on = {"put": EdgeKeyError("x")}
+    with pytest.raises(EdgeKeyError):
+        env.issue(fid)
+    env.edge.reconcilable = False
+    assert keyadmin.status(env.svc, fid).ok is False
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        {"state": "active", "keyId": "a" * 64},  # n2: no audioKey
+        {"state": "active", "keyId": "", "audioKey": "k" * 43},
+        {"keyId": "a" * 64, "audioKey": "k" * 43},  # no state
+        {"state": "weird"},
+    ],
+)
+def test_the_state_label_agrees_with_current_for_odd_shapes(
+    env: Env, table: Any, fid: str, attrs: dict[str, Any]
+) -> None:
+    put_audiokey(table, fid, **attrs)
+    report = keyadmin.status(env.svc, fid)
+    assert report.families[0].state == "busy" and report.ok is False
+
+
+def test_a_family_awaiting_its_first_key_without_an_issue_is_not_ok(
+    env: Env, table: Any, fid: str
+) -> None:
+    put_audiokey(table, fid, keyedAtCreation=True)
+    report = keyadmin.status(env.svc, fid)
+    assert report.families[0].state == "awaiting-key" and report.ok is False
 
 
 # family creation ---------------------------------------------------------------------------------
@@ -665,6 +910,15 @@ def test_create_family_meta_and_audiokey_are_written_in_one_transaction(
     table.meta.client.transact_write_items = spy
     keyadmin.create_family(env.svc, auth)
     assert calls == [["Put", "Put"]]
+
+
+def test_create_family_says_its_id_before_the_key_is_issued(env: Env, table: Any) -> None:
+    """L4: if the issue dies, the operator already has the id."""
+    auth = Auth(table, clock=env.svc.now)
+    said_at_put: list[list[str]] = []
+    env.edge.on_put = lambda name: said_at_put.append(list(env.said))
+    fid = keyadmin.create_family(env.svc, auth)
+    assert said_at_put and any(fid in line for line in said_at_put[0])
 
 
 # secrets -----------------------------------------------------------------------------------------

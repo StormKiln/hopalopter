@@ -26,13 +26,16 @@ from mwp.audiokeys import (
     DeviceMarkers,
     FamilyKeys,
     IssueRefusedError,
+    KeyBusyError,
+    KeyDisabledError,
     KeyStateChangedError,
+    NoKeyError,
     has_key,
     kvs_name,
     new_key,
 )
 from mwp.auth import Auth
-from mwp.edgekeys import EdgeKeyError, EdgeKeys
+from mwp.edgekeys import EdgeKeyError, EdgeKeys, is_family_name
 
 POLL_TIMEOUT_S = 600  # design: poll the nearest edge for up to 10 minutes
 POLL_INTERVAL_S = 3.0
@@ -207,28 +210,32 @@ def _wait_for_edge(svc: Services, key: str) -> None:
 
 
 def abort(svc: Services, family_id: str) -> None:
-    """Undo an issue in progress: the family keeps being served exactly what it was."""
+    """Undo an issue in progress: the family keeps being served exactly what it was.
+
+    DynamoDB first: the claim removes the pending key, so no run can promote it from then on. Only
+    then is the KVS name deleted, and only after that is the id forgotten. A stop in between leaves
+    a tracked dead id (reconcile: stale), never a promoted key without its name. Never run this
+    while another issue or RESUME for the family may still be alive."""
     _require_family(svc, family_id)
     item = svc.keys.item(family_id)
     if "pendingKeyId" not in item:
         raise KeyAdminError("no issue in progress for this family")
     kid = str(item["pendingKeyId"])
-    svc.edge.delete(kvs_name(kid))
     try:
-        svc.keys.abort_issue(family_id, kid)
+        svc.keys.claim_pending(family_id, kid)
     except KeyStateChangedError:
         if svc.keys.item(family_id).get("keyId") == kid:
-            svc.edge.put(kvs_name(kid))  # it was promoted in the gap: the live key needs its name
-            raise KeyAdminError(
-                "the issue was promoted while aborting; its KVS name has been put back"
-            ) from None
+            raise KeyAdminError("the issue was promoted before it could be aborted") from None
         raise KeyAdminError("the issue already finished or was aborted") from None
+    svc.edge.delete(kvs_name(kid))
+    svc.keys.finish_abort(family_id, kid)
     svc.say("issue aborted")
 
 
 def create_family(svc: Services, auth: Auth) -> str:
     """A new family with its own key, live before anything (a pairing code) is handed out."""
     family_id = auth.create_family(keyed=True)
+    svc.say(f"created family {family_id}")  # printed before anything that can fail
     try:
         issue(svc, family_id, settle=0)
     except (KeyAdminError, EdgeKeyError) as e:
@@ -287,16 +294,31 @@ class FamilyStatus:
 
 @dataclass(frozen=True)
 class ReconcileReport:
-    """Counts and family ids only: never a key id or a KVS name."""
+    """Counts and family ids only: never a key id or a KVS name.
+
+    orphans: `k-<hash>` names no family records. foreign: `k-` names that are not a hash; they are
+    never touched. stale: ids a family tracks that nothing refers to (a dead abort or discard).
+    missing_families: families tracking a current, previous or pending id the KVS lacks."""
 
     orphans: int = 0
+    foreign: int = 0
+    stale: int = 0
+    stale_families: list[str] = field(default_factory=list)
     missing_families: list[str] = field(default_factory=list)
     pending_families: list[str] = field(default_factory=list)
     deleted: int = 0
+    stale_cleaned: int = 0
+    failed: int = 0
 
     @property
     def clean(self) -> bool:
-        return self.orphans == 0 and not self.missing_families
+        return not (
+            self.orphans
+            or self.foreign
+            or self.stale
+            or self.missing_families
+            or self.pending_families
+        )
 
 
 @dataclass(frozen=True)
@@ -306,20 +328,31 @@ class StatusReport:
 
     @property
     def ok(self) -> bool:
-        """Every device of a keyed family has its family's current key, and reconcile is clean.
-        A family still on the shared key is reported, not failed: it is simply not migrated."""
+        """Every device of a keyed family has its family's current key, no issue is pending, no
+        family is stuck without a key, and reconcile is clean. A family still on the shared key is
+        reported, not failed: it is simply not migrated."""
         behind = any(
             d.has != "current" for f in self.families if f.state == "keyed" for d in f.devices
         )
-        return not behind and (self.reconcile is None or self.reconcile.clean)
+        stuck = any(
+            f.issue_in_progress or f.state in ("busy", "awaiting-key") for f in self.families
+        )
+        return not behind and not stuck and (self.reconcile is None or self.reconcile.clean)
 
 
-def _state(item: dict[str, Any]) -> str:
-    if item.get("state") == "disabled":
+def _state(svc: Services, family_id: str, item: dict[str, Any]) -> str:
+    """The label for what `current()` would do, so status never disagrees with the Lambda."""
+    try:
+        key = svc.keys.current(family_id)
+    except KeyDisabledError:
         return "disabled"
-    if item.get("state") == "active" and "keyId" in item:
-        return "keyed"
-    return "awaiting-key" if item.get("keyedAtCreation") is True else "legacy"
+    except NoKeyError:
+        return "legacy"  # no shared key configured here, and none needed to say so
+    except KeyBusyError:
+        created_keyed = item.get("keyedAtCreation") is True
+        plain = "state" not in item and "keyId" not in item
+        return "awaiting-key" if created_keyed and plain else "busy"
+    return "legacy" if key.legacy else "keyed"
 
 
 def _has(markers: DeviceMarkers, item: dict[str, Any]) -> str:
@@ -341,7 +374,7 @@ def _family_status(svc: Services, family_id: str) -> FamilyStatus:
     ]
     return FamilyStatus(
         family_id=family_id,
-        state=_state(item),
+        state=_state(svc, family_id, item),
         issue_in_progress="pendingKeyId" in item,
         live_ids=len(item.get("liveKeyIds", ())),
         devices=devices,
@@ -363,49 +396,98 @@ def _created(meta: dict[str, Any]) -> tuple[int, str]:
     return int(meta.get("createdAt", 0)), str(meta["pk"])
 
 
-def reconcile(svc: Services, *, delete_orphans: bool = False) -> ReconcileReport:
+def reconcile(
+    svc: Services, *, delete_orphans: bool = False, clean_stale: bool = False
+) -> ReconcileReport:
     """Compare the KVS with what families record. KVS names are read FIRST and the strongly
     consistent scan of `liveKeyIds` SECOND: a name present at the first read was put after its id
     was recorded, so the later scan must see that id. The reverse order could call a fresh issue
-    an orphan."""
+    an orphan. The report is of what was found; the counts of deletions say what was done."""
     names = svc.edge.names()
     items = _scan(svc, Attr("sk").eq("AUDIOKEY"))
     recorded: dict[str, str] = {}  # key id -> family id
+    referenced: dict[str, str] = {}  # current, previous or pending ids -> family id
     pending: list[str] = []
     for item in items:
         fid = str(item["pk"]).removeprefix("FAMILY#")
         for kid in item.get("liveKeyIds", ()):
             recorded[str(kid)] = fid
+        for attr in ("keyId", "previousKeyId", "pendingKeyId"):
+            if item.get(attr):
+                referenced[str(item[attr])] = fid
         if "pendingKeyId" in item:
             pending.append(fid)
-    orphans = {n for n in names if n.removeprefix("k-") not in recorded}
-    missing = sorted({fid for kid, fid in recorded.items() if kvs_name(kid) not in names})
-    deleted = 0
-    if delete_orphans:
+    family_names = {n for n in names if is_family_name(n)}
+    foreign = len(names) - len(family_names)
+    orphans = {n for n in family_names if n.removeprefix("k-") not in recorded}
+    stale = sorted((fid, kid) for kid, fid in recorded.items() if kid not in referenced)
+    missing = sorted(
+        {fid for kid, fid in recorded.items() if kid in referenced and kvs_name(kid) not in names}
+    )
+    deleted = cleaned = failed = 0
+    if delete_orphans or clean_stale:
         if pending:
             raise KeyAdminError(
-                f"refusing to delete orphans while {len(pending)} family(ies) have a key pending: "
+                f"refusing to delete while {len(pending)} family(ies) have a key pending: "
                 "finish or abort those first"
             )
-        deleted = delete_orphan_names(svc, orphans)
+        if delete_orphans:
+            deleted, bad = delete_orphan_names(svc, orphans)
+            failed += bad
+        if clean_stale:
+            cleaned, bad = clean_stale_ids(svc, stale)
+            failed += bad
     return ReconcileReport(
         orphans=len(orphans),
+        foreign=foreign,
+        stale=len(stale),
+        stale_families=sorted({fid for fid, _ in stale}),
         missing_families=missing,
         pending_families=sorted(pending),
         deleted=deleted,
+        stale_cleaned=cleaned,
+        failed=failed,
     )
 
 
-def delete_orphan_names(svc: Services, names: set[str]) -> int:
-    """Delete KVS names that no family records. Before each delete a strongly consistent scan
-    confirms that still holds; a name recorded since the report is skipped."""
-    deleted = 0
-    for name in sorted(names):
+def delete_orphan_names(svc: Services, names: set[str]) -> tuple[int, int]:
+    """Delete KVS names that no family records: (deleted, failed). Before each delete a strongly
+    consistent scan confirms that still holds; a name recorded since the report is skipped. A
+    failed delete is counted and the rest go on. Only hashed family names are ever deleted."""
+    deleted = failed = 0
+    for name in sorted(n for n in names if is_family_name(n)):
         if _scan(svc, Attr("liveKeyIds").contains(name.removeprefix("k-"))):
             continue
-        svc.edge.delete(name)
-        deleted += 1
-    return deleted
+        try:
+            svc.edge.delete(name)
+        except EdgeKeyError:
+            failed += 1
+        else:
+            deleted += 1
+    return deleted, failed
+
+
+def clean_stale_ids(svc: Services, stale: list[tuple[str, str]]) -> tuple[int, int]:
+    """Delete the KVS name of each stale (family, id), then forget the id: (cleaned, failed). Each
+    is re-checked with a strongly consistent read first: an id that is now current, previous or
+    pending is never touched. A failed delete leaves the id tracked."""
+    cleaned = failed = 0
+    for fid, kid in stale:
+        item = svc.keys.item(fid)
+        if kid not in item.get("liveKeyIds", ()) or kid in (
+            item.get("keyId"),
+            item.get("previousKeyId"),
+            item.get("pendingKeyId"),
+        ):
+            continue
+        try:
+            svc.edge.delete(kvs_name(kid))
+        except EdgeKeyError:
+            failed += 1
+            continue
+        svc.keys.forget(fid, kid)
+        cleaned += 1
+    return cleaned, failed
 
 
 __all__ = [
@@ -415,6 +497,7 @@ __all__ = [
     "Services",
     "StatusReport",
     "abort",
+    "clean_stale_ids",
     "create_family",
     "delete_orphan_names",
     "issue",

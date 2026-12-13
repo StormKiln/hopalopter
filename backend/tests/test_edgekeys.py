@@ -234,3 +234,131 @@ def test_local_edge_keys_is_a_no_op() -> None:
     local.put(NAME_A)
     local.delete(NAME_A)
     assert local.names() == set() and local.reconcilable is False
+
+
+# the real botocore clients, stubbed: no network, fake credentials --------------------------
+
+SHAPE_ARN = "arn:aws:cloudfront::000000000000:key-value-store/00000000-0000-0000-0000-000000000000"
+
+
+def _real_clients() -> tuple[Any, Any, Any, Any]:
+    import boto3
+    from botocore.stub import Stubber
+
+    kw: dict[str, Any] = {
+        "region_name": "us-east-1",
+        "aws_access_key_id": "testing",
+        "aws_secret_access_key": "testing",
+    }
+    kvs = boto3.client("cloudfront-keyvaluestore", **kw)
+    cf = boto3.client("cloudfront", **kw)
+    return kvs, cf, Stubber(kvs), Stubber(cf)
+
+
+def _describe_store(cf_stub: Any) -> None:
+    from datetime import UTC, datetime
+
+    store = {
+        "Name": "mwp-audio-keys",
+        "Id": "00000000-0000-0000-0000-000000000000",
+        "Comment": "",
+        "ARN": SHAPE_ARN,
+        "Status": "READY",
+        "LastModifiedTime": datetime(2026, 1, 1, tzinfo=UTC),
+    }
+    cf_stub.add_response(
+        "describe_key_value_store",
+        {"KeyValueStore": store, "ETag": "ETAG"},
+        {"Name": "mwp-audio-keys"},
+    )
+
+
+def _describe_kvs(stub: Any, etag: str) -> None:
+    from datetime import UTC, datetime
+
+    stub.add_response(
+        "describe_key_value_store",
+        {
+            "ItemCount": 1,
+            "TotalSizeInBytes": 10,
+            "KvsARN": SHAPE_ARN,
+            "Created": datetime(2026, 1, 1, tzinfo=UTC),
+            "ETag": etag,
+            "LastModified": datetime(2026, 1, 1, tzinfo=UTC),
+            "Status": "READY",
+        },
+        {"KvsARN": SHAPE_ARN},
+    )
+
+
+def test_put_with_a_conflict_retry_on_the_real_client_shapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("mwp.edgekeys.time.sleep", lambda _s: None)
+    kvs, cf, kvs_stub, cf_stub = _real_clients()
+    _describe_store(cf_stub)
+    _describe_kvs(kvs_stub, "e1")
+    kvs_stub.add_client_error(
+        "put_key", service_error_code="ConflictException", http_status_code=409
+    )
+    _describe_kvs(kvs_stub, "e2")  # a fresh ETag for the retry
+    kvs_stub.add_response(
+        "put_key",
+        {"ItemCount": 2, "TotalSizeInBytes": 20, "ETag": "e3"},
+        {"Key": NAME_A, "Value": "1", "KvsARN": SHAPE_ARN, "IfMatch": "e2"},
+    )
+    with cf_stub, kvs_stub:
+        KvsEdgeKeys(kvs, cf).put(NAME_A)
+        kvs_stub.assert_no_pending_responses()
+
+
+def test_delete_of_a_missing_key_on_the_real_client_is_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kvs, cf, kvs_stub, cf_stub = _real_clients()
+    _describe_store(cf_stub)
+    _describe_kvs(kvs_stub, "e1")
+    kvs_stub.add_client_error(
+        "delete_key", service_error_code="ResourceNotFoundException", http_status_code=404
+    )
+    with cf_stub, kvs_stub:
+        KvsEdgeKeys(kvs, cf).delete(NAME_A)  # modelled error subclass, treated as success
+        kvs_stub.assert_no_pending_responses()
+
+
+def test_list_keys_pages_on_the_real_client_and_keeps_only_family_names() -> None:
+    kvs, cf, kvs_stub, cf_stub = _real_clients()
+    _describe_store(cf_stub)
+    kvs_stub.add_response(
+        "list_keys",
+        {
+            "Items": [{"Key": "audio-key", "Value": "x"}, {"Key": NAME_A, "Value": "1"}],
+            "NextToken": "page2",
+        },
+        {"KvsARN": SHAPE_ARN},
+    )
+    kvs_stub.add_response(
+        "list_keys",
+        {"Items": [{"Key": NAME_B, "Value": "1"}]},
+        {"KvsARN": SHAPE_ARN, "NextToken": "page2"},
+    )
+    with cf_stub, kvs_stub:
+        assert KvsEdgeKeys(kvs, cf).names() == {NAME_A, NAME_B}
+        kvs_stub.assert_no_pending_responses()
+
+
+def test_modelled_errors_are_named_by_class_and_never_carry_the_message() -> None:
+    kvs, cf, kvs_stub, cf_stub = _real_clients()
+    _describe_store(cf_stub)
+    _describe_kvs(kvs_stub, "e1")
+    kvs_stub.add_client_error(
+        "put_key",
+        service_error_code="AccessDeniedException",
+        service_message=f"not allowed on {SHAPE_ARN} for account 999988887777",
+        http_status_code=403,
+    )
+    with cf_stub, kvs_stub, pytest.raises(EdgeKeyError) as e:
+        KvsEdgeKeys(kvs, cf).put(NAME_A)
+    text = f"{e.value} {e.value!r}"
+    assert "AccessDeniedException" in text  # the modelled subclass, named once
+    assert "999988887777" not in text and "arn:" not in text and e.value.__cause__ is None

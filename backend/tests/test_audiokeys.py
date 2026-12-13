@@ -538,16 +538,80 @@ def test_promote_is_bound_to_the_key_it_read(table: Any, keys: FamilyKeys) -> No
     assert audiokey(table)["pendingKeyId"] == NEW_ID
 
 
+def abort(keys: FamilyKeys, kid: str = NEW_ID) -> None:
+    """The two DynamoDB halves of ABORT, with the KVS delete between them left to the caller."""
+    keys.claim_pending(FID, kid)
+    keys.finish_abort(FID, kid)
+
+
+def test_claim_removes_only_the_pending_fields_and_keeps_the_id_tracked(
+    table: Any, keys: FamilyKeys
+) -> None:
+    put_audiokey(table, **active(), liveKeyIds={OLD_ID})
+    keys.begin_issue(FID, NEW_KEY, NOW)
+    keys.claim_pending(FID, NEW_ID)
+    item = audiokey(table)
+    assert "pendingKey" not in item and "pendingKeyId" not in item
+    assert item["liveKeyIds"] == {OLD_ID, NEW_ID}  # tracked until its name is deleted
+
+
+def test_a_promote_attempted_after_the_claim_fails(table: Any, keys: FamilyKeys) -> None:
+    """M1: once ABORT has claimed the pending key, a racing issue cannot promote its id."""
+    from mwp.audiokeys import KeyStateChangedError
+
+    keys.begin_issue(FID, NEW_KEY, NOW)
+    keys.claim_pending(FID, NEW_ID)
+    with pytest.raises(KeyStateChangedError):
+        keys.promote(FID, NEW_ID, NOW)
+    assert "keyId" not in audiokey(table) and keys.current(FID).legacy is True
+
+
+def test_a_second_claim_fails(table: Any, keys: FamilyKeys) -> None:
+    from mwp.audiokeys import KeyStateChangedError
+
+    keys.begin_issue(FID, NEW_KEY, NOW)
+    keys.claim_pending(FID, NEW_ID)
+    with pytest.raises(KeyStateChangedError):
+        keys.claim_pending(FID, NEW_ID)
+
+
+def test_a_stop_after_the_claim_leaves_a_tracked_id_and_a_usable_family(
+    table: Any, keys: FamilyKeys
+) -> None:
+    keys.begin_issue(FID, NEW_KEY, NOW)
+    keys.claim_pending(FID, NEW_ID)  # the process dies here
+    item = audiokey(table)
+    assert item["liveKeyIds"] == {NEW_ID} and keys.current(FID).legacy is True
+    keys.begin_issue(FID, "z" * 43, NOW)  # a new issue is not blocked by the dead id
+
+
+def test_a_stop_between_forget_and_the_item_delete_leaves_a_harmless_legacy_item(
+    table: Any, keys: FamilyKeys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keys.begin_issue(FID, NEW_KEY, NOW)
+    keys.claim_pending(FID, NEW_ID)
+
+    def die(**_: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(table, "delete_item", die)
+    with pytest.raises(KeyboardInterrupt):
+        keys.finish_abort(FID, NEW_ID)
+    item = audiokey(table)
+    assert "liveKeyIds" not in item and item["keyedAtCreation"] is False
+    assert keys.current(FID).legacy is True
+
+
 def test_abort_removes_the_item_step_one_created(table: Any, keys: FamilyKeys) -> None:
     keys.begin_issue(FID, NEW_KEY, NOW)
-    keys.abort_issue(FID, NEW_ID)
+    abort(keys)
     assert audiokey(table) == {}  # the legacy family is back to having no AUDIOKEY item
 
 
 def test_abort_keeps_a_keyed_at_creation_item(table: Any, keys: FamilyKeys) -> None:
     put_audiokey(table, keyedAtCreation=True, createdAt=1, updatedAt=1)
     keys.begin_issue(FID, NEW_KEY, NOW)
-    keys.abort_issue(FID, NEW_ID)
+    abort(keys)
     item = audiokey(table)
     assert item["keyedAtCreation"] is True and "pendingKeyId" not in item
     assert "liveKeyIds" not in item
@@ -556,7 +620,7 @@ def test_abort_keeps_a_keyed_at_creation_item(table: Any, keys: FamilyKeys) -> N
 def test_abort_leaves_an_active_family_on_its_current_key(table: Any, keys: FamilyKeys) -> None:
     put_audiokey(table, **active(), liveKeyIds={OLD_ID})
     keys.begin_issue(FID, NEW_KEY, NOW)
-    keys.abort_issue(FID, NEW_ID)
+    abort(keys)
     item = audiokey(table)
     assert (item["state"], item["keyId"]) == ("active", OLD_ID)
     assert item["liveKeyIds"] == {OLD_ID} and "pendingKey" not in item
@@ -566,7 +630,7 @@ def test_abort_keeps_a_legacy_item_that_has_other_live_ids(table: Any, keys: Fam
     """Only the exact step-one shape is deleted: another tracked id keeps the item."""
     put_audiokey(table, keyedAtCreation=False, liveKeyIds={"e" * 64})
     keys.begin_issue(FID, NEW_KEY, NOW)
-    keys.abort_issue(FID, NEW_ID)
+    abort(keys)
     assert audiokey(table)["liveKeyIds"] == {"e" * 64}
 
 
@@ -575,7 +639,7 @@ def test_abort_refuses_when_our_id_is_not_pending(table: Any, keys: FamilyKeys) 
 
     put_audiokey(table, **active(), liveKeyIds={OLD_ID})
     with pytest.raises(KeyStateChangedError):
-        keys.abort_issue(FID, NEW_ID)
+        keys.claim_pending(FID, NEW_ID)
     assert audiokey(table)["liveKeyIds"] == {OLD_ID}
 
 
@@ -614,9 +678,13 @@ WRITES: dict[str, tuple[dict[str, Any], Any]] = {
         {"keyedAtCreation": False, "pendingKey": NEW_KEY, "pendingKeyId": NEW_ID},
         lambda k: k.promote(FID, NEW_ID, NOW),
     ),
-    "abort_issue": (
+    "claim_pending": (
         {"keyedAtCreation": True, "pendingKey": NEW_KEY, "pendingKeyId": NEW_ID},
-        lambda k: k.abort_issue(FID, NEW_ID),
+        lambda k: k.claim_pending(FID, NEW_ID),
+    ),
+    "finish_abort": (
+        {"keyedAtCreation": True, "liveKeyIds": {NEW_ID}},
+        lambda k: k.finish_abort(FID, NEW_ID),
     ),
     "forget": ({"keyedAtCreation": True, "liveKeyIds": {NEW_ID}}, lambda k: k.forget(FID, NEW_ID)),
     "retire_previous": (
@@ -666,5 +734,5 @@ def test_abort_retries_a_conflict_on_its_final_delete_too(
         return real(**kw)
 
     table.delete_item = flaky
-    keys.abort_issue(FID, NEW_ID)
+    abort(keys)
     assert len(calls) == 3 and audiokey(table) == {}

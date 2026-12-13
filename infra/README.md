@@ -116,24 +116,34 @@ under `infra/`. Single `aws_cloudfrontkeyvaluestore_key` resources are fine.
 
 ### Issuing and rotating a family's key
 
-The admin CLI is the only writer of the key store. It needs the operator's AWS profile with
-`cloudfront-keyvaluestore:{DescribeKeyValueStore,PutKey,DeleteKey,ListKeys}` on the serving store
-(and `cloudfront:DescribeKeyValueStore` and `cloudfront:ListDistributions`, to find the store and
-the distribution by name), and `awscrt` (a dev dependency: `make backend-sync`). The Lambda has no
-rights on the store and its zip does not contain `awscrt`. Nothing below prints a key, key id,
-store name, host or ARN: only family ids, device ids, counts and statuses.
+The admin CLI is the only writer of the key store. It needs the operator's AWS profile with:
+
+- `cloudfront-keyvaluestore:{DescribeKeyValueStore,PutKey,DeleteKey,ListKeys}` on the serving store;
+- `cloudfront:DescribeKeyValueStore` and `cloudfront:ListDistributions`, to find the store and the
+  distribution by name;
+- `dynamodb:{GetItem,Query,Scan,PutItem,UpdateItem,DeleteItem}` on the sync table. `family-create`
+  writes META and AUDIOKEY with one `TransactWriteItems`; IAM has no separate action for it, it is
+  authorised by the `PutItem` on each item it writes (inferred from the DynamoDB documentation, not
+  tested against real IAM);
+- `awscrt` (a dev dependency: `make backend-sync`), because the key store needs SigV4A.
+
+The Lambda has no rights on the store and its zip does not contain `awscrt`. Nothing below prints a
+key, key id, store name, host or ARN: only family ids, device ids, counts and statuses. An AWS error
+is reported as its class and error code only, because its message can carry an account id or a role
+ARN.
 
 | Command | Does |
 |---|---|
 | `AWS_PROFILE=<p> make family-audio-key FAMILY=<id>` | Issues the family's key, or rotates it. Records the intent in DynamoDB, puts `k-<hash>` in the store, polls the CDN with the new key until it answers 200 (up to 10 minutes), waits `SETTLE` seconds (default 60) for the other edges if the family has devices, then promotes. Devices take the key on their next sync. |
-| `... FAMILY=<id> RESUME=1` / `ABORT=1` | Finish or undo an interrupted issue. The family keeps being served what it was served before, either way. |
-| `make family-audio-status [FAMILY=<id>]` | Per family: state and tracked ids. Per device: which key it has (`current`, `previous`, `legacy` or `none`, where a key counts only after a later sync). Then the reconcile check. Exits non-zero if a device of a keyed family lacks its current key, or reconcile finds anything. |
-| `make family-audio-reconcile [DELETE_ORPHANS=1]` | Names in the store that no family records (orphans), and recorded ids missing from it. `DELETE_ORPHANS=1` removes orphans; refused while any issue is pending. |
+| `... FAMILY=<id> RESUME=1` / `ABORT=1` | Finish or undo an interrupted issue. The family keeps being served what it was served before, either way. **Never run `ABORT=1` while another issue or `RESUME` run for that family may still be alive** (another terminal, a laptop that went to sleep): ABORT claims the pending key in DynamoDB first, so the other run's promote fails and it deletes its own name, but two operators on one family is still a mistake. Only `=1` turns these on. |
+| `make family-audio-status [FAMILY=<id>]` | Per family: state and tracked ids. Per device: which key it has (`current`, `previous`, `legacy` or `none`, where a key counts only after a later sync). Then the reconcile check. Exits non-zero while an issue is pending, if a family has no live key where it should, if a device of a keyed family lacks its current key, or if reconcile finds anything. |
+| `make family-audio-reconcile [DELETE_ORPHANS=1] [CLEAN_STALE=1]` | Reports: **orphans** (hashed names no family records), **foreign** (`k-` names that are not a hash: never deleted, inspect by hand), **stale** (ids a family tracks that nothing refers to: what is left after an interrupted ABORT or a discarded issue) and **missing** (a current, previous or pending id absent from the store). `DELETE_ORPHANS=1` removes orphans; `CLEAN_STALE=1` deletes the stale ids' names and then forgets them. Each is re-checked with a consistent read first, a failed delete is counted and the rest go on, and both are refused while any issue is pending. Exit is non-zero unless the store is clean afterwards. |
 | `make family-audio-retire-previous FAMILY=<id>` | After a rotation, once every device has the new key: deletes the previous key from the store. A second rotation is refused until this has run. |
 
 `make family-create` now makes the family and issues its key before it prints a pairing code, so a
-new family never holds the shared key. If it stops part way it says so and names the `RESUME=1`
-command. **The first key issued for any family is the point of no return for rolling back the
+new family never holds the shared key. It prints the family id to stderr as soon as the family
+exists; if it stops part way it says so and names the `RESUME=1` command. `make family-pair-code`
+refuses a family that has no live key yet, with the same advice. **The first key issued for any family is the point of no return for rolling back the
 viewer function and the Lambda read path** (see "Rolling back" below).
 
 `make family-audio-key-local` and `family-audio-status-local` do the same against the local

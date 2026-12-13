@@ -38,8 +38,13 @@ class EdgeKeys(Protocol):
     def names(self) -> set[str]: ...
 
 
+def is_family_name(name: str) -> bool:
+    """`k-` plus 64 lowercase hex: the only names this CLI writes or deletes."""
+    return _NAME_RE.fullmatch(name) is not None
+
+
 def _family_name(name: str) -> str:
-    if not _NAME_RE.fullmatch(name):
+    if not is_family_name(name):
         raise ValueError("not a hashed family name")
     return name
 
@@ -55,10 +60,15 @@ def _is_conflict(e: Exception) -> bool:
     return _code(e) in _CONFLICT_CODES or status == 412
 
 
+def error_summary(e: BaseException) -> str:
+    """The exception class and, for an AWS error, its code: never the message, which can carry an
+    account id or a role ARN. A modelled error class is named by its code already."""
+    name, code = type(e).__name__, _code(e) if isinstance(e, Exception) else ""
+    return name if not code or code == name else f"{name} ({code})"
+
+
 def _fail(op: str, e: Exception) -> EdgeKeyError:
-    code = _code(e)
-    detail = f"{type(e).__name__} ({code})" if code else type(e).__name__
-    return EdgeKeyError(f"{op} failed: {detail}")
+    return EdgeKeyError(f"{op} failed: {error_summary(e)}")
 
 
 class KvsEdgeKeys:
@@ -161,6 +171,7 @@ class FakeEdgeKeys:
         self.fail_on: dict[str, Exception] = {}
 
     def put(self, name: str) -> None:
+        _family_name(name)
         if (e := self.fail_on.get("put")) is not None:
             raise e
         self.calls.append(("put", name))
@@ -168,7 +179,12 @@ class FakeEdgeKeys:
             self.on_put(name)
         self._names.add(name)
 
+    def put_raw(self, name: str) -> None:
+        """Add a name without the writer's validation (a name someone else put in the store)."""
+        self._names.add(name)
+
     def delete(self, name: str) -> None:
+        _family_name(name)
         if (e := self.fail_on.get("delete")) is not None:
             raise e
         self.calls.append(("delete", name))
