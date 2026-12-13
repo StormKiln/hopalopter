@@ -781,3 +781,21 @@ def test_a_marker_write_failure_still_returns_200_with_the_key(
     assert (status, body["audioKey"], body["applied"]) == (200, AUDIO_KEY, 1)
     for secret in (a["familyId"], a["deviceId"], a["token"], AUDIO_KEY):
         assert secret not in caplog.text
+
+
+def test_sync_for_a_keyed_at_creation_family_with_only_pending_fields_is_503(env: Any) -> None:
+    a = pair(env)
+    _audiokey(env, a["familyId"], keyedAtCreation=True, pendingKey="p" * 43, pendingKeyId="a" * 64)
+    assert call("/sync", SYNC, token=a["token"]) == (503, {"error": "busy"})
+
+
+def test_a_missing_audio_key_param_is_logged_once_without_a_value(
+    env: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("AUDIO_KEY_PARAM")
+    h._reset_deps()
+    with caplog.at_level(logging.WARNING):
+        h._deps()
+        h._deps()
+    assert caplog.text.count("AUDIO_KEY_PARAM") == 1
+    assert "/mwp/audio-key" not in caplog.text

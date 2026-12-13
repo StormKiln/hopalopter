@@ -78,7 +78,10 @@ def _deps() -> _Deps:
     global _cached_deps
     if _cached_deps is None:
         table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
-        _cached_deps = _Deps(table, os.environ.get("AUDIO_KEY_PARAM", ""))
+        param = os.environ.get("AUDIO_KEY_PARAM", "")
+        if not param:
+            log.warning("AUDIO_KEY_PARAM is not set: the shared audio key is treated as retired")
+        _cached_deps = _Deps(table, param)
     return _cached_deps
 
 

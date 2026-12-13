@@ -2,7 +2,10 @@
 
 Item `pk FAMILY#{fid}  sk AUDIOKEY` (no `seq`, so it stays out of the change feed). This module
 is the read side. Attributes it reads: `state` (absent until the first promote, then `active`; or
-`disabled`), `keyId` and `audioKey` (the current key), `keyedAtCreation`. Pending fields from an
+`disabled`), `keyId` and `audioKey` (the current key), `keyedAtCreation`. `current()` and the
+redeem condition share one predicate: a family key needs `state = active` and a `keyId`; the legacy
+key needs no state, no `keyId` and a `keyedAtCreation` that is absent or false; `disabled` is
+disabled; every other shape is busy. Pending fields from an
 issue in progress are never read here: they never change what a family is served.
 
 A family with no current key is served the shared legacy key, unless it was created keyed, so the
@@ -14,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -47,7 +50,7 @@ class NoKeyError(RuntimeError):
 
 @dataclass(frozen=True)
 class FamilyKey:
-    key: str
+    key: str = field(repr=False)
     key_id: str
     legacy: bool
 
@@ -94,13 +97,21 @@ class FamilyKeys:
         item = self._table.get_item(
             Key={"pk": f"FAMILY#{family_id}", "sk": "AUDIOKEY"}, ConsistentRead=True
         ).get("Item")
-        if item is not None:
-            if item.get("state") == "disabled":
-                raise KeyDisabledError
-            if item.get("keyId"):
-                return FamilyKey(str(item["audioKey"]), str(item["keyId"]), legacy=False)
-            if item.get("keyedAtCreation") is True:
-                raise KeyBusyError
+        item = item or {}
+        state = item.get("state")
+        if state == "disabled":
+            raise KeyDisabledError
+        if state == "active" and item.get("keyId"):
+            return FamilyKey(str(item["audioKey"]), str(item["keyId"]), legacy=False)
+        # The legacy shape: no state, no current key, not created keyed. It is the exact shape
+        # `audiokey_condition` accepts for the legacy key. Anything else is mid-change or
+        # off-design, and answers busy rather than guessing.
+        if (
+            state is not None
+            or item.get("keyId")
+            or item.get("keyedAtCreation", False) is not False
+        ):
+            raise KeyBusyError
         if self._legacy is None:
             raise NoKeyError
         legacy = self._legacy()

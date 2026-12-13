@@ -23,7 +23,7 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -76,9 +76,9 @@ class Device:
 @dataclass(frozen=True)
 class Pairing:
     device_id: str
-    token: str
+    token: str = field(repr=False)
     family_id: str
-    audio_key: str
+    audio_key: str = field(repr=False)
 
 
 def _hash_token(token: str) -> str:
@@ -253,7 +253,9 @@ class Auth:
         for _ in range(2):
             try:
                 key = self._read_key(family_id)
-            except AuthError:
+            except AuthError as e:
+                if e.code == "busy" and self._is_spent(item):
+                    raise AuthError("invalid_code") from e  # a dead code is never "busy"
                 raise
             except Exception:
                 # An SSM or DynamoDB error before the transaction is not the caller's fault.
@@ -265,6 +267,9 @@ class Auth:
             except ClientError as e:
                 self._raise_unless_retryable(e)
         raise AuthError("busy")
+
+    def _is_spent(self, pair_item: dict[str, Any]) -> bool:
+        return bool(pair_item.get("used")) or int(pair_item["expiresAtMs"]) <= self._clock()
 
     def _read_key(self, family_id: str) -> FamilyKey:
         try:

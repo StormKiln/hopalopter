@@ -786,3 +786,147 @@ def test_disabled_family_keeps_its_rate_slot(auth: Auth, table: Any) -> None:
     with pytest.raises(AuthError):
         auth.redeem(code, "a", "1.2.3.4")
     assert _fails(table, f"RATE#redeem#{auth._clock() // TEN_MIN_MS}") == 1
+
+
+# Conditions that pin the one predicate; rate slots; spent codes --------------------------------
+
+P = {"pendingKey": "p" * 43, "pendingKeyId": "a" * 64}
+
+
+def _seed_fails(table: Any, auth: Auth, ip: str = "1.2.3.4", n: int = 3) -> list[str]:
+    window = auth._clock() // TEN_MIN_MS
+    pks = [f"RATE#redeem-ip#{ip}#{window}", f"RATE#redeem#{window}"]
+    for pk in pks:
+        table.put_item(Item={"pk": pk, "sk": "RATE", "fails": n, "ttl": 2_000_000_000})
+    return pks
+
+
+def test_legacy_read_then_state_without_keyid_appears_is_busy_not_legacy(
+    auth: Auth, table: Any
+) -> None:
+    fid = auth.create_family()
+    code = _code(auth, fid)
+    calls = _race(table, lambda: _audiokey(table, fid, state="active", audioKey=FAMILY_KEY))
+    with pytest.raises(AuthError) as e:
+        auth.redeem(code, "a", "1.2.3.4")
+    assert e.value.code == "busy" and len(calls) == 1
+    assert table.get_item(Key={"pk": f"PAIR#{code}", "sk": "PAIR"})["Item"]["used"] is False
+
+
+def test_family_key_read_then_keyid_without_state_appears_is_busy(auth: Auth, table: Any) -> None:
+    fid = auth.create_family()
+    _audiokey(table, fid, **_active())
+    code = _code(auth, fid)
+    calls = _race(
+        table,
+        lambda: table.put_item(
+            Item={
+                "pk": f"FAMILY#{fid}",
+                "sk": "AUDIOKEY",
+                "audioKey": FAMILY_KEY,
+                "keyId": key_id(FAMILY_KEY),
+            }
+        ),
+    )
+    with pytest.raises(AuthError) as e:
+        auth.redeem(code, "a", "1.2.3.4")
+    assert e.value.code == "busy" and len(calls) == 1
+
+
+def test_legacy_read_then_pending_state_appears_is_busy(auth: Auth, table: Any) -> None:
+    fid = auth.create_family()
+    code = _code(auth, fid)
+    _race(table, lambda: _audiokey(table, fid, state="pending", **P))
+    with pytest.raises(AuthError) as e:
+        auth.redeem(code, "a", "1.2.3.4")
+    assert e.value.code == "busy"
+
+
+def test_keyed_at_creation_with_only_pending_fields_is_busy_on_redeem(
+    auth: Auth, table: Any
+) -> None:
+    fid = auth.create_family()
+    _audiokey(table, fid, keyedAtCreation=True, **P)
+    code = _code(auth, fid)
+    with pytest.raises(AuthError) as e:
+        auth.redeem(code, "a", "1.2.3.4")
+    assert e.value.code == "busy"
+
+
+def test_legacy_read_then_keyed_flag_true_appears_is_busy(auth: Auth, table: Any) -> None:
+    fid = auth.create_family()
+    code = _code(auth, fid)
+    _race(table, lambda: _audiokey(table, fid, keyedAtCreation=True, **P))
+    with pytest.raises(AuthError) as e:
+        auth.redeem(code, "a", "1.2.3.4")
+    assert e.value.code == "busy"
+
+
+def test_busy_redeem_refunds_exactly_once(auth: Auth, table: Any) -> None:
+    fid = auth.create_family()
+    _audiokey(table, fid, keyedAtCreation=True)
+    code = _code(auth, fid)
+    pks = _seed_fails(table, auth)
+    with pytest.raises(AuthError) as e:
+        auth.redeem(code, "a", "1.2.3.4")
+    assert e.value.code == "busy"
+    assert [_fails(table, pk) for pk in pks] == [3, 3]
+
+
+def test_key_read_failure_refunds_exactly_once(auth: Auth, table: Any) -> None:
+    fid = auth.create_family()
+    code = _code(auth, fid)
+    pks = _seed_fails(table, auth)
+
+    def boom() -> str:
+        raise RuntimeError("ssm down")
+
+    broken = Auth(table, clock=auth._clock, keys=FamilyKeys(table, boom))
+    with pytest.raises(RuntimeError):
+        broken.redeem(code, "a", "1.2.3.4")
+    assert [_fails(table, pk) for pk in pks] == [3, 3]
+
+
+def test_stale_twice_busy_refunds_exactly_once(auth: Auth, table: Any) -> None:
+    fid = auth.create_family()
+    code = _code(auth, fid)
+    pks = _seed_fails(table, auth)
+    k2, k3 = "key-two-0123456789abcdefABCDEF", "key-three-0123456789abcdefABCDEF"
+    _race(
+        table,
+        lambda: _audiokey(table, fid, **_active(k2)),
+        lambda: _audiokey(table, fid, **_active(k3)),
+    )
+    with pytest.raises(AuthError):
+        auth.redeem(code, "a", "1.2.3.4")
+    assert [_fails(table, pk) for pk in pks] == [3, 3]
+
+
+def test_a_used_code_for_a_busy_family_is_invalid_code_not_busy(auth: Auth, table: Any) -> None:
+    fid = auth.create_family()
+    code = _code(auth, fid)
+    auth.redeem(code, "a", "1.2.3.4")
+    _audiokey(table, fid, keyedAtCreation=True)  # the family is now busy
+    pks = _seed_fails(table, auth)
+    with pytest.raises(AuthError) as e:
+        auth.redeem(code, "b", "1.2.3.4")
+    assert e.value.code == "invalid_code"
+    assert [_fails(table, pk) for pk in pks] == [4, 4]  # a failed attempt keeps its slot
+
+
+def test_an_expired_code_for_a_busy_family_is_invalid_code_not_busy(
+    auth: Auth, table: Any, clock: Clock
+) -> None:
+    fid = auth.create_family()
+    code = _code(auth, fid)
+    _audiokey(table, fid, keyedAtCreation=True)
+    clock.ms += TEN_MIN_MS
+    with pytest.raises(AuthError) as e:
+        auth.redeem(code, "a", "1.2.3.4")
+    assert e.value.code == "invalid_code"
+
+
+def test_pairing_repr_hides_the_token_and_key(auth: Auth) -> None:
+    fid = auth.create_family()
+    p = auth.redeem(_code(auth, fid), "a", "1.2.3.4")
+    assert p.token not in repr(p) and LEGACY_KEY not in repr(p)

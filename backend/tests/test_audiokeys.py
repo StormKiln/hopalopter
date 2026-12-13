@@ -266,3 +266,83 @@ def test_marker_does_not_recreate_a_deleted_device(table: Any, keys: FamilyKeys)
     key = FamilyKey(LEGACY, key_id(LEGACY), legacy=True)
     keys.mark_delivered(FID, DEV, DeviceMarkers(), key, 1000)
     assert "Item" not in table.get_item(Key={"pk": f"FAMILY#{FID}", "sk": f"DEVICE#{DEV}"})
+
+
+# One predicate: current() and the redeem ConditionChecks agree on every shape ----------------
+
+P = {"pendingKey": "p" * 43, "pendingKeyId": "a" * 64}
+KID = key_id(FAMILY_KEY)
+# (item attributes or None for no item, what current() must do)
+SHAPES: dict[str, tuple[dict[str, Any] | None, str]] = {
+    "no-item": (None, "legacy"),
+    "pending-only-flag-false": ({"keyedAtCreation": False, **P}, "legacy"),
+    "pending-only-flag-absent": (dict(P), "legacy"),
+    "flag-false-only": ({"keyedAtCreation": False}, "legacy"),
+    "flag-true-only": ({"keyedAtCreation": True}, "busy"),
+    "flag-true-pending-only": ({"keyedAtCreation": True, **P}, "busy"),
+    "active": (active(), "family"),
+    "active-with-pending-and-previous": (active(previousKeyId="b" * 64, **P), "family"),
+    "active-flag-true": (active(keyedAtCreation=True), "family"),
+    "disabled": ({**active(), "state": "disabled"}, "disabled"),
+    "disabled-no-key": ({"state": "disabled"}, "disabled"),
+    "state-active-no-keyid": ({"state": "active", "audioKey": FAMILY_KEY}, "busy"),
+    "keyid-no-state": ({"audioKey": FAMILY_KEY, "keyId": KID}, "busy"),
+    "state-pending": ({"state": "pending", **P}, "busy"),
+    "state-pending-with-key": ({**active(), "state": "pending"}, "busy"),
+    "state-unknown-no-key": ({"state": "weird"}, "busy"),
+}
+
+
+def outcome(keys: FamilyKeys, fid: str) -> str:
+    try:
+        return "legacy" if keys.current(fid).legacy else "family"
+    except KeyBusyError:
+        return "busy"
+    except KeyDisabledError:
+        return "disabled"
+
+
+def condition_passes(table: Any, keys: FamilyKeys, key: FamilyKey) -> bool:
+    """Run the redeem's AUDIOKEY ConditionCheck for `key` on its own."""
+    try:
+        table.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "ConditionCheck": {
+                        "TableName": table.name,
+                        "Key": {"pk": f"FAMILY#{FID}", "sk": "AUDIOKEY"},
+                        **keys.audiokey_condition(key),
+                    }
+                }
+            ]
+        )
+    except ClientError as e:
+        assert e.response["Error"]["Code"] == "TransactionCanceledException"
+        return False
+    return True
+
+
+@pytest.mark.parametrize("name", SHAPES)
+def test_current_and_the_redeem_condition_agree_on_every_shape(
+    table: Any, keys: FamilyKeys, name: str
+) -> None:
+    attrs, expected = SHAPES[name]
+    if attrs is not None:
+        put_audiokey(table, **attrs)
+    assert outcome(keys, FID) == expected
+    legacy_key = FamilyKey(LEGACY, key_id(LEGACY), legacy=True)
+    family_key = FamilyKey(FAMILY_KEY, KID, legacy=False)
+    # the legacy condition holds exactly when current() serves the legacy key, the family
+    # condition exactly when it serves this family key
+    assert condition_passes(table, keys, legacy_key) == (expected == "legacy")
+    assert condition_passes(table, keys, family_key) == (expected == "family")
+
+
+def test_family_condition_is_bound_to_the_key_id(table: Any, keys: FamilyKeys) -> None:
+    put_audiokey(table, **active())
+    other = FamilyKey("x" * 40, key_id("x" * 40), legacy=False)
+    assert condition_passes(table, keys, other) is False
+
+
+def test_repr_hides_the_key() -> None:
+    assert FAMILY_KEY not in repr(FamilyKey(FAMILY_KEY, KID, legacy=False))
