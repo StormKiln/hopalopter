@@ -1,6 +1,6 @@
 # Family invites (#134) and per-family audio keys (#135): design
 
-Status: draft, revision 2 (review findings H1, M1-M3, L1-L5 and N1-N5 folded in; see "Revision 2 changes" at the end) · 2026-12-13 · Part of epic #133
+Status: draft, revision 3 (two rounds of review folded in; see "Revision 2 changes" and "Revision 3 changes" at the end) · 2026-12-13 · Part of epic #133
 
 Sources checked on 2026-12-13:
 
@@ -184,7 +184,7 @@ Verified in botocore 1.44.20: the KVS data-plane endpoint rule set requires **Si
 | Item | pk / sk | Attributes | Notes |
 |---|---|---|---|
 | META (changed) | `FAMILY#{fid}` / `META` | + `label` (string, optional), + `disabledAt` (ms, optional) | The label is only ever written here. |
-| AUDIOKEY (new) | `FAMILY#{fid}` / `AUDIOKEY` | `state` (`pending`\|`active`\|`disabled`), `audioKey` and `keyId` (64 hex) for the current key, `pendingKey` and `pendingKeyId` (only during an issue), `previousKeyId` (at most one), `liveKeyIds` (string set), `createdAt`, `updatedAt` | `liveKeyIds` is every key id whose KVS name may exist: current, pending, previous, and any left by an interrupted run. Add `audioKey` and `pendingKey` to `_SECRET_ATTRS` in `admin.py:128`. |
+| AUDIOKEY (new) | `FAMILY#{fid}` / `AUDIOKEY` | `keyedAtCreation` (bool), `state` (absent until the first promote, then `active`; or `disabled`), `audioKey` and `keyId` (64 hex) for the current key, `pendingKey` and `pendingKeyId` (only during an issue), `previousKeyId` (at most one), `liveKeyIds` (string set), `createdAt`, `updatedAt` | There is no `pending` state: an issue in progress is shown only by the pending fields, and never changes what the family is served. `keyedAtCreation` is true for families made by `family-create` or `family-invite` from PR 3 on; such a family never falls back to the shared key. `liveKeyIds` is every key id whose KVS name may exist: current, pending, previous, and any left by an interrupted run. Add `audioKey` and `pendingKey` to `_SECRET_ATTRS` in `admin.py:128`. |
 | DEVICE (changed) | `FAMILY#{fid}` / `DEVICE#{did}` | + `audioKeyId`, + `audioKeyAt` (ms), + `lastSeenAt` (ms) | `audioKeyId` is the key last sent to the device. The device counts as having it only after a later sync (`lastSeenAt > audioKeyAt`). |
 | INVITE (new) | `INVITE#{sha256hex(code)}` / `INVITE` | `familyId`, `inviteId` (uuid4), `createdAt`, `expiresAtMs`, `ttl` (s, = expiry + 1 day), `used` (bool), `revoked` (bool), `usedAt`, `revokedAt`, `deviceId` | Source of truth for redeem and revoke. Expiry is enforced in conditions. |
 | Invite index (new) | `FAMILY#{fid}` / `INVITE#{inviteId}` | `codeHash`, `createdAt`, `expiresAtMs`, `ttl` | Lets revoke and list query one partition, without scanning. Written in the **same `TransactWriteItems`** as the INVITE item. Add `codeHash` to `_SECRET_ATTRS`. |
@@ -214,14 +214,18 @@ Effect on existing readers:
 3. `TransactWriteItems`, in this order. Every condition item sets `ReturnValuesOnConditionCheckFailure=ALL_OLD`, so a cancellation carries the item as it was when the check failed.
    1. `Update INVITE`: set `used`, `usedAt`, `deviceId`. Condition: `used = false AND revoked = false AND expiresAtMs > :now AND familyId = :fid`.
    2. `ConditionCheck META`: `attribute_exists(pk) AND attribute_not_exists(disabledAt)`.
-   3. `ConditionCheck AUDIOKEY`: `state = active AND keyId = :kid`. If the family has no AUDIOKEY: `attribute_not_exists(pk)`.
+   3. `ConditionCheck AUDIOKEY`, matching what `current()` returned:
+      - Family key: `#state = :active AND keyId = :kid`. Pending fields from a rotation in progress do not affect it.
+      - Legacy key: `attribute_not_exists(pk) OR (attribute_not_exists(keyId) AND keyedAtCreation = :false AND attribute_not_exists(#state))`. This still passes while a first issue for the legacy family is in progress or after an ABORT.
    4. `Put DEVICE`, with `audioKeyId`, `audioKeyAt` and `lastSeenAt` set.
    5. `Put TOKEN`, with `attribute_not_exists(pk)`.
 4. Classify a cancellation from `CancellationReasons[i]` (index as above) and the returned `Item`, never from the earlier read:
    - Item 0, `ConditionalCheckFailed`: `invite_used` if the returned item has `used = true`, else `invite_expired` (expired or revoked).
    - Item 1, `ConditionalCheckFailed`: `invalid_code`. A disabled family is not disclosed.
-   - Item 2, `ConditionalCheckFailed` with the returned AUDIOKEY still `active` (its `keyId` moved on: a rotation finished between our read and the transaction): read the key again and retry the whole transaction **once**. If it fails the same way again, answer `503 busy`.
-   - Item 2 with the returned AUDIOKEY `disabled`: `invalid_code`.
+   - Item 2, `ConditionalCheckFailed`, classified from the returned AUDIOKEY:
+     - `state = disabled`: `invalid_code`.
+     - Any other shape: the family's key changed between our read and the transaction. Examples: a first issue promoted, a rotation promoted, or the item was created by a first issue's step 1 with pending fields only. Read the key again with `current()` and retry the whole transaction **once**. If it fails the same way again, answer `503 busy`.
+     - Every AUDIOKEY shape therefore maps to a rule. None falls through to a 500.
    - Any reason `TransactionConflict`: retry once, then `503 busy`.
    - Anything else: re-raise, which becomes `500 internal`.
    - `503 busy` refunds the rate slot (the caller did nothing wrong) and burns nothing, because the transaction was cancelled. Clients already retry any 5xx.
@@ -240,10 +244,11 @@ Routing on length alone is safe: a 10-character code is never a valid 6-characte
 
 1. `authenticate`. It already reads DEVICE; extend `Device` with `audio_key_id`, `audio_key_at` and `last_seen_at`.
 2. `key = family_keys.current(family_id)`, before any op is applied, as today.
-   - AUDIOKEY `active`: its current key.
-   - AUDIOKEY `pending` (a new family whose first key is not live yet): `503 busy`. No device can exist yet, so this is defensive.
-   - No AUDIOKEY: the legacy key, read from the existing `AUDIO_KEY_PARAM` env var (one name, unchanged). After retirement the variable is gone, so raise; the client gets `500 internal`, and the error is logged with no ids.
-   - `disabled`: unreachable in practice (every device is revoked), but `unauthorized` as defence in depth.
+   - `state = disabled`: `unauthorized`. This is unreachable in practice (every device is revoked) and is defence in depth.
+   - A current `keyId` (`state = active`): that key. Pending fields from a rotation in progress are ignored.
+   - No current `keyId` (no AUDIOKEY at all, or only a first issue's pending fields), with `keyedAtCreation` absent or false: the legacy key, while the existing `AUDIO_KEY_PARAM` env var is set. One name, unchanged. A legacy family therefore keeps syncing and pairing normally while its first issue runs, if it stops, and after ABORT.
+   - No current `keyId` with `keyedAtCreation = true`: `503 busy`. This is a family created keyed whose first key is not live yet. `family-create` and `family-invite` hand out a code only after the promote, so a device here means an issue run was interrupted; `RESUME=1` fixes it.
+   - No current `keyId`, not keyed at creation, after retirement (no `AUDIO_KEY_PARAM`): raise. The client gets `500 internal`, and the error is logged with no ids. The PR 7 gate makes this unreachable.
 3. Update the DEVICE marker in one `UpdateItem` (condition `attribute_exists(pk)`) when any of these holds:
    - `audio_key_id != key.key_id`: set `audioKeyId`, `audioKeyAt = now` and `lastSeenAt = now`.
    - `last_seen_at <= audio_key_at`: this is the first sync after a key was sent, so set `lastSeenAt = now`. This is the proof that the device finished the earlier sync.
@@ -314,31 +319,37 @@ Terraform keeps owning only the legacy `audio-key` entry, through `aws_cloudfron
 | Target | Does |
 |---|---|
 | `family-audio-key FAMILY= [RESUME=1\|ABORT=1]` | Issue, or rotate. See "Issuing a key" below. **Refused while `previousKeyId` or `pendingKeyId` is set**, so a family never has more than one previous key in flight. |
-| `family-audio-status [FAMILY=]` | Per family: keyed, pending, legacy or disabled; the size of `liveKeyIds`. Per non-revoked device: which key it **has** under the delivery rule (current, previous, legacy or none) and `lastSeenAt`. Then runs the reconcile check. Exits non-zero if any device does not have its family's current key, or if reconcile finds anything. |
-| `family-audio-reconcile [DELETE_ORPHANS=1]` | Compares KVS `names()` with the union of every family's `liveKeyIds`. Reports two counts and the affected family ids, never key ids or keys. **Orphans** are `k-` names in the KVS that no family records; with `DELETE_ORPHANS=1` they are deleted. **Missing** names are ids a family records but the KVS lacks; that is expected only for a `pending` id whose put failed. Orphans should be impossible, because ids are recorded before the put. Reconcile is the backstop. |
+| `family-audio-status [FAMILY=]` | Per family: keyed, legacy, issue in progress or disabled; the size of `liveKeyIds`. Per non-revoked device: which key it **has** under the delivery rule (current, previous, legacy or none) and `lastSeenAt`. Then runs the reconcile check. Exits non-zero if any device does not have its family's current key, or if reconcile finds anything. |
+| `family-audio-reconcile [DELETE_ORPHANS=1]` | Reads in a fixed order: **first** KVS `names()`, **then** a strongly consistent scan (`ConsistentRead=True`) of every AUDIOKEY's `liveKeyIds`. Any name present at `names()` time was put after its id was recorded, so the later scan must see that id; the reverse order could mistake a fresh issue for an orphan. Reports counts and the affected family ids, never key ids or keys. **Orphans** are `k-` names that no family records. **Missing** ids are recorded by a family but absent from the KVS; that is expected only for a pending id whose put failed. With `DELETE_ORPHANS=1`: **refused while any family has a `pendingKeyId`**. Otherwise, before each delete, it re-checks with a strongly consistent read that no family records the id (a scan filtered on `contains(liveKeyIds, :id)`), and skips it if one does. Orphans should be impossible, because ids are recorded before the put; reconcile is the backstop. |
 | `family-audio-retire-previous FAMILY=` | Refuses unless every non-revoked device in the family has the current key. Then KVS `delete(k-<previousKeyId>)`, then removes the id from `liveKeyIds` and clears `previousKeyId`. A family whose earlier key was the **legacy** key has no `previousKeyId`: the legacy key is retired only by PR 7. |
 | `audio-legacy-retire-check` | Exits 0 only if every enabled family is `active` and every non-revoked device has its family's current key. It gates PR 7. |
-| `family-disable FAMILY= [YES=1]` | Asks you to type the family id unless `YES=1`. (1) META `disabledAt`, which blocks every code. (2) Revoke unused invites. (3) Revoke every device (existing `Auth.revoke`). (4) AUDIOKEY `state=disabled`. (5) Delete **every** name in `liveKeyIds` from the KVS, removing each id from the set only after its delete succeeds (not-found counts as success). (6) Confirm with `names()` that none of the family's ids remain in the KVS. Then poll `HEAD` with the current key (and the pending key, if any; only these two are stored in plain text) until 403, and print the elapsed time. Idempotent and safe to re-run; a re-run finishes whatever is still in the set. **Refuses a family with no key of its own**: cutting off the legacy key would cut off everyone. **Warns** if any device last had the legacy key, which stays live until PR 7. |
+| `family-disable FAMILY= [YES=1]` | Asks you to type the family id unless `YES=1`. (1) META `disabledAt`, which blocks every code. (2) Revoke unused invites. (3) Revoke every device (existing `Auth.revoke`). (4) AUDIOKEY `state=disabled`, which makes any running issue fail its promote and see its id removed. (5) Delete **every** name in `liveKeyIds` from the KVS, removing each id from the set only after its delete succeeds (not-found counts as success). Then `REMOVE pendingKey, pendingKeyId`. (6) Confirm with `names()` that none of the family's ids remain in the KVS. Then poll `HEAD` with the current key (and the pending key, if any; only these two are stored in plain text) until 403, and print the elapsed time. Idempotent and safe to re-run; a re-run finishes whatever is still in the set. **Refuses a family that has neither a current key nor `keyedAtCreation`**: such a family is served the legacy key, and cutting that off would cut off everyone. **Warns** if any device last had the legacy key, which stays live until PR 7. |
 | `family-invite LABEL= [DAYS=7] [OUT=~/Downloads]` | Create a family (META with `label`), issue its key (the full sequence below, without the settle wait because there are no devices yet), then create the invite. |
 | `family-invite FAMILY= [DAYS=] [OUT=]` | Re-invite an existing, enabled family. Revokes that family's older unused invites first, so a family has at most one live invite. |
-| `family-invite-revoke FAMILY= [INVITE=]` | Query the family's `INVITE#` index items. For each one (or only the one named), `UpdateItem` on `INVITE#{codeHash}` / `INVITE` with `SET revoked = :t, revokedAt = :now` and condition `attribute_exists(pk) AND used = false`. A failed condition is reported as "already used" and skipped. A later redeem of that code gets `invite_expired`. |
+| `family-invite-revoke FAMILY= [INVITE=]` | Query the family's `INVITE#` index items. For each one (or only the one named), `UpdateItem` on `INVITE#{codeHash}` / `INVITE` with `SET revoked = :t, revokedAt = :now` and condition `attribute_exists(pk) AND used = false`. A failed condition is reported as "already used or gone" and skipped. A later redeem of that code gets `invite_expired`. |
 | `family-families` | Adds `label`, `invite` (`pending until <date>`, `used` or `-`) and `state` columns. |
 
 `family-create` also issues a key at creation from PR 3 on.
 
 **Issuing a key** (`family-audio-key`, and inside `family-invite` and `family-create`):
 
-1. **Record the intent first.** Generate the key. `UpdateItem AUDIOKEY`: `SET pendingKey, pendingKeyId, updatedAt`, `ADD liveKeyIds :id`, and `#state = if_not_exists(#state, :pending)`. A new family starts `pending`; an active family stays `active` and keeps serving its current key during a rotation. Condition: `attribute_not_exists(previousKeyId) AND attribute_not_exists(pendingKeyId) AND (attribute_not_exists(#state) OR #state <> :disabled)`.
-2. **KVS** `put(k-<pendingKeyId>)`.
+0. **At family creation** (`family-create`, `family-invite LABEL=`): one `TransactWriteItems` puts META and an AUDIOKEY item holding only `keyedAtCreation = true`. The existing legacy family never gets this flag.
+1. **Record the intent first.** Generate the key. `UpdateItem AUDIOKEY`: `SET pendingKey, pendingKeyId, updatedAt, keyedAtCreation = if_not_exists(keyedAtCreation, :false)`, `ADD liveKeyIds :id`. **`state` is not touched**: a legacy family keeps getting the shared key and an active family keeps getting its current key. Condition: `attribute_not_exists(previousKeyId) AND attribute_not_exists(pendingKeyId) AND (attribute_not_exists(#state) OR #state <> :disabled)`.
+2. **KVS** `put(k-<pendingKeyId>)`. Then re-read AUDIOKEY with `ConsistentRead`. If `pendingKeyId` no longer contains our id (a disable or ABORT ran meanwhile), delete the name again and stop with an error.
 3. **Prove it works.** Always poll `HEAD catalog.json?k=<pending>` on our nearest edge until 200 (timeout 10 minutes), even for a family with no devices. If the family has devices, also wait `SETTLE` (default 60 s, about ten times the "few seconds" AWS gives for propagation) for the other edges.
-4. **Promote.** `UpdateItem AUDIOKEY`: `SET audioKey = pendingKey, keyId = pendingKeyId, #state = active`, and `previousKeyId = <old keyId>` when there was an old **family** key. `REMOVE pendingKey, pendingKeyId`. Condition: `pendingKeyId = :id`.
+4. **Promote.** `UpdateItem AUDIOKEY`: `SET audioKey = pendingKey, keyId = pendingKeyId, #state = :active`, and `previousKeyId = <old keyId>` when there was an old **family** key. `REMOVE pendingKey, pendingKeyId`. Condition: `pendingKeyId = :id AND (attribute_not_exists(#state) OR #state <> :disabled)`.
 
 Devices pick up the new key on their next sync.
 
 If a run stops after step 1, the id is already in `liveKeyIds`, so disable and reconcile still cover it:
 
 - `RESUME=1` continues from step 2 (both steps are idempotent).
-- `ABORT=1` deletes the KVS name, removes the id from the set and clears the pending fields.
+- `ABORT=1` restores what step 1 found:
+  1. Delete the KVS name.
+  2. `REMOVE pendingKey, pendingKeyId`, `DELETE liveKeyIds :id`.
+  3. If step 1 had created the item, delete it. That is the case when nothing else is left: no `keyId`, no `state`, no `previousKeyId`, empty `liveKeyIds` and `keyedAtCreation = false`. The delete is conditional on exactly that shape. The legacy family is then back to having no AUDIOKEY item, as before the run.
+  4. A `keyedAtCreation` item keeps its flag.
+  5. An active family keeps its current key; `state` was never changed.
 
 A KVS put that succeeded when a later DynamoDB write failed is therefore never untracked.
 
@@ -436,17 +447,17 @@ A KVS put that succeeded when a later DynamoDB write failed is therefore never u
 - `/sync` gains 1 `GetItem` (about 5 ms) and, once per key change, 1 `UpdateItem`.
 - Redeem gains 1 `GetItem` and 2 `ConditionCheck`s.
 - At the edge, 1 SHA-256 and 1 KVS read. Record `ComputeUtilization` from `TestFunction` and keep it under 50%.
-- KVS: 66 bytes per entry against the 5 MB store limit, room for about 75,000 keys. A family holds at most 3 entries (current, previous, pending), so room for about 25,000 families.
+- KVS: 67 bytes per entry (66-byte name, 1-byte value) against the 5 MB store limit, room for about 78,000 entries. A family holds at most 2 entries: current plus previous, or current plus pending, since an issue is refused while a previous key exists. That is room for about 39,000 families.
 
 **Observability.**
 
-- `family-audio-status` for migration progress and reconcile results (orphan and pending KVS names).
+- `family-audio-status` for migration progress, issues in progress, and reconcile results (orphan and missing KVS names).
 - `family-disable` prints the measured cut-off time.
 - The Lambda logs, with no ids, when a family has no key after retirement.
 
 **Rollout order.** See the task breakdown. Every step before retirement is additive. The function is tested on a **candidate function with its own test KVS** first. No real secret is ever involved:
 
-- `mwp-audio-keys-test`: a second KVS. Terraform fills it from the committed, non-secret fixture `docs/sync-wire-fixtures/audio-key-id.json` (`jsondecode(file(...))`):
+- `mwp-audio-keys-test`: a second KVS. Terraform fills it from the committed, non-secret fixture `docs/sync-wire-fixtures/audio-key-id.json` (`jsondecode(file(...))`). A static check in `backend/tests/test_infra_parity.py` parses `audio-cdn/main.tf` and fails unless every `aws_cloudfrontkeyvaluestore_key` whose value comes from the fixture has `key_value_store_arn = aws_cloudfront_key_value_store.test.arn`. Dummy keys can therefore never reach the serving store. The store holds:
   - a dummy `audio-key` entry (the legacy path);
   - `k-<sha256(dummy family key)>` (the hashed path).
 - `mwp-audio-auth-candidate`: the same `function.js`, associated with the test KVS and not attached to the distribution. A function may have only one KVS, which is why the candidate needs its own.
@@ -458,9 +469,9 @@ A KVS put that succeeded when a later DynamoDB write failed is therefore never u
   - It never prints `FunctionOutput`, which echoes the request including `querystring.k`, nor `FunctionSummary` (the KVS ARN contains the account id), nor execution logs or raw error text. Errors are reported by exception class.
   - This exercises the hashed path at the edge before PR 1 reaches the distribution, which settles U1 and U2.
 - Only after it passes, run `make infra-apply`.
-- Then `make cdn-check` against the distribution: `HEAD catalog.json` with the real legacy key, read from SSM in-process, prints only the status.
+- Then `make cdn-check` against the distribution: `HEAD catalog.json` with the real legacy key (read from SSM in-process) must give 200. A junk key and **both dummy fixture keys** must give 403, which proves the dummies are not in the serving store. It prints only the statuses.
 
-The test KVS and the candidate stay as a permanent fixture for later function changes. The KeyValueStore pricing lines list only edge reads and API calls, with no per-store charge (inferred, not confirmed), so the test store should cost a few API calls per apply. The distribution still uses exactly one KVS. #135's "one KVS" acceptance line should be read as "one KVS in the serving path" (open question 6).
+The test KVS and the candidate stay as a permanent fixture for later function changes. AWS pricing has no per-store charge for KeyValueStore, only edge reads and API calls, so the test store costs a few API calls per apply. The distribution still uses exactly one KVS. #135's "one KVS" acceptance line should be read as "one KVS in the serving path" (open question 6).
 
 **Rollback windows.** Two events close windows:
 
@@ -486,17 +497,30 @@ A function bug found after E1 is fixed forward: change `function.js`, test it on
 - `audiokeys`:
   - `new_key` shape (43 characters, the app's charset).
   - `key_id` and `kvs_name` against the shared fixture.
-  - `current()` covers active, pending (`busy`), missing with legacy, missing without legacy (raises) and disabled.
+  - `current()` covers:
+    - active, including with pending fields;
+    - no item (legacy);
+    - pending fields only and not keyed at creation (legacy);
+    - `keyedAtCreation` with no current key (`busy`);
+    - no current key after retirement (raises);
+    - disabled.
   - Issue records the id in `liveKeyIds` **before** the KVS put. Assert the order with `FakeEdgeKeys`, which records calls against the table state.
   - Promote sets `previousKeyId` only when the old key was a family key, never for the legacy key.
   - A second rotation is refused while `previousKeyId` or `pendingKeyId` is set.
   - `RESUME=1` and `ABORT=1` after a stop at each step.
+  - ABORT restores the prior shape: the item is deleted when step 1 created it, a `keyedAtCreation` item keeps its flag, and an active family's current key is untouched.
+  - After the put, an id that is no longer pending (disabled or aborted meanwhile) gets its KVS name deleted again.
+  - Promote fails on a disabled family.
+  - **Legacy family during its first issue** (stopped after step 1 and after step 2) and **after ABORT**:
+    - `/sync` returns 200 with the legacy key, never `busy`;
+    - a pairing code redeems with the legacy key;
+    - a redeem racing the promote retries once and gets the new family key.
   - The delivery rule: sent but not synced again means not delivered; a later sync means delivered; the marker writes happen at most twice per key change and once per device-hour.
 - Invites:
   - Created with the hash stored and no plain code anywhere in the table (scan and grep).
   - Redeems once; the second redeem gives `invite_used`.
   - Expiry boundary (`expiresAtMs` exact) gives `invite_expired`.
-  - After `family-invite-revoke` (by family, and by invite id), a redeem of that code gets `invite_expired`; revoking an already used invite reports "already used" and changes nothing.
+  - After `family-invite-revoke` (by family, and by invite id), a redeem of that code gets `invite_expired`; revoking an already used or missing invite reports "already used or gone" and changes nothing.
   - INVITE and its index item are written in one transaction: a failure injected on the second leaves neither.
   - Classification uses the `ALL_OLD` item: an invite used between our read and the transaction gives `invite_used`, not `invite_expired`.
   - Malformed lengths 7-9 and 11 give `invalid_code` with no read.
@@ -508,6 +532,7 @@ A function bug found after E1 is fixed forward: change `function.js`, test it on
   - The label is validated and stored only on META.
 - Redeem against a disabled family: both 6- and 10-character codes give `invalid_code`.
 - Concurrent disable: a `disabled` AUDIOKEY returned by `ALL_OLD` gives `invalid_code`.
+- An `ALL_OLD` AUDIOKEY with pending fields only (a first issue started after our read) retries once and succeeds with the legacy key.
 - Concurrent rotation: a stale AUDIOKEY `keyId` retries once with the new key and succeeds; if it is stale twice, the redeem gets `503 busy` and the rate slot is refunded.
 - `TransactionConflict` gives one retry, then `503 busy`, never `invalid_code` or `500`.
 - Sync:
@@ -520,7 +545,12 @@ A function bug found after E1 is fixed forward: change `function.js`, test it on
   - `family-audio-key` order: `liveKeyIds` updated, then KVS put, then the HEAD poll (always, even with no devices), then promote.
   - Status and its exit codes.
   - `retire-previous` refuses while any device has not synced after `audioKeyAt`.
-  - Reconcile: an orphan name in `FakeEdgeKeys` is reported and, with `DELETE_ORPHANS=1`, deleted; a pending id whose put failed is reported as missing.
+  - Reconcile reads `names()` before the consistent scan. Simulate an issue that records and puts between the two reads; it is not reported as an orphan.
+  - Reconcile: an orphan name is reported and, with `DELETE_ORPHANS=1`, deleted; a pending id whose put failed is reported as missing.
+  - `DELETE_ORPHANS=1` is refused while any family has a pending id.
+  - An id recorded between the report and the delete is skipped by the per-delete consistent re-check.
+  - `family-disable` removes the pending fields.
+  - The static check fails when a fixture-fed KVS key points at the serving store.
   - `family-disable` deletes every id in `liveKeyIds`, is idempotent, refuses an unkeyed family and warns about devices that last had the legacy key.
   - `delete` of a missing key succeeds; `delete` against a missing store fails.
   - `invite-revoke` by family and by invite.
@@ -573,7 +603,7 @@ A function bug found after E1 is fixed forward: change `function.js`, test it on
 
 - PR 1:
   - `cdn-function-test` on the candidate with the test KVS: 204, 403, 403, 403, pass, pass, with `ComputeUtilization` recorded.
-  - After `infra-apply`, `make cdn-check` (`HEAD catalog.json` with the real legacy key from SSM, in-process; prints the status only): 200, and with a junk key, 403.
+  - After `infra-apply`, `make cdn-check` (prints statuses only): the real legacy key from SSM, in-process, gives 200; a junk key and both dummy fixture keys give 403.
   - Play a story that is not downloaded on one existing device.
 - PR 2: an existing device syncs (pull to refresh or foreground), and `family-audio-status` shows it delivered (legacy).
 - Key issue for the existing family:
@@ -605,7 +635,7 @@ A function bug found after E1 is fixed forward: change `function.js`, test it on
 - `kvs.exists()` returns a boolean.
 - KVS IAM actions `cloudfront-keyvaluestore:{DescribeKeyValueStore,GetKey,ListKeys,PutKey,DeleteKey,UpdateKeys}` on `arn:…:cloudfront::<acct>:key-value-store/<id>`, with no condition keys.
 - `TestFunction` tests the DEVELOPMENT or LIVE stage and reports `ComputeUtilization`.
-- KVS reads cost $0.03 per million with 2M free per month; KVS API calls cost $1 per 1,000.
+- KVS reads cost $0.03 per million with 2M free per month; KVS API calls cost $1 per 1,000. There is no per-store charge (accepted in review of revision 2).
 - Live: 1 KVS item; the function is on runtime 2.0; the API base has no path; CDN standard logging is off.
 - Every app build since the initial commit replaces the key from `/sync`.
 - segno writes PNG without Pillow.
@@ -617,7 +647,6 @@ A function bug found after E1 is fixed forward: change `function.js`, test it on
 **Inferred.**
 
 - `exists()` is billed as one read.
-- A KVS has no per-store charge (the pricing lines list only reads and API calls).
 - Invitees on an internal TestFlight group always run the latest build.
 - Delivery proof is "a sync after the one that sent the key". A device whose first response was lost resends; the server sends the key again on that sync and on every later one. A device could still in theory fail to store a key on two syncs in a row. The soak before retirement covers that.
 
@@ -670,7 +699,7 @@ Why this order:
 
 A second rotation before step 3 is refused.
 
-**After any interrupted key command.** Run `make family-audio-status`. Its reconcile section shows pending ids and orphans. Finish with `RESUME=1` or `ABORT=1`.
+**After any interrupted key command.** Run `make family-audio-status`. Its reconcile section shows issues in progress, missing ids and orphans. Finish with `RESUME=1` or `ABORT=1`. The legacy family keeps playing on the shared key until then.
 
 ## Open questions (need a human decision)
 
@@ -684,7 +713,7 @@ A second rotation before step 3 is refused.
 ## Revision 2 changes (review of PR #140)
 
 - **H1. Every key the KVS has ever held for a family is now tracked and deleted on disable.**
-  - AUDIOKEY gains `liveKeyIds`, `pendingKey`/`pendingKeyId` and the `pending` state.
+  - AUDIOKEY gains `liveKeyIds`, `pendingKey`/`pendingKeyId` and the `pending` state. Revision 3 removed the `pending` state.
   - Issue records the id before the KVS put, always polls until 200, then promotes. It can be resumed or aborted.
   - A rotation is refused while a previous or pending key exists.
   - Disable deletes every id in `liveKeyIds`.
@@ -715,3 +744,26 @@ A second rotation before step 3 is refused.
   - HEAD helpers print only status, timing or the exception class, never the URL.
   - Invite files are created with `os.open(O_WRONLY|O_CREAT|O_EXCL, 0o600)`.
 - **N5.** New section listing for #136 (and #137) that B's grown-up can hand a B code to an A device.
+
+## Revision 3 changes (re-review of f2b8a97)
+
+- **R2-H1 (first issue broke the legacy family).**
+  - The `pending` state is gone. Issue step 1 never touches `state`. An issue in progress shows only in the pending fields.
+  - `current()` treats "no current `keyId`" as legacy while `AUDIO_KEY_PARAM` is set. It answers `503 busy` only for a family created keyed (`keyedAtCreation`, written with META in one transaction by `family-create` and `family-invite`), and raises only after retirement.
+  - ABORT restores what it found: it deletes the item if step 1 created it, keeps a `keyedAtCreation` item's flag, and leaves an active family's key alone.
+  - The redeem AUDIOKEY condition for a legacy family allows an item with pending fields only. Every `ALL_OLD` AUDIOKEY shape is classified: disabled gives `invalid_code`; anything else retries once, then `503 busy`.
+  - New tests: sync and pairing for the legacy family during its first issue and after ABORT, and a redeem racing the promote.
+  - The "no device can exist yet" text is replaced with an accurate one.
+- **R2-M1 (reconcile could delete a live key).**
+  - Reconcile reads `names()` first, then a strongly consistent scan of `liveKeyIds`.
+  - `DELETE_ORPHANS` is refused while any family has a pending id.
+  - Each delete is preceded by a strongly consistent re-check that no family records the id.
+  - Tests for each of these.
+- **R2-L1.**
+  - Promote's condition adds `#state <> :disabled`.
+  - Disable REMOVEs the pending fields.
+  - After the put, issue re-reads AUDIOKEY consistently and deletes the name again if its id is no longer pending.
+- **R1.** "No per-store charge" moved to Known.
+- **N-a.** A static check that every fixture-fed KVS key references the test store. `cdn-check` now requires 403 for both dummy keys on the distribution.
+- **N-b.** A family holds at most 2 KVS entries, which is room for about 39,000 families.
+- **N-c.** A failed revoke reports "already used or gone".
