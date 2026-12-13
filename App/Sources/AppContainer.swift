@@ -144,7 +144,7 @@ import os
   var showsJoinYourFamily: Bool {
     sync.status == .notConnected
       && FirstRunJoin.shouldShow(
-        credentials: credentials.load(), hasListeners: !profiles.profiles.isEmpty,
+        credentials: credentials.load(), owner: familyOwner.load(), hasListeners: !profiles.profiles.isEmpty,
         dismissed: joinYourFamilyDismissed)
   }
 
@@ -166,7 +166,7 @@ import os
 
   /// A pairing link may open Connect without the grown-up check only on a never-paired device.
   var mayConnectWithoutGrownUpCheck: Bool {
-    PairingGate.mayOpenWithoutGrownUpCheck(credentials.load())
+    PairingGate.mayOpenWithoutGrownUpCheck(credentials.load(), owner: familyOwner.load())
   }
 
   @ObservationIgnored private var collectionModels: [String: CollectionModel] = [:]
@@ -430,7 +430,7 @@ import os
   /// Engine callbacks. They run after a run has finished, so they may request more syncs.
   private func wireSync() {
     sync.onPaired = { [deviceIds] deviceId in deviceIds.didPair(deviceId: deviceId) }
-    sync.onFamilyDataCleared = { [weak self] in self?.forgetPreviousFamily() }
+    sync.onFamilyDataCleared = { [weak self] in await self?.forgetPreviousFamily() }
     sync.onAudioKeyChanged = { [weak self] endpoint in
       guard let self else { return }
       // A run that finished just after "Disconnect" may still report a key: ignore it.
@@ -459,17 +459,26 @@ import os
     sync.onPairingDrainStarting = { [weak self] in self?.autoDownloads.syncStarting() }
   }
 
-  /// The engine cleared the previous family's store and queue: forget what this device keeps
-  /// beside them (who was listening, kid mode, a bedtime, a resuming speaker). Downloads and the
-  /// app's settings are the device's and stay. The screens reload when `pair` finishes.
-  private func forgetPreviousFamily() {
+  /// The engine cleared the previous family's store and queue (and has not yet saved the new
+  /// family's credentials): forget what this device keeps beside them (who was listening, kid
+  /// mode, a bedtime, a resuming speaker, the household's own "After bedtime" link) and empty the
+  /// screens' models, so nothing of the old family can be offered, chosen, or written into the new
+  /// one. Downloads and the app's other settings are the device's and stay.
+  private func forgetPreviousFamily() async {
     FamilyLocalState.clear(defaults)
     selection.resetForNewFamily()
+    home.setBedtimeLink("")
     releaseKidHold()
     holdEmptySelection = false
     needsWhoListening = false
     pendingListeners?.cancel()
     pendingListeners = nil
+    do {
+      try await who.refresh()
+    } catch {
+      log.error("profile read after clearing the previous family failed: \(error)")
+    }
+    await refreshModels()
   }
 
   /// The CDN or audio key changed (pairing, rotation, disconnect): reload the catalog with it
@@ -515,6 +524,9 @@ import os
     showNowPlaying = false
     await audio.stopForPairing()
     try await sync.pair(link, deviceName: deviceName, replacingExisting: replacingExisting)
+    // A selection change made while the old family was being cleared must not offer anyone.
+    pendingListeners?.cancel()
+    pendingListeners = nil
     isPairing = false  // the new device id is in place: edits may go on during the first drain
     await contentEndpointChanged()
     do {
@@ -581,6 +593,11 @@ import os
   func start() async {
     guard !started else { return }
     started = true
+    // A device disconnected before this build recorded whose data it holds: say so now, so the
+    // next family it joins asks first and clears (`FamilyOwnerMigration`).
+    await FamilyOwnerMigration.run(
+      owner: familyOwner, credentials: credentials, store: store, outbox: outbox,
+      localDeviceId: deviceIds.resolve())
     await catalog.load()
     updateSiriVocabulary()
     do {

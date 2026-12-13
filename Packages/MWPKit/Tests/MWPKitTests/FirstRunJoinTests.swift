@@ -18,6 +18,10 @@ struct FirstRunJoinTests {
     // An unreadable Keychain says nothing about being new.
     #expect(
       !FirstRunJoin.shouldShow(credentials: .unavailable, hasListeners: false, dismissed: false))
+    // A device that was in a family and was disconnected still holds that family's data.
+    #expect(
+      !FirstRunJoin.shouldShow(
+        credentials: .notPaired, owner: "fam", hasListeners: false, dismissed: false))
   }
 
   @Test func staysAwayOnceDismissed() {
@@ -32,6 +36,7 @@ struct FirstRunJoinTests {
 
   @Test func saysHonestlyWhatWorksWithoutPairing() {
     #expect(FirstRunJoin.honesty.contains("can't play"))
-    #expect(FirstRunJoin.explanation.contains("Grown-ups"))
+    #expect(FirstRunJoin.grownUps.hasPrefix("Grown-ups get the code"))
+    #expect(!FirstRunJoin.explanation.contains("code"))  // said once, on the card
   }
 }

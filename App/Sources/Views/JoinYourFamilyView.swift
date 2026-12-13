@@ -2,7 +2,9 @@ import MWPKit
 import SwiftUI
 
 /// First run on a device that is not paired and has no listeners: "Join your family". Scanning
-/// (or pasting, or typing) the code goes to the Connect flow. It can be put aside to look around,
+/// the code or pasting the link goes to the Connect flow.
+/// TODO(#134): typing a bare code needs a known API host; until the single-host fallback lands a
+/// fresh device cannot type one, so this does not offer it. It can be put aside to look around,
 /// and then does not come back (`FirstRunJoin`). No grown-up check: there is no family on the
 /// device yet to protect, as for the "Connect this device" link under "Add the first listener".
 struct JoinYourFamilyView: View {
@@ -31,7 +33,7 @@ struct JoinYourFamilyView: View {
         Button {
           app.connectRequest = AppContainer.ConnectRequest()
         } label: {
-          PillLabel(title: "Scan or type the code", systemImage: "qrcode.viewfinder")
+          PillLabel(title: FirstRunJoin.joinButton, systemImage: "qrcode.viewfinder")
         }
         .buttonStyle(SquishButtonStyle())
         .accessibilityIdentifier("firstRun.join")
@@ -71,7 +73,7 @@ struct JoinYourFamilyView: View {
         Text("For grown-ups")
           .font(.sans(17, .bold, .headline))
           .foregroundStyle(palette.ink)
-        Text("Ask whoever set up \(Brand.displayName) for the code, or scan it from their phone.")
+        Text(FirstRunJoin.grownUps)
           .font(.sans(14, .regular, .subheadline))
           .foregroundStyle(palette.inkSoft)
           .fixedSize(horizontal: false, vertical: true)
@@ -81,5 +83,6 @@ struct JoinYourFamilyView: View {
     .padding(16)
     .background(RoundedRectangle(cornerRadius: 24).fill(palette.surface))
     .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("firstRun.grownUps")
   }
 }

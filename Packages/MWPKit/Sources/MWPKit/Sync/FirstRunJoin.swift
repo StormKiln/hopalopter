@@ -7,11 +7,12 @@ public enum FirstRunJoin {
   public static let dismissedKey = "mwp.firstRun.joinDismissed"
 
   /// Shown only while nothing says this device has a family or has been started on its own:
-  /// unpaired (and the Keychain readable), nobody added, and not put aside before.
+  /// unpaired (and the Keychain readable), never in a family (`owner`: the family its data
+  /// belonged to, kept after Disconnect), nobody added, and not put aside before.
   public static func shouldShow(
-    credentials: SyncCredentialsLoad, hasListeners: Bool, dismissed: Bool
+    credentials: SyncCredentialsLoad, owner: String? = nil, hasListeners: Bool, dismissed: Bool
   ) -> Bool {
-    credentials == .notPaired && !hasListeners && !dismissed
+    credentials == .notPaired && owner == nil && !hasListeners && !dismissed
   }
 
   public static func isDismissed(_ defaults: UserDefaults) -> Bool {
@@ -26,8 +27,9 @@ public enum FirstRunJoin {
   /// key comes with it), so there is nothing to play until this device has joined.
   public static let title = "Join your family"
   public static let explanation =
-    "Magic Woods stories play once this device has joined your family. "
-    + "Grown-ups get the code from whoever set up Magic Woods."
+    "\(Brand.displayName) stories play once this device has joined your family."
+  public static let grownUps = "Grown-ups get the code from whoever set up \(Brand.displayName)."
+  public static let joinButton = "Scan the code or paste the link"
   public static let honesty =
     "You can look around first, but stories can't play until this device has joined."
 }

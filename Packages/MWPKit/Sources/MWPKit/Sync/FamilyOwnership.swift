@@ -1,4 +1,5 @@
 import Foundation
+import MWPCore
 
 /// Which family the data on this device (listeners, places, hearts, listens, queued changes)
 /// belongs to. The credentials say so while the device is paired; this is what still says so after
@@ -49,17 +50,53 @@ enum LocalFamily: Equatable {
   /// Nothing here belongs to a family yet.
   case none
   case family(String)
-  /// The Keychain cannot be read and nothing else says: it may well be a family's.
-  case unknown
+  /// The Keychain cannot be read; `owner` is what the device recorded, if anything.
+  case unreadable(owner: String?)
 
-  /// Whether pairing with `familyId` must first clear what is here: another family's data, or data
-  /// that cannot be shown to be this one's.
-  func mustClear(forJoining familyId: String) -> Bool {
+  /// Used for the "unreadable, nothing recorded" case.
+  static func unreadable(_ owner: String?) -> LocalFamily { .unreadable(owner: owner) }
+
+  enum Decision: Equatable {
+    case keep
+    case clear
+    /// Cannot tell, so nothing is touched.
+    case refuse
+  }
+
+  /// What joining `familyId` does to what is here. Only data known to be another family's is
+  /// cleared; one that cannot be shown to be is never cleared on a guess.
+  func decision(forJoining familyId: String) -> Decision {
     switch self {
-    case .none: false
-    case .family(let mine): mine != familyId
-    case .unknown: true
+    case .none: .keep
+    case .family(let mine): mine == familyId ? .keep : .clear
+    case .unreadable(let recorded): recorded == familyId ? .keep : .refuse
     }
+  }
+}
+
+/// A device that was paired and disconnected before the owner was recorded has no record of whose
+/// data it holds. If the store or the queue holds anything written under another device's id (the
+/// id a family issued), it is a family's: the owner is set to a placeholder that matches no family,
+/// so joining one asks first and then clears. Run once at launch.
+public enum FamilyOwnerMigration {
+  public static let unknownFamily = "unknown-family"
+
+  /// - Parameter localDeviceId: this device's own id (the one used while unpaired).
+  /// - Returns: true when the placeholder owner was set.
+  @discardableResult
+  public static func run(
+    owner: any FamilyOwnerStoring, credentials: any SyncCredentialsStoring,
+    store: any FamilyStore, outbox: any SyncOutbox, localDeviceId: String
+  ) async -> Bool {
+    guard owner.load() == nil, credentials.load() == .notPaired else { return false }
+    let profiles = (try? await store.profiles()) ?? []
+    let queued = (try? await outbox.pending(limit: 1_000)) ?? []
+    let foreign =
+      profiles.contains { $0.deviceId != localDeviceId }
+      || queued.contains { $0.op.deviceId != localDeviceId }
+    guard foreign else { return false }
+    owner.save(unknownFamily)
+    return true
   }
 }
 
@@ -67,17 +104,19 @@ enum LocalFamily: Equatable {
 /// queue are cleared by the engine; the files of downloaded stories and the app's settings are
 /// not a family's.
 @MainActor public enum FamilyLocalState {
-  /// Who is listening, kid mode (and its "listener removed" notice), a running bedtime, and a
-  /// story resuming on a Cast speaker: all name or follow one family's listeners.
+  /// Who is listening, kid mode (and its "listener removed" notice), a running bedtime, a story
+  /// resuming on a Cast speaker, and the household's own "After bedtime" link: all name or follow
+  /// one family's listeners.
   public static let familyKeys = [
     ListenerSelection.defaultsKey, KidModeState.defaultsKey, KidModeState.removedNoticeKey,
     UserDefaultsBedtimeRunStore.defaultsKey, UserDefaultsCastResumeMarker.defaultsKey,
+    HomeModel.bedtimeLinkKey,
   ]
 
   /// Forgets the family's part. `RereadForListenerKinds` is marked done: a family joined from the
   /// start reads everything anyway, and rewinding a cursor the new family has just begun would
   /// only repeat it. Everything else (mobile data, the next-stories window, removed downloads,
-  /// bedtime settings, hearts shuffle) is the device's and stays.
+  /// bedtime story count, hearts shuffle) is the device's and stays.
   public static func clear(_ defaults: UserDefaults) {
     for key in familyKeys { defaults.removeObject(forKey: key) }
     defaults.set(true, forKey: RereadForListenerKinds.defaultsKey)

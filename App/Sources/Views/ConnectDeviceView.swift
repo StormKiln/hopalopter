@@ -139,10 +139,12 @@ private struct EntryStep: View {
     .accessibilityIdentifier("connect.paste")
 
     VStack(alignment: .leading, spacing: 8) {
-      Text("Or type the code")
-        .font(.sans(15, .semibold, .subheadline))
-        .foregroundStyle(palette.inkSoft)
+      // TODO(#134): a fresh device cannot type a bare code until the single-host fallback; until
+      // then it is only offered once a link has said where the family is.
       if flow.canTypeCode {
+        Text("Or type the code")
+          .font(.sans(15, .semibold, .subheadline))
+          .foregroundStyle(palette.inkSoft)
         HStack(spacing: 12) {
           TextField("Code", text: $code, prompt: Text("ABC234"))
             .font(.sans(24, .bold, .title2))

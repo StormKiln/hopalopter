@@ -216,6 +216,8 @@ import Testing
 @Suite struct PairingGateTests {
   @Test func onlyANeverPairedDeviceSkipsTheGrownUpCheck() {
     #expect(PairingGate.mayOpenWithoutGrownUpCheck(.notPaired))
+    // Disconnected from a family: its data is still here.
+    #expect(!PairingGate.mayOpenWithoutGrownUpCheck(.notPaired, owner: "fam"))
     #expect(!PairingGate.mayOpenWithoutGrownUpCheck(.unavailable))
     let c = SyncCredentials(
       apiBase: URL(string: "https://api.example.com")!, familyId: "f", deviceId: "d",

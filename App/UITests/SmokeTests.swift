@@ -2348,7 +2348,7 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(join.waitForExistence(timeout: 15), "no Join your family on a fresh device")
     XCTAssertTrue(app.staticTexts["Join your family"].exists)
     XCTAssertTrue(
-      element(app, "firstRun.explanation").label.contains("Grown-ups get the code"),
+      element(app, "firstRun.grownUps").label.contains("Grown-ups get the code"),
       "it does not say who has the code")
     XCTAssertTrue(
       element(app, "firstRun.honesty").label.contains("can't play"),

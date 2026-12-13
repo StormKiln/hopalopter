@@ -256,15 +256,92 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     #expect(d.owner.load() == "famB")
   }
 
-  @Test func anUnreadableKeychainWithNoRecordOfTheFamilyIsTreatedAsAnotherFamily() async throws {
+  @Test func anUnreadableKeychainWithNoRecordOfTheFamilyRefusesBeforeUsingTheCode() async throws {
     let b = FakeSyncServer(familyId: "famB")
     let d = Device(b, creds: .unavailable)
     let local = UUID().uuidString.lowercased()
     try await d.write(profile("ivy", "Ivy", device: local))
-    try await d.engine.pair(link(b), deviceName: "iPad", replacingExisting: true)
+    await #expect(throws: SyncEngineError.credentialsUnavailable) {
+      try await d.engine.pair(link(b), deviceName: "iPad", replacingExisting: true)
+    }
+    // Nothing cleared, and the code was not spent.
+    #expect(try await d.store.profiles().map(\.name) == ["Ivy"])
+    #expect(try await d.pending().count == 1)
+    #expect(b.requests.isEmpty)
+    #expect(d.clearedCalls == 0)
+  }
+
+  @Test func anUnreadableKeychainThatRecordedTheSameFamilyJoinsItWithoutClearing() async throws {
+    let a = FakeSyncServer(familyId: "famA")
+    let d = Device(a, creds: .unavailable, owner: "famA")
+    let local = UUID().uuidString.lowercased()
+    try await d.write(profile("ivy", "Ivy", device: local))
+    try await d.engine.pair(link(a), deviceName: "iPad", replacingExisting: true)
     await d.engine.waitForCurrentRun()
-    #expect(try await d.isEmpty())
-    #expect(d.clearedCalls == 1)
+    #expect(d.clearedCalls == 0)
+    #expect(try await d.store.profiles().map(\.name) == ["Ivy"])
+    #expect(d.creds.current?.familyId == "famA")
+  }
+
+  @Test func anUnreadableKeychainThatRecordedAnotherFamilyRefusesAndClearsNothing() async throws {
+    let b = FakeSyncServer(familyId: "famB")
+    let d = Device(b, creds: .unavailable, owner: "famA")
+    let local = UUID().uuidString.lowercased()
+    try await d.write(profile("ivy", "Ivy", device: local))
+    await #expect(throws: SyncEngineError.credentialsUnavailable) {
+      try await d.engine.pair(link(b), deviceName: "iPad", replacingExisting: true)
+    }
+    #expect(try await d.store.profiles().map(\.name) == ["Ivy"])
+    #expect(try await d.pending().count == 1)
+    #expect(d.clearedCalls == 0)
+    #expect(d.owner.load() == "famA")
+  }
+
+  @Test func aDevicePairedBeforeTheOwnerWasRecordedHasItRecorded() async throws {
+    let a = FakeSyncServer(familyId: "famA")
+    let d = Device(a)
+    #expect(d.owner.load() == "famA")
+  }
+
+  @Test func theAppIsToldAfterTheClearAndBeforeTheNewCredentialsAreSaved() async throws {
+    let a = FakeSyncServer(familyId: "famA")
+    let b = FakeSyncServer(familyId: "famB")
+    let d = Device(a)
+    try await d.seedFamilyA()
+    var seen: (family: String?, storeEmpty: Bool, queueEmpty: Bool)?
+    d.engine.onFamilyDataCleared = {
+      seen = (
+        d.creds.current?.familyId, (try? await d.store.profiles().isEmpty) ?? false,
+        (try? await d.outbox.pending(limit: 10).isEmpty) ?? false
+      )
+    }
+    try await d.engine.pair(link(b), deviceName: "iPad", replacingExisting: true)
+    #expect(seen?.family == "famA")  // B's credentials are not saved yet
+    #expect(seen?.storeEmpty == true)
+    #expect(seen?.queueEmpty == true)
+    #expect(d.creds.current?.familyId == "famB")
+  }
+
+  /// The screens' profile list is emptied as part of the switch, before pairing returns control:
+  /// no moment in which A's listeners can be offered, chosen or written into B's store.
+  @Test func theProfileListHoldsNothingOfTheOldFamilyOnceTheClearIsDone() async throws {
+    let a = FakeSyncServer(familyId: "famA")
+    let b = FakeSyncServer(familyId: "famB")
+    let d = Device(a)
+    try await d.seedFamilyA()
+    let defaults = UserDefaults(suiteName: "mwp.test.\(UUID().uuidString)")!
+    let service = ProfileService(
+      store: d.store, outbox: d.outbox, deviceId: d.deviceId, clock: Clock())
+    let who = WhoListeningModel(profiles: service, selection: ListenerSelection(defaults: defaults))
+    try await who.refresh()
+    #expect(who.profiles.map(\.name) == ["Ivy"])
+
+    var atPaired: [String]?
+    d.engine.onFamilyDataCleared = { try? await who.refresh() }
+    d.engine.onPaired = { _ in atPaired = who.profiles.map(\.name) }
+    try await d.engine.pair(link(b), deviceName: "iPad", replacingExisting: true)
+    #expect(atPaired == [])
+    #expect(who.profiles.isEmpty)
   }
 
   @Test func aFailedClearLeavesTheOldFamilyConnectedAndItsHistoryComesBack() async throws {
@@ -289,6 +366,38 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     #expect(kept.cursor == 0)
     #expect(b.syncRequests.isEmpty)
     #expect(d.clearedCalls == 0)
+    // The store was not touched, and A syncs again from the start.
+    await d.engine.waitForCurrentRun()
+    #expect(try await d.store.profiles().map(\.name).sorted() == ["Ivy", "Theo"])
+    #expect(a.syncRequests.count >= 2)
+  }
+
+  /// B's credentials cannot be saved after the clear: still A's device, and the next sync reads
+  /// A's history from the start, so what was cleared comes back.
+  @Test func aFailedSaveAfterTheClearBringsTheOldFamilysHistoryBack() async throws {
+    let a = FakeSyncServer(familyId: "famA")
+    let b = FakeSyncServer(familyId: "famB")
+    let d = Device(a)
+    try await d.seedFamilyA()
+    await d.engine.syncNow()  // A has it all; nothing is left to send
+    #expect(try await d.pending().isEmpty)
+    let old = try #require(d.creds.current)
+    #expect(old.cursor > 0)
+    d.creds.failSave(number: 2)  // the rewind saves; B's credentials do not
+
+    await #expect(throws: SyncCredentialsStoreError.writeFailed) {
+      try await d.engine.pair(link(b), deviceName: "iPad", replacingExisting: true)
+    }
+    #expect(d.clearedCalls == 1)  // it did clear
+    await d.engine.waitForCurrentRun()  // the failure asked for a sync of A
+
+    let kept = try #require(d.creds.current)
+    #expect(kept.familyId == "famA")
+    #expect(kept.token == old.token)
+    #expect(try await d.store.profiles().map(\.name) == ["Ivy"])
+    #expect(try await d.store.listenCount(profileId: "ivy", episodeId: "ep1") == 1)
+    #expect(try await d.store.favourites(profileId: "ivy").count == 1)
+    #expect(b.syncRequests.isEmpty)
   }
 
   @Test func aCursorThatCannotBeRewoundStopsTheSwitchBeforeAnythingIsCleared() async throws {
@@ -324,6 +433,7 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     d.set(true, forKey: KidModeState.removedNoticeKey)
     d.set(Data([1]), forKey: UserDefaultsBedtimeRunStore.defaultsKey)
     d.set(Date(), forKey: UserDefaultsCastResumeMarker.defaultsKey)
+    d.set("https://example.com/x", forKey: HomeModel.bedtimeLinkKey)  // the household's own link
     d.set(false, forKey: RereadForListenerKinds.defaultsKey)
     // The device's.
     d.set(true, forKey: "mwp.downloads.allowCellular")
@@ -333,13 +443,13 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     d.set(["s1"], forKey: RemovedCollections.storiesKey)
     d.set(true, forKey: HomeModel.shuffleFavouritesKey)
     d.set(4, forKey: HomeModel.bedtimeStoriesKey)
-    d.set("https://example.com/x", forKey: HomeModel.bedtimeLinkKey)
 
     FamilyLocalState.clear(d)
 
     for key in [
       ListenerSelection.defaultsKey, KidModeState.defaultsKey, KidModeState.removedNoticeKey,
       UserDefaultsBedtimeRunStore.defaultsKey, UserDefaultsCastResumeMarker.defaultsKey,
+      HomeModel.bedtimeLinkKey,
     ] {
       #expect(d.object(forKey: key) == nil, "\(key) stayed")
     }
@@ -352,7 +462,6 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     #expect(d.stringArray(forKey: RemovedCollections.storiesKey) == ["s1"])
     #expect(d.bool(forKey: HomeModel.shuffleFavouritesKey))
     #expect(d.integer(forKey: HomeModel.bedtimeStoriesKey) == 4)
-    #expect(d.string(forKey: HomeModel.bedtimeLinkKey) == "https://example.com/x")
   }
 
   @Test func theSelectionAndKidModeInMemoryForgetTheOldFamily() {
@@ -390,6 +499,76 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     #expect(DefaultsFamilyOwner(defaults: d).load() == "famA")
     owner.save(nil)
     #expect(owner.load() == nil)
+  }
+}
+
+// MARK: A device that was in a family before the owner was recorded
+
+@MainActor @Suite struct FamilyOwnerMigrationTests {
+  private let local = "local-device"
+
+  private func rig() -> (
+    MemoryFamilyOwner, MemoryCredentialsStore, InMemoryFamilyStore, InMemoryOutbox
+  ) {
+    (
+      MemoryFamilyOwner(), MemoryCredentialsStore(.notPaired), InMemoryFamilyStore(),
+      InMemoryOutbox()
+    )
+  }
+
+  private func run(
+    _ r: (MemoryFamilyOwner, MemoryCredentialsStore, InMemoryFamilyStore, InMemoryOutbox)
+  )
+    async -> Bool
+  {
+    await FamilyOwnerMigration.run(
+      owner: r.0, credentials: r.1, store: r.2, outbox: r.3, localDeviceId: local)
+  }
+
+  @Test func profilesWrittenUnderAFamilyIssuedDeviceIdMarkTheDevice() async throws {
+    let r = rig()
+    try await r.2.upsert(
+      Profile(
+        id: "ivy", name: "Ivy", avatar: Avatar(symbol: "star", colorHex: "#112233"), sortOrder: 0,
+        updatedAt: t0, deviceId: "server-issued", deleted: false))
+    #expect(await run(r))
+    #expect(r.0.load() == FamilyOwnerMigration.unknownFamily)
+    // Joining any family clears it, after asking.
+    #expect(
+      LocalFamily.family(r.0.load()!).decision(forJoining: "famA") == .clear)
+  }
+
+  @Test func queuedChangesUnderAFamilyIssuedDeviceIdMarkTheDevice() async throws {
+    let r = rig()
+    try await r.3.append(listen("ivy", "ep1", device: "server-issued"))
+    #expect(await run(r))
+    #expect(r.0.load() == FamilyOwnerMigration.unknownFamily)
+  }
+
+  @Test func aDeviceWithOnlyItsOwnWritesIsNotMarked() async throws {
+    let r = rig()
+    try await r.2.upsert(
+      Profile(
+        id: "ivy", name: "Ivy", avatar: Avatar(symbol: "star", colorHex: "#112233"), sortOrder: 0,
+        updatedAt: t0, deviceId: local, deleted: false))
+    try await r.3.append(listen("ivy", "ep1", device: local))
+    #expect(!(await run(r)))
+    #expect(r.0.load() == nil)
+  }
+
+  @Test func anEmptyDeviceOrOneWithARecordOrPairedIsLeftAlone() async throws {
+    let empty = rig()
+    #expect(!(await run(empty)))
+    let recorded = rig()
+    recorded.0.save("famA")
+    try await recorded.3.append(listen("ivy", "ep1", device: "server-issued"))
+    #expect(!(await run(recorded)))
+    #expect(recorded.0.load() == "famA")
+    let paired = rig()
+    paired.1.set(.paired(FakeSyncServer().device()))
+    try await paired.3.append(listen("ivy", "ep1", device: "server-issued"))
+    #expect(!(await run(paired)))
+    #expect(paired.0.load() == nil)
   }
 }
 
@@ -438,6 +617,15 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     _ = flow.open(URL(string: PairingFlowTests.link)!)
     await flow.join()
     #expect(calls.pairs == 0)
+  }
+
+  @Test func aDeviceThatHoldsAFamilysDataDoesNotListItsListenersAsJoining() {
+    let flow = PairingFlow(
+      policy: PairingFlowTests.policy, deviceName: "x", sessionApiBase: { nil },
+      pairedApiBase: { nil }, localListenerNames: { ["Ivy", "Theo"] },
+      holdsFamilyData: { true }, rememberApiBase: { _ in }, pair: { _, _, _ in })
+    #expect(flow.open(URL(string: PairingFlowTests.link)!))
+    #expect(flow.joiningListeners == nil)
   }
 
   @Test func aDeviceWithNothingOfAFamilysJoinsWithoutAsking() async {

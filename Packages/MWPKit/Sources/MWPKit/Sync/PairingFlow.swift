@@ -50,6 +50,7 @@ public enum PairingFailure: Equatable, Sendable {
   public static let badLinkText =
     "That link didn't work. Scan the code again or paste the whole link."
   public static let badCodeText = "Codes are 6 letters and numbers, like ABC234."
+  // TODO(#134): with the single-host fallback a fresh device can type a bare code, and this goes.
   public static let needsHostText =
     "Scan the code or paste the link first, so this device knows where your family is."
   public static let reconnectText = "Reconnect this device to your family."
@@ -216,9 +217,11 @@ public enum PairingFailure: Equatable, Sendable {
 
   /// On the confirmation of a never-paired device with listeners: who will join the family
   /// ("Ivy and Theo on this device will join the family."), so nobody is surprised to find two
-  /// Ivys. Nil otherwise (a paired device's listeners already belong to its family).
+  /// Ivys. Nil otherwise (a paired device's listeners already belong to its family, and one that
+  /// was in a family and was disconnected holds that family's listeners, which a different family
+  /// clears rather than takes in).
   public var joiningListeners: String? {
-    guard link != nil, !isAlreadyPaired else { return nil }
+    guard link != nil, !isAlreadyPaired, !holdsFamilyData() else { return nil }
     return Self.joiningListenersText(localListenerNames())
   }
 
@@ -273,10 +276,13 @@ public enum PairingFailure: Equatable, Sendable {
 
 /// Where a pairing link may open without the grown-up check.
 public enum PairingGate {
-  /// Only on a device that has never been paired (or was disconnected locally): there is no
-  /// family on it to protect yet. A paired device, or one whose Keychain can't be read, keeps
-  /// the link waiting for the grown-up check.
-  public static func mayOpenWithoutGrownUpCheck(_ credentials: SyncCredentialsLoad) -> Bool {
-    credentials == .notPaired
+  /// Only on a device that has never been in a family: there is none on it to protect yet. A
+  /// paired device, one that was and still holds that family's data (`owner`: the family it
+  /// belonged to, kept after Disconnect), or one whose Keychain can't be read, keeps the link
+  /// waiting for the grown-up check.
+  public static func mayOpenWithoutGrownUpCheck(
+    _ credentials: SyncCredentialsLoad, owner: String? = nil
+  ) -> Bool {
+    credentials == .notPaired && owner == nil
   }
 }
