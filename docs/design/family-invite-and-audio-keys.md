@@ -1,6 +1,6 @@
 # Family invites (#134) and per-family audio keys (#135): design
 
-Status: draft, revision 3 (two rounds of review folded in; see "Revision 2 changes" and "Revision 3 changes" at the end) · 2026-12-13 · Part of epic #133
+Status: ready for review, revision 4 (three rounds of review folded in; see the revision logs at the end) · 2026-12-13 · Part of epic #133
 
 Sources checked on 2026-12-13:
 
@@ -243,7 +243,7 @@ Routing on length alone is safe: a 10-character code is never a valid 6-characte
 ### Sync (`POST /sync`)
 
 1. `authenticate`. It already reads DEVICE; extend `Device` with `audio_key_id`, `audio_key_at` and `last_seen_at`.
-2. `key = family_keys.current(family_id)`, before any op is applied, as today.
+2. `key = family_keys.current(family_id)`, before any op is applied, as today. It reads AUDIOKEY with `ConsistentRead=True`, so a disable or promote is seen at once.
    - `state = disabled`: `unauthorized`. This is unreachable in practice (every device is revoked) and is defence in depth.
    - A current `keyId` (`state = active`): that key. Pending fields from a rotation in progress are ignored.
    - No current `keyId` (no AUDIOKEY at all, or only a first issue's pending fields), with `keyedAtCreation` absent or false: the legacy key, while the existing `AUDIO_KEY_PARAM` env var is set. One name, unchanged. A legacy family therefore keeps syncing and pairing normally while its first issue runs, if it stops, and after ABORT.
@@ -323,7 +323,7 @@ Terraform keeps owning only the legacy `audio-key` entry, through `aws_cloudfron
 | `family-audio-reconcile [DELETE_ORPHANS=1]` | Reads in a fixed order: **first** KVS `names()`, **then** a strongly consistent scan (`ConsistentRead=True`) of every AUDIOKEY's `liveKeyIds`. Any name present at `names()` time was put after its id was recorded, so the later scan must see that id; the reverse order could mistake a fresh issue for an orphan. Reports counts and the affected family ids, never key ids or keys. **Orphans** are `k-` names that no family records. **Missing** ids are recorded by a family but absent from the KVS; that is expected only for a pending id whose put failed. With `DELETE_ORPHANS=1`: **refused while any family has a `pendingKeyId`**. Otherwise, before each delete, it re-checks with a strongly consistent read that no family records the id (a scan filtered on `contains(liveKeyIds, :id)`), and skips it if one does. Orphans should be impossible, because ids are recorded before the put; reconcile is the backstop. |
 | `family-audio-retire-previous FAMILY=` | Refuses unless every non-revoked device in the family has the current key. Then KVS `delete(k-<previousKeyId>)`, then removes the id from `liveKeyIds` and clears `previousKeyId`. A family whose earlier key was the **legacy** key has no `previousKeyId`: the legacy key is retired only by PR 7. |
 | `audio-legacy-retire-check` | Exits 0 only if every enabled family is `active` and every non-revoked device has its family's current key. It gates PR 7. |
-| `family-disable FAMILY= [YES=1]` | Asks you to type the family id unless `YES=1`. (1) META `disabledAt`, which blocks every code. (2) Revoke unused invites. (3) Revoke every device (existing `Auth.revoke`). (4) AUDIOKEY `state=disabled`, which makes any running issue fail its promote and see its id removed. (5) Delete **every** name in `liveKeyIds` from the KVS, removing each id from the set only after its delete succeeds (not-found counts as success). Then `REMOVE pendingKey, pendingKeyId`. (6) Confirm with `names()` that none of the family's ids remain in the KVS. Then poll `HEAD` with the current key (and the pending key, if any; only these two are stored in plain text) until 403, and print the elapsed time. Idempotent and safe to re-run; a re-run finishes whatever is still in the set. **Refuses a family that has neither a current key nor `keyedAtCreation`**: such a family is served the legacy key, and cutting that off would cut off everyone. **Warns** if any device last had the legacy key, which stays live until PR 7. |
+| `family-disable FAMILY= [YES=1]` | Asks you to type the family id unless `YES=1`. (1) META `disabledAt`, which blocks every code. (2) Revoke unused invites. (3) Revoke every device (existing `Auth.revoke`). (4) **One** `UpdateItem` on AUDIOKEY, before any KVS name is deleted: `SET #state = :disabled` and `REMOVE pendingKey, pendingKeyId`, with `ReturnValues=ALL_OLD`. The returned item is the snapshot: every id in `liveKeyIds` plus `pendingKeyId`, and, in memory only, the current and pending keys for the poll. Any running issue now fails its promote and deletes its own name. (5) Delete every snapshotted name from the KVS, removing each id from `liveKeyIds` only after its delete succeeds (not-found counts as success). (6) Confirm with `names()` that none of the **snapshotted** ids remain in the KVS. Then poll `HEAD` with the snapshotted current key (and pending key, if any; only these two are stored in plain text) until 403, and print the elapsed time. Idempotent and safe to re-run; a re-run finishes whatever is still in the set. **Refuses a family that has neither a current key nor `keyedAtCreation`**: such a family is served the legacy key, and cutting that off would cut off everyone. **Warns** if any device last had the legacy key, which stays live until PR 7. |
 | `family-invite LABEL= [DAYS=7] [OUT=~/Downloads]` | Create a family (META with `label`), issue its key (the full sequence below, without the settle wait because there are no devices yet), then create the invite. |
 | `family-invite FAMILY= [DAYS=] [OUT=]` | Re-invite an existing, enabled family. Revokes that family's older unused invites first, so a family has at most one live invite. |
 | `family-invite-revoke FAMILY= [INVITE=]` | Query the family's `INVITE#` index items. For each one (or only the one named), `UpdateItem` on `INVITE#{codeHash}` / `INVITE` with `SET revoked = :t, revokedAt = :now` and condition `attribute_exists(pk) AND used = false`. A failed condition is reported as "already used or gone" and skipped. A later redeem of that code gets `invite_expired`. |
@@ -337,7 +337,7 @@ Terraform keeps owning only the legacy `audio-key` entry, through `aws_cloudfron
 1. **Record the intent first.** Generate the key. `UpdateItem AUDIOKEY`: `SET pendingKey, pendingKeyId, updatedAt, keyedAtCreation = if_not_exists(keyedAtCreation, :false)`, `ADD liveKeyIds :id`. **`state` is not touched**: a legacy family keeps getting the shared key and an active family keeps getting its current key. Condition: `attribute_not_exists(previousKeyId) AND attribute_not_exists(pendingKeyId) AND (attribute_not_exists(#state) OR #state <> :disabled)`.
 2. **KVS** `put(k-<pendingKeyId>)`. Then re-read AUDIOKEY with `ConsistentRead`. If `pendingKeyId` no longer contains our id (a disable or ABORT ran meanwhile), delete the name again and stop with an error.
 3. **Prove it works.** Always poll `HEAD catalog.json?k=<pending>` on our nearest edge until 200 (timeout 10 minutes), even for a family with no devices. If the family has devices, also wait `SETTLE` (default 60 s, about ten times the "few seconds" AWS gives for propagation) for the other edges.
-4. **Promote.** `UpdateItem AUDIOKEY`: `SET audioKey = pendingKey, keyId = pendingKeyId, #state = :active`, and `previousKeyId = <old keyId>` when there was an old **family** key. `REMOVE pendingKey, pendingKeyId`. Condition: `pendingKeyId = :id AND (attribute_not_exists(#state) OR #state <> :disabled)`.
+4. **Promote.** `UpdateItem AUDIOKEY`: `SET audioKey = pendingKey, keyId = pendingKeyId, #state = :active`, and `previousKeyId = <old keyId>` when there was an old **family** key. `REMOVE pendingKey, pendingKeyId`. Condition: `pendingKeyId = :id AND (attribute_not_exists(#state) OR #state <> :disabled)`. **Whenever promote fails**, whether from a disable, an ABORT, or anything else, issue deletes its own KVS name before it exits with an error. A disable that snapshotted the id deletes it too, and a second delete is harmless.
 
 Devices pick up the new key on their next sync.
 
@@ -347,7 +347,7 @@ If a run stops after step 1, the id is already in `liveKeyIds`, so disable and r
 - `ABORT=1` restores what step 1 found:
   1. Delete the KVS name.
   2. `REMOVE pendingKey, pendingKeyId`, `DELETE liveKeyIds :id`.
-  3. If step 1 had created the item, delete it. That is the case when nothing else is left: no `keyId`, no `state`, no `previousKeyId`, empty `liveKeyIds` and `keyedAtCreation = false`. The delete is conditional on exactly that shape. The legacy family is then back to having no AUDIOKEY item, as before the run.
+  3. If step 1 had created the item, delete it. That is the case when nothing else is left: no `keyId`, no `state`, no `previousKeyId`, `attribute_not_exists(liveKeyIds)` (DynamoDB removes a string set when its last element is deleted, because a set cannot be empty) and `keyedAtCreation = false`. The delete is conditional on exactly that shape. The legacy family is then back to having no AUDIOKEY item, as before the run.
   4. A `keyedAtCreation` item keeps its flag.
   5. An active family keeps its current key; `state` was never changed.
 
@@ -482,7 +482,7 @@ The test KVS and the candidate stay as a permanent fixture for later function ch
 |---|---|---|---|
 | 1 (function) | until E1 | **roll forward only** | The old function knows only `audio-key`, so every keyed family would get 403. |
 | 2 (Lambda read path) | until E1 | **roll forward only** | The old Lambda returns the shared key to every family. Before E2 that only undoes the migration; after E2 it hands family B the shared key, and cutting B off would then mean rotating the key for everyone. |
-| 3 (admin, local CDN) | always | | Operator-side only. Keys already in the KVS and DynamoDB keep working. |
+| 3 (admin, local CDN) | always | | Operator-side only. Keys already in the KVS and DynamoDB keep working. **After reverting PR 3, do not create families until it is re-landed.** The old `family-create` would make a family with no AUDIOKEY item, which would be served the shared key. |
 | 4 (disable) | always | | Operator-side only. |
 | 5 (backend invites) | always | | The old redeem refuses 10-character codes as `invalid_code`. Unused invites stop working; nothing leaks. |
 | 6 (app) | n/a | | A TestFlight build is not reverted. Ship a fixed build. |
@@ -510,7 +510,8 @@ A function bug found after E1 is fixed forward: change `function.js`, test it on
   - `RESUME=1` and `ABORT=1` after a stop at each step.
   - ABORT restores the prior shape: the item is deleted when step 1 created it, a `keyedAtCreation` item keeps its flag, and an active family's current key is untouched.
   - After the put, an id that is no longer pending (disabled or aborted meanwhile) gets its KVS name deleted again.
-  - Promote fails on a disabled family.
+  - Promote fails on a disabled family, and issue then deletes its own KVS name.
+  - `current()` issues its AUDIOKEY `GetItem` with `ConsistentRead=True` (assert on the recorded call).
   - **Legacy family during its first issue** (stopped after step 1 and after step 2) and **after ABORT**:
     - `/sync` returns 200 with the legacy key, never `busy`;
     - a pairing code redeems with the legacy key;
@@ -549,7 +550,10 @@ A function bug found after E1 is fixed forward: change `function.js`, test it on
   - Reconcile: an orphan name is reported and, with `DELETE_ORPHANS=1`, deleted; a pending id whose put failed is reported as missing.
   - `DELETE_ORPHANS=1` is refused while any family has a pending id.
   - An id recorded between the report and the delete is skipped by the per-delete consistent re-check.
-  - `family-disable` removes the pending fields.
+  - `family-disable` ordering (PR 4):
+    - One `UpdateItem` sets `disabled` and removes the pending fields before any KVS delete.
+    - The deletes and the `names()` confirm cover the snapshot (`liveKeyIds` plus `pendingKeyId`).
+    - An issue racing the disable, with its put before step 4 and its promote after, ends with its name gone from the KVS.
   - The static check fails when a fixture-fed KVS key points at the serving store.
   - `family-disable` deletes every id in `liveKeyIds`, is idempotent, refuses an unkeyed family and warns about devices that last had the legacy key.
   - `delete` of a missing key succeeds; `delete` against a missing store fails.
@@ -767,3 +771,14 @@ A second rotation before step 3 is refused.
 - **N-a.** A static check that every fixture-fed KVS key references the test store. `cdn-check` now requires 403 for both dummy keys on the distribution.
 - **N-b.** A family holds at most 2 KVS entries, which is room for about 39,000 families.
 - **N-c.** A failed revoke reports "already used or gone".
+
+## Revision 4 changes (nits on 9785856)
+
+- **L-a.**
+  - Disable step 4 is now one `UpdateItem`, run before any KVS delete. It sets `disabled`, REMOVEs the pending fields and returns `ALL_OLD`.
+  - That snapshot (`liveKeyIds` plus `pendingKeyId`) drives the deletes and the step 6 confirm.
+  - Issue deletes its own name whenever promote fails.
+  - An ordering test is added to PR 4's list.
+- **L-b.** `current()` reads AUDIOKEY with `ConsistentRead=True`, with a unit test that asserts it.
+- **N-a.** ABORT's delete condition now uses `attribute_not_exists(liveKeyIds)`, because DynamoDB string sets cannot be empty.
+- **N-b.** The rollback table now says: after reverting PR 3, do not create families until it is re-landed.
