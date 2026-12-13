@@ -85,4 +85,12 @@ public actor InMemoryFamilyStore: FamilyStore {
   public func listenCount(profileId: String, episodeId: String) async throws -> Int {
     events.values.filter { $0.profileId == profileId && $0.episodeId == episodeId }.count
   }
+
+  public func removeAll() async throws {
+    profilesByID = [:]
+    progressByKey = [:]
+    statesByProfile = [:]
+    favouritesByKey = [:]
+    events = [:]
+  }
 }

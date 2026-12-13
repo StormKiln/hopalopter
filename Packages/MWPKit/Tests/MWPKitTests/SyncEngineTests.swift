@@ -57,6 +57,7 @@ private actor FlakyOutbox: SyncOutbox {
   }
   func quarantine(seq: Int) async throws { try await inner.quarantine(seq: seq) }
   func quarantinedCount() async throws -> Int { try await inner.quarantinedCount() }
+  func removeAll() async throws { try await inner.removeAll() }
   func rewriteDeviceId(to newId: String) async throws -> Int {
     rewriteCalls += 1
     if rewriteFailures > 0 {

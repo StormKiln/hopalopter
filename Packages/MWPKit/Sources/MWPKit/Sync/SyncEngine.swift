@@ -80,11 +80,16 @@ public struct StuckOp: Equatable, Sendable {
   /// Called during `pair` with the server-issued device id, before the first sync. The app
   /// switches its `DeviceIdProvider` here so new writes carry the new id.
   @ObservationIgnored public var onPaired: (@MainActor (String) -> Void)?
+  /// Called by `pair` when joining a different family cleared the old family's listeners, places,
+  /// hearts, listens and queued changes (before `onPaired`). The app clears what it keeps beside
+  /// them (`FamilyLocalState`, the selection and kid mode) and reloads its screens.
+  @ObservationIgnored public var onFamilyDataCleared: (@MainActor () -> Void)?
 
   @ObservationIgnored private let api: SyncAPI
   @ObservationIgnored private let credentials: any SyncCredentialsStoring
   @ObservationIgnored private let outbox: any SyncOutbox
   @ObservationIgnored private let store: any FamilyStore
+  @ObservationIgnored private let owner: any FamilyOwnerStoring
   @ObservationIgnored private let clock: any WallClock
   @ObservationIgnored private let sleeper: @Sendable (Duration) async throws -> Void
   @ObservationIgnored private let jitter: @Sendable () -> Double
@@ -107,7 +112,8 @@ public struct StuckOp: Equatable, Sendable {
 
   public init(
     api: SyncAPI, credentials: any SyncCredentialsStoring, outbox: any SyncOutbox,
-    store: any FamilyStore, clock: any WallClock,
+    store: any FamilyStore, owner: any FamilyOwnerStoring = MemoryFamilyOwner(),
+    clock: any WallClock,
     sleeper: @escaping @Sendable (Duration) async throws -> Void = {
       try await Task.sleep(for: $0)
     },
@@ -117,6 +123,7 @@ public struct StuckOp: Equatable, Sendable {
     self.credentials = credentials
     self.outbox = outbox
     self.store = store
+    self.owner = owner
     self.clock = clock
     self.sleeper = sleeper
     self.jitter = jitter
@@ -178,6 +185,12 @@ public struct StuckOp: Equatable, Sendable {
   ///
   /// Order, chosen so no local write can be lost:
   /// 1. `redeem` (consumes the code).
+  /// 1b. If the family just redeemed is not the one this device's data belongs to
+  ///    (`LocalFamily`), clear that data: rewind the old credentials' cursor to the start (so a
+  ///    clear that stops half way heals by reading the old family's history again), empty the
+  ///    queue (so nothing of the old family can reach the new one's server), then the store.
+  ///    Runs were cancelled above and `isPairing` holds new ones back, so nothing is sent in
+  ///    between. The same family keeps everything.
   /// 2. Save the credentials. If this fails, the outbox is untouched (still the local id) and
   ///    the error is thrown; the user needs a new code.
   /// 3. Rewrite the outbox to the server `deviceId`. A failure here is not thrown: every run
@@ -206,8 +219,10 @@ public struct StuckOp: Equatable, Sendable {
     await runTask?.value
 
     let creds: SyncCredentials
+    let cleared: Bool
     do {
       creds = try await api.redeem(link, deviceName: deviceName)
+      cleared = try await clearLocalFamilyIfDifferent(from: localFamily(), joining: creds.familyId)
       try credentials.save(creds)
     } catch {
       // We may have cancelled a run: put the status back and sync the old credentials again.
@@ -225,6 +240,8 @@ public struct StuckOp: Equatable, Sendable {
     stuckOp = nil
     serverOpTypes = nil
     status = .idle(lastSyncedAt: nil)
+    owner.save(creds.familyId)
+    if cleared { onFamilyDataCleared?() }
     _ = try? await outbox.rewriteDeviceId(to: creds.deviceId)
     onPaired?(creds.deviceId)
     isPairing = false
@@ -232,11 +249,37 @@ public struct StuckOp: Equatable, Sendable {
     requestSync(reason: .paired)
   }
 
-  /// Forgets the credentials. Local profiles, places and listens stay; pending ops stay in the
-  /// outbox and are rewritten to the new device id if this device is paired again.
+  /// What this device's data belongs to: the family it is paired with, else the one it last was
+  /// (`owner`), else nothing (never paired), else unknown when the Keychain cannot be read.
+  private func localFamily() -> LocalFamily {
+    switch credentials.load() {
+    case .paired(let c): .family(c.familyId)
+    case .notPaired: owner.load().map(LocalFamily.family) ?? .none
+    case .unavailable: owner.load().map(LocalFamily.family) ?? .unknown
+    }
+  }
+
+  /// Step 1b of `pair`. True when something was cleared.
+  private func clearLocalFamilyIfDifferent(from local: LocalFamily, joining familyId: String)
+    async throws -> Bool
+  {
+    guard local.mustClear(forJoining: familyId) else { return false }
+    if case .paired(var old) = credentials.load(), old.cursor != 0 {
+      old.cursor = 0
+      try credentials.save(old)
+    }
+    try await outbox.removeAll()
+    try await store.removeAll()
+    return true
+  }
+
+  /// Forgets the credentials. Local profiles, places and listens stay (still the old family's:
+  /// joining another one clears them first); pending ops stay in the outbox and are rewritten to
+  /// the new device id if this device is paired again.
   public func disconnect() {
     generation += 1
     runTask?.cancel()
+    if case .paired(let c) = credentials.load() { owner.save(c.familyId) }
     credentials.clear()
     serverOpTypes = nil
     revokedToken = nil

@@ -45,6 +45,15 @@ public final class ListenerSelection {
     if let kid = kidMode.profileId, !order.contains(kid) { kidMode.listenerRemoved() }
   }
 
+  /// This device joined another family: nobody is selected and kid mode is off, as on a device
+  /// never used. The old family's listeners are gone, and their ids mean nothing to the new one.
+  public func resetForNewFamily() {
+    kidMode.reset()
+    grownUpIds = []
+    order = []
+    defaults.removeObject(forKey: Self.defaultsKey)
+  }
+
   /// Whether `enterKidMode` would go ahead, so a caller can prepare (stop a paused story) only
   /// when it will.
   public func canEnterKidMode(profileId: String, gate: GrownUpGate) -> Bool {

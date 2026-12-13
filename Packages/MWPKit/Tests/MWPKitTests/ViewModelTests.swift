@@ -203,6 +203,7 @@ private actor HeldListenStore: FamilyStore {
     if holding { await withCheckedContinuation { waiters.append($0) } }
     return try await inner.listenCount(profileId: profileId, episodeId: episodeId)
   }
+  func removeAll() async throws { try await inner.removeAll() }
 }
 
 /// Starts `refresh` while the store holds reads, switches the selection from Ivy to Theo,

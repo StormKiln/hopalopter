@@ -34,7 +34,7 @@ import os
   /// Uploads this device's changes and applies the family's (see `wireSync`).
   let sync: SyncEngine
   /// For "Add a device" (`createPairingCode`); the engine has its own reference.
-  let syncAPI = SyncAPI()
+  let syncAPI: SyncAPI
   /// Which API hosts pairing links may name (Info.plist `MWPAllowedAPIHosts`).
   let pairingPolicy = PairingPolicy.fromInfoPlist()
   @ObservationIgnored private var syncTriggers: SyncTriggers?
@@ -43,6 +43,9 @@ import os
   /// Paired CDN + audio key; `didChange(endpoint:)` follows key rotations.
   let networkEndpoint: NetworkContentEndpointProvider
   private let defaults: UserDefaults
+  /// Which family this device's listeners, places and queued changes belong to, kept after
+  /// "Disconnect" so joining a different family clears them first (`SyncEngine.pair`).
+  private let familyOwner: DefaultsFamilyOwner
   let catalog: CatalogStore
   let files: FileStore
   let downloads: DownloadManager
@@ -134,6 +137,33 @@ import os
     var url: URL?
   }
 
+  /// "Join your family" was put aside (or this launch is a UI test that does not look at it).
+  private(set) var joinYourFamilyDismissed: Bool
+
+  /// The first-run start is showing: unpaired, nobody added, not put aside.
+  var showsJoinYourFamily: Bool {
+    sync.status == .notConnected
+      && FirstRunJoin.shouldShow(
+        credentials: credentials.load(), hasListeners: !profiles.profiles.isEmpty,
+        dismissed: joinYourFamilyDismissed)
+  }
+
+  /// "Look around first": not offered again on this device.
+  func dismissJoinYourFamily() {
+    FirstRunJoin.dismiss(defaults)
+    joinYourFamilyDismissed = true
+  }
+
+  /// This device holds a family's data: it is paired, or was and still has that family's
+  /// listeners and places. Joining then needs a grown-up's confirmation (a different family clears
+  /// them). Unreadable credentials count: they may be a family's.
+  var holdsFamilyData: Bool {
+    switch credentials.load() {
+    case .paired, .unavailable: true
+    case .notPaired: familyOwner.load() != nil
+    }
+  }
+
   /// A pairing link may open Connect without the grown-up check only on a never-paired device.
   var mayConnectWithoutGrownUpCheck: Bool {
     PairingGate.mayOpenWithoutGrownUpCheck(credentials.load())
@@ -189,6 +219,16 @@ import os
     let support = storage.support
     let defaults = storage.defaults
     self.defaults = defaults
+    familyOwner = DefaultsFamilyOwner(defaults: defaults)
+    #if DEBUG
+      joinYourFamilyDismissed =
+        FirstRunJoin.isDismissed(defaults)
+        || (DebugLaunch.isUITestFixture && !DebugLaunch.showsFirstRunJoin)
+      syncAPI = DebugFakeFamilies.isOn ? DebugFakeFamilies.api() : SyncAPI()
+    #else
+      joinYourFamilyDismissed = FirstRunJoin.isDismissed(defaults)
+      syncAPI = SyncAPI()
+    #endif
     #if DEBUG
       try DebugLaunch.simulateStoreFailureOnce()
       DebugLaunch.seedKidModeIfRequested(defaults)
@@ -286,7 +326,8 @@ import os
     nowPlaying = NowPlayingModel(engine: engine, catalog: catalog, profiles: profiles)
     carPlay = CarPlayModel(home: home, who: who, catalog: catalog, engine: engine, store: store)
     sync = SyncEngine(
-      api: syncAPI, credentials: credentials, outbox: stack.outbox, store: store, clock: clock)
+      api: syncAPI, credentials: credentials, outbox: stack.outbox, store: store,
+      owner: familyOwner, clock: clock)
     let castBridge = GoogleCastBridge()
     self.castBridge = castBridge
     cast = CastSessionModel(
@@ -389,6 +430,7 @@ import os
   /// Engine callbacks. They run after a run has finished, so they may request more syncs.
   private func wireSync() {
     sync.onPaired = { [deviceIds] deviceId in deviceIds.didPair(deviceId: deviceId) }
+    sync.onFamilyDataCleared = { [weak self] in self?.forgetPreviousFamily() }
     sync.onAudioKeyChanged = { [weak self] endpoint in
       guard let self else { return }
       // A run that finished just after "Disconnect" may still report a key: ignore it.
@@ -415,6 +457,19 @@ import os
     // (after any run before it is over), so a run's end that belongs to the old state can't
     // reopen the gate.
     sync.onPairingDrainStarting = { [weak self] in self?.autoDownloads.syncStarting() }
+  }
+
+  /// The engine cleared the previous family's store and queue: forget what this device keeps
+  /// beside them (who was listening, kid mode, a bedtime, a resuming speaker). Downloads and the
+  /// app's settings are the device's and stay. The screens reload when `pair` finishes.
+  private func forgetPreviousFamily() {
+    FamilyLocalState.clear(defaults)
+    selection.resetForNewFamily()
+    releaseKidHold()
+    holdEmptySelection = false
+    needsWhoListening = false
+    pendingListeners?.cancel()
+    pendingListeners = nil
   }
 
   /// The CDN or audio key changed (pairing, rotation, disconnect): reload the catalog with it

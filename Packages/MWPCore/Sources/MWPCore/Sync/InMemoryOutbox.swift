@@ -43,4 +43,6 @@ public actor InMemoryOutbox: SyncOutbox {
     }
     return n
   }
+
+  public func removeAll() async throws { rows = [] }
 }

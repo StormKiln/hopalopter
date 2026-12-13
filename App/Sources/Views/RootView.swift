@@ -2,7 +2,8 @@ import MWPCore
 import MWPKit
 import SwiftUI
 
-/// Launch flow: kid mode on → the kid screen; no profiles → "Add the first listener"; nobody
+/// Launch flow: kid mode on → the kid screen; no profiles → "Join your family" (an unpaired device,
+/// until put aside), then "Add the first listener"; nobody
 /// selected on this device → "Who's listening?"; otherwise the main tabs (iPhone) or sidebar (iPad).
 struct RootView: View {
   @Environment(AppContainer.self) private var app
@@ -21,8 +22,13 @@ struct RootView: View {
         KidModeView()
           .transition(.opacity)
       } else if app.profiles.profiles.isEmpty {
-        OnboardingView()
-          .transition(.opacity)
+        if app.showsJoinYourFamily {
+          JoinYourFamilyView()
+            .transition(.opacity)
+        } else {
+          OnboardingView()
+            .transition(.opacity)
+        }
       } else if app.needsWhoListening {
         WhoListeningView {
           withAnimation(.easeInOut(duration: 0.35)) { app.needsWhoListening = false }

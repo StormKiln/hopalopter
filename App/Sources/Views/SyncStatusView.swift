@@ -156,7 +156,8 @@ struct SyncSection: View {
     } message: {
       Text(
         "This device stops syncing with your family. Its listeners and places stay here; the "
-          + "family's other devices keep theirs.")
+          + "family's other devices keep theirs. If this device then joins a different family, "
+          + "they are removed from it first.")
     }
   }
 

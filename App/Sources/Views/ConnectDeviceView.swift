@@ -64,6 +64,7 @@ struct ConnectDeviceView: View {
       pairedApiBase: { app.pairedApiBase },
       isDisconnected: { app.sync.status == .disconnected },
       localListenerNames: { app.profiles.profiles.filter { !$0.deleted }.map(\.name) },
+      holdsFamilyData: { app.holdsFamilyData },
       rememberApiBase: { app.lastPairingApiBase = $0 },
       pair: { link, name, replacing in
         try await app.pair(link, deviceName: name, replacingExisting: replacing)
@@ -255,6 +256,7 @@ private struct EntryStep: View {
 private struct ConfirmStep: View {
   @Bindable var flow: PairingFlow
   @Environment(\.palette) private var palette
+  @State private var askingSwitch = false
 
   private var pairing: Bool {
     if case .pairing = flow.step { return true }
@@ -285,20 +287,12 @@ private struct ConfirmStep: View {
     }
 
     if let warning = flow.replaceWarning {
-      HStack(alignment: .top, spacing: 12) {
-        Image(systemName: "exclamationmark.triangle.fill")
-          .font(.system(size: 18, weight: .semibold))
-          .foregroundStyle(palette.berry)
-          .accessibilityHidden(true)
-        Text(warning)
-          .font(.sans(16, .semibold))
-          .foregroundStyle(palette.ink)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .padding(16)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(RoundedRectangle(cornerRadius: 20).fill(palette.surface))
-      .accessibilityElement(children: .combine)
+      WarningCard(text: warning)
+        .accessibilityIdentifier("connect.replaceWarning")
+    }
+    if let warning = flow.switchWarning {
+      WarningCard(text: warning)
+        .accessibilityIdentifier("connect.switchWarning")
     }
 
     VStack(alignment: .leading, spacing: 8) {
@@ -321,7 +315,11 @@ private struct ConfirmStep: View {
     }
 
     Button {
-      flow.startJoin()
+      if flow.needsSwitchConfirmation {
+        askingSwitch = true
+      } else {
+        flow.startJoin()
+      }
     } label: {
       if pairing {
         HStack(spacing: 12) {
@@ -339,6 +337,15 @@ private struct ConfirmStep: View {
     .buttonStyle(SquishButtonStyle())
     .disabled(pairing)
     .accessibilityIdentifier("connect.join")
+    // A grown-up's yes, in words, before anything is removed: the code may be for another family.
+    .confirmationDialog("Join this family?", isPresented: $askingSwitch, titleVisibility: .visible) {
+      Button("Join this family", role: .destructive) {
+        flow.confirmSwitch()
+        flow.startJoin()
+      }
+    } message: {
+      Text(flow.switchConfirmationMessage)
+    }
 
     if !pairing {
       Button {
@@ -348,6 +355,29 @@ private struct ConfirmStep: View {
       }
       .buttonStyle(SquishButtonStyle())
     }
+  }
+}
+
+/// A caution on the confirmation (replacing a family, clearing one's data).
+private struct WarningCard: View {
+  let text: String
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 12) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .font(.system(size: 18, weight: .semibold))
+        .foregroundStyle(palette.berry)
+        .accessibilityHidden(true)
+      Text(text)
+        .font(.sans(16, .semibold))
+        .foregroundStyle(palette.ink)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(16)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 20).fill(palette.surface))
+    .accessibilityElement(children: .combine)
   }
 }
 

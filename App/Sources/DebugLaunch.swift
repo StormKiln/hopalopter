@@ -49,6 +49,14 @@
   ///   auto-stop) until the microphone is tapped; `-StartVoice` taps the microphone at launch.
   /// - `-FakeSpeechAlternatives <a|b>`: with `-FakeSpeech`, the fake recogniser also offers these
   ///   other readings (separated by `|`) before the final words.
+  /// - `-ShowFirstRunJoin`: with `-UITestFixture`, the first-run "Join your family" start shows
+  ///   (with `-NoProfiles`); without it the fixture skips the start, as if it had been put aside,
+  ///   so the tests of what comes after it begin there.
+  /// - `-FakeFamilies`: the sync service is in the app (`DebugFakeFamilies`): code `AAAAAA` joins
+  ///   family A, `BBBBBB` family B (which has one listener, Milo, and refuses any change sent to
+  ///   it, so a sync that ends "Synced just now" sent nothing). `-FakeFamilyAOffline`: family A
+  ///   cannot be reached, so what the device queued stays queued. Link:
+  ///   `mwp://pair?code=AAAAAA&api=http%3A%2F%2F127.0.0.1%3A9%2Fprod`.
   /// - `-OpenConnect`: opens "Connect this device" (screenshots).
   /// - `-GrownUp`: starts with the grown-up check passed (screenshots).
   /// - `-ShowAddDevice`: opens "Add a device" once this device is paired (screenshots).
@@ -76,6 +84,11 @@
     static var kidModeExitFingers: Int {
       ProcessInfo.processInfo.arguments.contains("-KidModeOneFingerHold")
         ? 1 : GrownUpHoldGesture.kidModeExitFingers
+    }
+
+    /// `-ShowFirstRunJoin`: see above.
+    static var showsFirstRunJoin: Bool {
+      ProcessInfo.processInfo.arguments.contains("-ShowFirstRunJoin")
     }
 
     /// `-SeedKidModeRemoved`: called before `ListenerSelection` reads its defaults.
