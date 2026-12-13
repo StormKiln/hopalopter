@@ -134,13 +134,14 @@ slash); append `audioKey` to every CDN URL as `?k=<audioKey>`.
 `mwp://pair?code=XXXXXX&api=<urlencoded API base URL>`; the app takes the sync API base URL
 from `api` and the CDN origin from `cdnBase` in this response, and persists both.
 
-**Audio key rotation.** The key is a single shared secret. The operator rotates it with
-`terraform apply -replace=random_password.audio_key`, which updates the SSM parameter and the
-CloudFront KeyValueStore. The Lambda caches the key for at most 5 minutes, and `/sync` returns
-the current key as `audioKey` on every success, so devices pick up a rotated key on their next
-sync. Until CloudFront's KVS change has propagated (typically seconds, occasionally longer) and
-the device has synced, requests with the old or new key may 403: refresh the key from `/sync`
-and retry.
+**Audio key.** `audioKey` is per family, opaque, and may change on any `/sync` (a rotation, or
+the family moving from the shared key to a key of its own). A family that has no key of its own is
+served the shared key. New keys are 43 characters of `[A-Za-z0-9_-]`; clients keep validating 16-128
+characters of that set. The CDN refuses a `k` outside that shape with 403 without a lookup. When a
+key changes, the previous one keeps working until the operator retires it, so a device that has
+not synced yet keeps playing; a request that still gets 403 should refresh the key from `/sync`
+and retry. The Lambda reads the family's key on every `/sync` and redeem (strongly consistent), so
+a change is seen at once. The shared key is cached for at most 5 minutes.
 
 ### `POST /pair/codes` (bearer)
 
@@ -152,7 +153,7 @@ Empty body. Creates a pairing code for the caller's family. Response
 Request `{"cursor": <int, 0 at first>, "ops": [<op>, ...]}` with at most 500 ops, each
 stamped with the caller's own `deviceId` and with a date no more than 24 h in the future.
 Response `{"applied": <int>, "changes": [<op>, ...], "cursor": <int>, "hasMore": <bool>,
-"audioKey": "<current audio key>", "opTypes": ["<type>", ...]}`.
+"audioKey": "<the family's current audio key>", "opTypes": ["<type>", ...]}`.
 `changes` holds at most 500 ops with server sequence greater than `cursor`, in order;
 `cursor` is the last one's sequence (the request cursor if there are none). While `hasMore`
 is true, call again with the new cursor (and empty `ops`). `changes` may include the caller's
@@ -165,7 +166,7 @@ send the field.
 | HTTP | `error` | Meaning |
 |---|---|---|
 | 400 | `invalid_json` | Body is not a JSON object (or bad base64) |
-| 400 | `invalid_code` | Pairing code malformed, unknown, used or expired |
+| 400 | `invalid_code` | Pairing code malformed, unknown, used or expired, or issued for a family that has been disabled |
 | 400 | `invalid_device_name` | `deviceName` missing, empty after trimming, over 40 code points, or has control/format characters (ZWJ and VS16 are allowed) |
 | 400 | `invalid_cursor` | `cursor` is not an integer in `0 ..< 2^63` |
 | 400 | `invalid_ops` | `ops` is not an array |
@@ -178,6 +179,7 @@ send the field.
 | 413 | `too_large` | Body over 1 MiB |
 | 429 | `rate_limited` | Too many failed redeems from this IP or overall; retry with backoff |
 | 500 | `internal` | Unexpected server error; retry with backoff |
+| 503 | `busy` | `/pair/redeem`: the family's audio key changed, or a write conflicted, while the request ran, and one retry did not settle it. `/sync`: the family was created with its own key and that key is not live yet. Nothing was consumed (a redeem's code is still valid; a sync applied no ops) and the failed-redeem allowance is not charged. Retry with backoff; clients already retry every 5xx. Clients that do not know the code treat it as any other 503 |
 
 `/sync` is all-or-nothing on validation: if any op is rejected, none are applied.
 
@@ -219,7 +221,8 @@ use `unicodeScalars.count` (not `String.count`). Strings must not contain surrog
   anyway, forget `opTypes` and ask once more before quarantining it; quarantine only if the
   backend names the type again and still refuses the op.
 - **Upload cap.** Send at most 100 ops per request (the server accepts 500).
-- **Audio key.** Take `audioKey` from every successful `/sync` and replace the stored key.
+- **Audio key.** Take `audioKey` from every successful `/sync` and replace the stored key; it can
+  differ from the one in the previous response.
 - **Server-originated ops.** Never re-queue ops that arrived in `changes` into the outbox.
 - **Re-pair.** After re-pairing the device has a new `deviceId`: rewrite or drop outbox rows that
   carry the old `deviceId` (the server rejects them with `device_mismatch`).

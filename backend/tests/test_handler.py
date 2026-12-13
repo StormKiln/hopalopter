@@ -7,9 +7,11 @@ from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from mwp import handler as h
+from mwp.audiokeys import DeviceMarkers, has_key, key_id
 from mwp.auth import Auth
 from mwp.repo import TABLE_SPEC
 from mwp.wire import format_ms
@@ -466,3 +468,316 @@ def test_sync_advertises_supported_op_types(env: Any) -> None:
     status, resp = call("/sync", {"ops": [], "cursor": 0}, token=a["token"])
     assert status == 200
     assert resp["opTypes"] == ["profile", "progress", "state", "listen", "favourite"]
+
+
+# Per-family audio keys ------------------------------------------------------------------------
+
+FAMILY_KEY = "family-key-0123456789abcdefABCDEF"
+SYNC = {"ops": [], "cursor": 0}
+
+
+def _live() -> Any:
+    """The table object the handler itself uses, so spies and fault injection reach its calls."""
+    return h._deps().table
+
+
+def _audiokey(table: Any, fid: str, **attrs: Any) -> None:
+    table.put_item(Item={"pk": f"FAMILY#{fid}", "sk": "AUDIOKEY", **attrs})
+
+
+def _active(key: str = FAMILY_KEY, **extra: Any) -> dict[str, Any]:
+    return {"state": "active", "audioKey": key, "keyId": key_id(key), **extra}
+
+
+def _device(table: Any, dev: dict[str, Any]) -> dict[str, Any]:
+    key = {"pk": f"FAMILY#{dev['familyId']}", "sk": f"DEVICE#{dev['deviceId']}"}
+    return table.get_item(Key=key)["Item"]
+
+
+def _stored_ops(table: Any, dev: dict[str, Any]) -> list[Any]:
+    return call("/sync", SYNC, token=dev["token"])[1]["changes"]
+
+
+def test_sync_returns_the_family_key_for_a_keyed_family(env: Any) -> None:
+    a = pair(env)
+    _audiokey(env, a["familyId"], **_active())
+    status, body = call("/sync", SYNC, token=a["token"])
+    assert status == 200 and body["audioKey"] == FAMILY_KEY
+
+
+def test_sync_and_redeem_return_the_legacy_key_for_an_unkeyed_family(env: Any) -> None:
+    a = pair(env)
+    b = pair(env, family_id=a["familyId"])
+    assert a["audioKey"] == b["audioKey"] == AUDIO_KEY
+    assert call("/sync", SYNC, token=a["token"])[1]["audioKey"] == AUDIO_KEY
+
+
+def test_two_families_get_their_own_keys(env: Any) -> None:
+    a, b = pair(env), pair(env)
+    _audiokey(env, b["familyId"], **_active())
+    assert call("/sync", SYNC, token=a["token"])[1]["audioKey"] == AUDIO_KEY
+    assert call("/sync", SYNC, token=b["token"])[1]["audioKey"] == FAMILY_KEY
+    code = call("/pair/codes", {}, token=b["token"])[1]["code"]
+    assert call("/pair/redeem", {"code": code, "deviceName": "x"})[1]["audioKey"] == FAMILY_KEY
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        {"keyedAtCreation": False, "pendingKey": "p" * 43, "pendingKeyId": "a" * 64},
+        {"keyedAtCreation": False},
+    ],
+    ids=["first-issue-in-progress", "after-abort"],
+)
+def test_legacy_family_keeps_syncing_and_pairing_during_a_first_issue_and_after_abort(
+    env: Any, attrs: dict[str, Any]
+) -> None:
+    a = pair(env)
+    _audiokey(env, a["familyId"], **attrs)
+    status, body = call("/sync", SYNC, token=a["token"])
+    assert (status, body["audioKey"]) == (200, AUDIO_KEY)
+    code = call("/pair/codes", {}, token=a["token"])[1]["code"]
+    status, paired = call("/pair/redeem", {"code": code, "deviceName": "x"})
+    assert (status, paired["audioKey"]) == (200, AUDIO_KEY)
+
+
+def test_redeem_racing_the_promote_gets_the_new_family_key(env: Any) -> None:
+    a = pair(env)
+    code = call("/pair/codes", {}, token=a["token"])[1]["code"]
+    client = _live().meta.client
+    real = client.transact_write_items
+    calls: list[int] = []
+
+    def promote_first(**kw: Any) -> Any:
+        if not calls:
+            _audiokey(env, a["familyId"], **_active())  # the promote lands after our key read
+        calls.append(1)
+        return real(**kw)
+
+    client.transact_write_items = promote_first
+    status, paired = call("/pair/redeem", {"code": code, "deviceName": "x"})
+    assert (status, paired["audioKey"], len(calls)) == (200, FAMILY_KEY, 2)
+
+
+def test_redeem_busy_is_503_burns_no_code_and_keeps_the_slot_free(env: Any) -> None:
+    a = pair(env)
+    code = call("/pair/codes", {}, token=a["token"])[1]["code"]
+    client = _live().meta.client
+    real = client.transact_write_items
+    stale = ["key-two-0123456789abcdefABCDEF", "key-three-0123456789abcdefABCDEF"]
+
+    def keep_promoting(**kw: Any) -> Any:
+        if stale:
+            _audiokey(env, a["familyId"], **_active(stale.pop(0)))
+        return real(**kw)
+
+    client.transact_write_items = keep_promoting
+    for _ in range(12):  # more than the per-IP failure limit: busy must not charge it
+        stale[:] = ["key-two-0123456789abcdefABCDEF", "key-three-0123456789abcdefABCDEF"]
+        assert call("/pair/redeem", {"code": code, "deviceName": "x"}, ip="198.51.100.9") == (
+            503,
+            {"error": "busy"},
+        )
+    client.transact_write_items = real
+    status, paired = call("/pair/redeem", {"code": code, "deviceName": "x"}, ip="198.51.100.9")
+    assert status == 200 and paired["audioKey"].startswith("key-three")
+
+
+def test_redeem_for_a_family_created_keyed_with_no_key_yet_is_503(env: Any) -> None:
+    fid = Auth(env).create_family()
+    _audiokey(env, fid, keyedAtCreation=True)
+    code = Auth(env).create_pairing_code(fid)[0]
+    assert call("/pair/redeem", {"code": code, "deviceName": "x"}) == (503, {"error": "busy"})
+    _audiokey(env, fid, keyedAtCreation=True, **_active())
+    assert call("/pair/redeem", {"code": code, "deviceName": "x"})[1]["audioKey"] == FAMILY_KEY
+
+
+def test_sync_for_a_family_created_keyed_with_no_key_yet_is_503_and_applies_nothing(
+    env: Any,
+) -> None:
+    a = pair(env)
+    _audiokey(env, a["familyId"], keyedAtCreation=True)
+    assert call("/sync", {"ops": [progress(a)], "cursor": 0}, token=a["token"]) == (
+        503,
+        {"error": "busy"},
+    )
+    _audiokey(env, a["familyId"], keyedAtCreation=True, **_active())
+    assert _stored_ops(env, a) == []
+
+
+def test_sync_for_a_disabled_family_is_401_and_applies_nothing(env: Any) -> None:
+    a = pair(env)
+    _audiokey(env, a["familyId"], **{**_active(), "state": "disabled"})
+    assert call("/sync", {"ops": [progress(a)], "cursor": 0}, token=a["token"]) == (
+        401,
+        {"error": "unauthorized"},
+    )
+    boto3.resource("dynamodb").Table(env.name).delete_item(
+        Key={"pk": f"FAMILY#{a['familyId']}", "sk": "AUDIOKEY"}
+    )
+    assert _stored_ops(env, a) == []
+
+
+def test_sync_after_retirement_without_a_key_is_500_and_logs_no_ids(
+    env: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    a = pair(env)
+    monkeypatch.delenv("AUDIO_KEY_PARAM")
+    h._reset_deps()
+    with caplog.at_level(logging.ERROR):
+        status, body = call("/sync", {"ops": [progress(a)], "cursor": 0}, token=a["token"])
+    assert (status, body) == (500, {"error": "internal"})
+    for secret in (a["familyId"], a["deviceId"], a["token"], AUDIO_KEY):
+        assert secret not in caplog.text
+    _audiokey(env, a["familyId"], **_active())
+    assert call("/sync", SYNC, token=a["token"])[1]["audioKey"] == FAMILY_KEY
+
+
+def test_key_read_failure_applies_no_ops(env: Any) -> None:
+    a = pair(env)
+    real = _live().get_item
+
+    def flaky(**kw: Any) -> Any:
+        if kw["Key"]["sk"] == "AUDIOKEY":
+            raise RuntimeError("dynamodb down")
+        return real(**kw)
+
+    _live().get_item = flaky
+    assert call("/sync", {"ops": [progress(a)], "cursor": 0}, token=a["token"]) == (
+        500,
+        {"error": "internal"},
+    )
+    _live().get_item = real
+    assert _stored_ops(env, a) == []
+
+
+def test_audiokey_is_read_with_consistent_read_on_sync_and_redeem(env: Any) -> None:
+    reads: list[dict[str, Any]] = []
+    real = _live().get_item
+
+    def spy(**kw: Any) -> Any:
+        if kw["Key"]["sk"] == "AUDIOKEY":
+            reads.append(kw)
+        return real(**kw)
+
+    _live().get_item = spy
+    a = pair(env)
+    call("/sync", SYNC, token=a["token"])
+    assert len(reads) == 2 and all(r["ConsistentRead"] is True for r in reads)
+
+
+def test_redeem_marks_the_new_device_as_just_sent_the_key(env: Any) -> None:
+    a = pair(env)
+    d = _device(env, a)
+    assert d["audioKeyId"] == key_id(AUDIO_KEY)
+    assert d["audioKeyAt"] == d["lastSeenAt"]
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    now = [h._now_ms() + 10_000]
+    monkeypatch.setattr(h, "_now_ms", lambda: now[0])
+    return now
+
+
+def _spy_updates(env: Any) -> list[str]:
+    real = _live().update_item
+    seen: list[str] = []
+
+    def spy(**kw: Any) -> Any:
+        if kw["Key"]["sk"].startswith("DEVICE#"):
+            seen.append(kw["UpdateExpression"])
+        return real(**kw)
+
+    _live().update_item = spy
+    return seen
+
+
+def test_delivery_marker_is_written_once_and_not_on_the_next_sync(
+    env: Any, clock: list[int]
+) -> None:
+    a = pair(env)
+    writes = _spy_updates(env)
+    at = _device(env, a)["audioKeyAt"]
+    assert call("/sync", SYNC, token=a["token"])[0] == 200  # first sync after the key was sent
+    assert writes == ["SET lastSeenAt = :now"]
+    assert _device(env, a)["lastSeenAt"] == clock[0] > at
+    clock[0] += 1000
+    assert call("/sync", SYNC, token=a["token"])[0] == 200
+    assert writes == ["SET lastSeenAt = :now"]  # nothing new within the hour
+
+
+def test_last_seen_is_refreshed_once_per_device_hour(env: Any, clock: list[int]) -> None:
+    a = pair(env)
+    call("/sync", SYNC, token=a["token"])
+    writes = _spy_updates(env)
+    clock[0] += 3600 * 1000
+    call("/sync", SYNC, token=a["token"])
+    assert writes == []
+    clock[0] += 1
+    call("/sync", SYNC, token=a["token"])
+    assert writes == ["SET lastSeenAt = :now"]
+    call("/sync", SYNC, token=a["token"])
+    assert len(writes) == 1
+
+
+def test_a_key_change_rewrites_the_marker_then_the_next_sync_proves_delivery(
+    env: Any, clock: list[int]
+) -> None:
+    a = pair(env)
+    call("/sync", SYNC, token=a["token"])
+    writes = _spy_updates(env)
+    _audiokey(env, a["familyId"], **_active())
+    clock[0] += 1000
+    assert call("/sync", SYNC, token=a["token"])[1]["audioKey"] == FAMILY_KEY
+    d = _device(env, a)
+    assert (d["audioKeyId"], d["audioKeyAt"], d["lastSeenAt"]) == (
+        key_id(FAMILY_KEY),
+        clock[0],
+        clock[0],
+    )
+    assert writes == ["SET audioKeyId = :kid, audioKeyAt = :now, lastSeenAt = :now"]
+    clock[0] += 1000
+    call("/sync", SYNC, token=a["token"])
+    call("/sync", SYNC, token=a["token"])
+    assert len(writes) == 2  # at most two writes per key change
+    d = _device(env, a)
+    assert has_key(
+        DeviceMarkers(d["audioKeyId"], d["audioKeyAt"], d["lastSeenAt"]), key_id(FAMILY_KEY)
+    )
+
+
+def test_a_device_paired_before_markers_existed_gets_them_on_its_next_sync(
+    env: Any, clock: list[int]
+) -> None:
+    a = pair(env)
+    env.update_item(
+        Key={"pk": f"FAMILY#{a['familyId']}", "sk": f"DEVICE#{a['deviceId']}"},
+        UpdateExpression="REMOVE audioKeyId, audioKeyAt, lastSeenAt",
+    )
+    assert call("/sync", SYNC, token=a["token"])[0] == 200
+    d = _device(env, a)
+    assert (d["audioKeyId"], d["audioKeyAt"], d["lastSeenAt"]) == (
+        key_id(AUDIO_KEY),
+        clock[0],
+        clock[0],
+    )
+
+
+def test_a_marker_write_failure_still_returns_200_with_the_key(
+    env: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    a = pair(env)
+    real = _live().update_item
+
+    def flaky(**kw: Any) -> Any:
+        if kw["Key"]["sk"].startswith("DEVICE#"):
+            raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "x"}}, "x")
+        return real(**kw)
+
+    _live().update_item = flaky
+    with caplog.at_level(logging.WARNING):
+        status, body = call("/sync", {"ops": [progress(a)], "cursor": 0}, token=a["token"])
+    assert (status, body["audioKey"], body["applied"]) == (200, AUDIO_KEY, 1)
+    for secret in (a["familyId"], a["deviceId"], a["token"], AUDIO_KEY):
+        assert secret not in caplog.text
