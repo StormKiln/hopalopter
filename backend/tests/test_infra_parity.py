@@ -106,3 +106,124 @@ def _attr_raw(body: str, name: str) -> str:
     m = re.search(rf"^\s*{name}\s*=\s*(.+)$", body, re.M)
     assert m, f"{name} not found"
     return m.group(1)
+
+
+# --- The audio CDN's test store ---------------------------------------------------------------
+# The committed dummy fixture fills a test-only KeyValueStore for the candidate function. If one
+# of those dummy keys ever landed in the serving store, a published dummy would open the CDN.
+# These checks read audio-cdn/main.tf as text (no Terraform run) and fail on any such wiring.
+
+CDN_TF = Path(__file__).resolve().parents[2] / "infra" / "modules" / "audio-cdn" / "main.tf"
+INFRA_DIR = Path(__file__).resolve().parents[2] / "infra"
+KEY_RESOURCE = "aws_cloudfrontkeyvaluestore_key"
+TEST_STORE_ARN = "aws_cloudfront_key_value_store.test.arn"
+SERVING_STORE_ARN = "aws_cloudfront_key_value_store.audio.arn"
+# What marks a key resource as fed from the fixture: the local that decodes it, or the file itself.
+FIXTURE_TOKENS = ("local.fixture", "audio-key-id.json")
+
+
+def _code(text: str) -> str:
+    """text without whole-line comments, so prose cannot satisfy or trip a check."""
+    return re.sub(r"^\s*#.*$", "", text, flags=re.M)
+
+
+def _key_resources(code: str) -> dict[str, str]:
+    """Body of every `aws_cloudfrontkeyvaluestore_key` resource, by its Terraform name."""
+    names = re.findall(rf'^resource "{KEY_RESOURCE}" "([^"]+)"', code, re.M)
+    return {n: _block(code, f'resource "{KEY_RESOURCE}" "{n}"') for n in names}
+
+
+def fixture_wiring_problems(text: str) -> list[str]:
+    """Every way the fixture's dummy keys could reach somewhere other than the test store."""
+    code = _code(text)
+    keys = _key_resources(code)
+    problems: list[str] = []
+    fed = {n: b for n, b in keys.items() if any(t in b for t in FIXTURE_TOKENS)}
+    if len(fed) < 2:
+        problems.append(f"expected at least 2 fixture-fed keys, found {sorted(fed)}")
+    for name, body in fed.items():
+        arn = re.search(r"^\s*key_value_store_arn\s*=\s*(.+?)\s*$", body, re.M)
+        if arn is None or arn.group(1) != TEST_STORE_ARN:
+            problems.append(
+                f"{KEY_RESOURCE}.{name} reads the fixture but its key_value_store_arn is "
+                f"{arn.group(1) if arn else 'missing'}, not {TEST_STORE_ARN}"
+            )
+    # The fixture may be read only by those key resources: another local, function or store
+    # that consumed it would be a way round the check above.
+    outside = code
+    for name in keys:
+        outside = outside.replace(_block(outside, f'resource "{KEY_RESOURCE}" "{name}"'), "")
+    leaks = [
+        line.strip()
+        for line in outside.splitlines()
+        if "local.fixture" in line or (("audio-key-id.json" in line) and "fixture =" not in line)
+    ]
+    problems += [f"the fixture is used outside a key resource: {line}" for line in leaks]
+    # And the serving store may hold no key that reads it (already implied; stated for clarity).
+    for name, body in keys.items():
+        if SERVING_STORE_ARN in body and name in fed:
+            problems.append(f"{KEY_RESOURCE}.{name} puts fixture values in the serving store")
+    return problems
+
+
+def test_fixture_fed_keys_use_only_the_test_store() -> None:
+    assert fixture_wiring_problems(CDN_TF.read_text()) == []
+
+
+def test_the_parity_check_fails_when_a_fixture_key_is_miswired() -> None:
+    text = CDN_TF.read_text()
+    body = _block(text, f'resource "{KEY_RESOURCE}" "test_family"')  # raw text: comments kept
+    assert TEST_STORE_ARN in body
+    assert fixture_wiring_problems(text) == []
+
+    # 1. A fixture-fed key pointed at the serving store.
+    miswired = text.replace(body, body.replace(TEST_STORE_ARN, SERVING_STORE_ARN))
+    assert miswired != text
+    problems = fixture_wiring_problems(miswired)
+    assert any("test_family" in p and "serving store" in p for p in problems), problems
+
+    # 2. A new key on the serving store that reads the fixture.
+    extra = (
+        f'\nresource "{KEY_RESOURCE}" "oops" {{\n'
+        f"  key_value_store_arn = {SERVING_STORE_ARN}\n"
+        "  key                 = local.fixture.kvsName\n"
+        '  value               = "1"\n'
+        "}\n"
+    )
+    problems = fixture_wiring_problems(text + extra)
+    assert any("oops" in p and "serving store" in p for p in problems), problems
+
+    # 3. A fixture-fed key whose store reference is missing altogether.
+    no_arn = text.replace(body, re.sub(r"^\s*key_value_store_arn.*$", "", body, flags=re.M))
+    assert no_arn != text
+    assert any("missing" in p for p in fixture_wiring_problems(no_arn))
+
+    # 4. The fixture reaching a key through another local.
+    sneaky = text.replace("locals {", "locals {\n  sneaky = local.fixture.legacyKey", 1)
+    assert sneaky != text
+    assert any("outside a key resource" in p for p in fixture_wiring_problems(sneaky))
+
+    # 5. The serving store's own (non-fixture) key is not a false positive.
+    assert "audio_key" in _key_resources(_code(text))
+    assert "audio_key" not in " ".join(fixture_wiring_problems(text))
+
+
+def test_candidate_is_wired_to_the_test_store_and_attached_nowhere() -> None:
+    code = _code(CDN_TF.read_text())
+    candidate = _block(code, 'resource "aws_cloudfront_function" "candidate"')
+    live = _block(code, 'resource "aws_cloudfront_function" "auth"')
+    assert f"key_value_store_associations = [{TEST_STORE_ARN}]" in candidate
+    assert "aws_cloudfront_key_value_store.audio" not in candidate
+    assert f"key_value_store_associations = [{SERVING_STORE_ARN}]" in live
+    assert "aws_cloudfront_key_value_store.test" not in live
+    # The distribution (and everything else) never names the candidate.
+    rest = code.replace(_block(code, 'resource "aws_cloudfront_function" "candidate"'), "")
+    assert "aws_cloudfront_function.candidate" not in rest
+    assert rest.count("function_arn") == 2
+    assert rest.count("function_arn = aws_cloudfront_function.auth.arn") == 2
+
+
+def test_keys_exclusive_is_never_used() -> None:
+    """It would delete every per-family entry the admin CLI writes to the serving store."""
+    for tf in INFRA_DIR.rglob("*.tf"):
+        assert "aws_cloudfrontkeyvaluestore_keys_exclusive" not in _code(tf.read_text()), tf

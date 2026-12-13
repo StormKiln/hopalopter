@@ -290,7 +290,7 @@ content-sync:
 	@test -n "$(MWP_BUCKET)" || { echo "MWP_BUCKET is empty: set it, or authenticate gh so it can read the Actions variable (usage: make content-sync [MWP_BUCKET=<bucket>] [MWP_DISTRIBUTION=<cloudfront-id>])" >&2; exit 2; }
 	dir="$$(cd "$(CONTENT_DIR)" && pwd)" && cd backend && MWP_BUCKET="$(MWP_BUCKET)" MWP_DISTRIBUTION="$(MWP_DISTRIBUTION)" uv run --locked python -m mwp.content sync "$$dir"
 
-.PHONY: backend-package infra-fmt infra-validate infra-test infra-plan infra-apply infra-guard infra-output
+.PHONY: backend-package infra-fmt infra-validate infra-test infra-lint infra-plan infra-apply infra-guard infra-output infra-plan-cdn-candidate infra-apply-cdn-candidate cdn-function-test cdn-check
 
 # Pin the region so every aws/terraform call agrees (override: make AWS_REGION=...).
 export AWS_REGION ?= us-east-1
@@ -323,6 +323,11 @@ infra-validate:
 infra-test:
 	node --test infra/modules/audio-cdn/*.test.mjs
 
+# Offline: the CDN check scripts (their tests run in `make backend-test`).
+infra-lint:
+	uv run --quiet --project backend --locked ruff check --config backend/pyproject.toml scripts/cdn_function_test.py scripts/cdn_check.py
+	uv run --quiet --project backend --locked ruff format --check --config backend/pyproject.toml scripts/cdn_function_test.py scripts/cdn_check.py
+
 infra-guard:
 	@test -n "$(AWS_PROFILE)" || { echo "AWS_PROFILE is not set (export AWS_PROFILE=<profile>)" >&2; exit 2; }
 	@test -f infra/envs/prod/backend.hcl || { echo "infra/envs/prod/backend.hcl missing: copy backend.hcl.example and fill it in" >&2; exit 2; }
@@ -348,6 +353,34 @@ infra-apply: infra-guard backend-package
 # Terraform outputs (api_url, cdn_domain, distribution_id, bucket_name, table_name).
 infra-output:
 	terraform -chdir=infra/envs/prod output
+
+# The candidate viewer function and its test-only KeyValueStore (dummy fixture values), applied on
+# their own, before `make infra-apply`, so function.js is proved at the edge first. Terraform adds
+# what these depend on (the two test keys); nothing the distribution uses is in the target list.
+CDN_CANDIDATE_TARGETS := -target=module.audio_cdn.aws_cloudfront_key_value_store.test \
+	-target=module.audio_cdn.aws_cloudfrontkeyvaluestore_key.test_legacy \
+	-target=module.audio_cdn.aws_cloudfrontkeyvaluestore_key.test_family \
+	-target=module.audio_cdn.aws_cloudfront_function.candidate
+
+infra-plan-cdn-candidate: infra-guard
+	terraform -chdir=infra/envs/prod init -backend-config=backend.hcl -input=false
+	terraform -chdir=infra/envs/prod plan $(CDN_CANDIDATE_TARGETS)
+
+infra-apply-cdn-candidate: infra-guard
+	terraform -chdir=infra/envs/prod init -backend-config=backend.hcl -input=false
+	terraform -chdir=infra/envs/prod apply $(CDN_CANDIDATE_TARGETS)
+
+# TestFunction events against the candidate (needs AWS_PROFILE and the candidate applied). Prints
+# pass/fail or a status plus ComputeUtilization per event, never FunctionOutput, FunctionSummary,
+# logs or raw errors. Dummy keys only.
+cdn-function-test:
+	@uv run --quiet --project backend --locked python -I scripts/cdn_function_test.py
+
+# After `make infra-apply`: HEAD catalog.json on the real distribution. The real legacy key (read
+# from SSM, never printed) must give 200; both dummy fixture keys and a junk key must give 403.
+# Prints the four statuses only.
+cdn-check:
+	@uv run --quiet --project backend --locked python -I scripts/cdn_check.py
 
 # Import downloaded season zips (<SRC>/<n> - <Collection>/Season <N> - <Title>.zip) into
 # $(CONTENT_DIR) and write metadata.yaml if missing. Example: make content-import SRC="~/Downloads/Magic Woods"
