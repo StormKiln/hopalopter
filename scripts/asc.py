@@ -288,6 +288,8 @@ class Api(Protocol):
 
     def post(self, path: str, body: dict) -> dict: ...
 
+    def delete(self, path: str) -> None: ...
+
 
 class Client:
     def __init__(self, key_id: str, issuer_id: str, pem: bytes):
@@ -332,6 +334,17 @@ class Client:
             method="POST",
         )
         return self._send(request)
+
+    def delete(self, path: str) -> None:
+        request = urllib.request.Request(f"{API}{path}", method="DELETE")
+        request.add_header("Authorization", f"Bearer {make_token(*self._creds)}")
+        try:
+            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT):
+                return
+        except urllib.error.HTTPError as e:
+            raise AscError(f"App Store Connect delete failed: HTTP {e.code}") from None
+        except (urllib.error.URLError, TimeoutError) as e:
+            raise AscError(f"App Store Connect unreachable: {getattr(e, 'reason', e)}") from None
 
     def pages(self, path: str, params: dict[str, str], limit: int = 50) -> Iterable[dict]:
         page = self.get(path, params)
@@ -569,6 +582,19 @@ def add_tester(
     return "added"
 
 
+def cancel_invitation(api: Api, email: str, log: Callable[[str], None]) -> bool:
+    """Withdraw a team invitation that has not been accepted. False if there is none."""
+    who = mask_email(email)
+    found = api.get("userInvitations", {"filter[email]": email}).get("data", [])
+    if not found:
+        log(f"No pending team invitation for {who}.")
+        return False
+    for inv in found:
+        api.delete(f"userInvitations/{inv['id']}")
+    log(f"Cancelled the team invitation for {who}.")
+    return True
+
+
 def cmd_tester(args: argparse.Namespace) -> int:
     if not GROUP_RE.fullmatch(args.group):
         raise AscError("Group name: letters, digits, spaces, - and _ (up to 50)")
@@ -579,6 +605,11 @@ def cmd_tester(args: argparse.Namespace) -> int:
         client.get("apps", {"filter[bundleId]": args.bundle_id, "limit": "10"}), args.bundle_id
     )
     group = ensure_group(client, app, args.group, print)
+    if args.cancel:
+        if args.email is None:
+            raise AscError("CANCEL needs EMAIL")
+        cancel_invitation(client, args.email, print)
+        return 0
     if args.email is not None:
         if not args.first or not args.last:
             raise AscError("FIRST and LAST are required with EMAIL (App Store Connect asks)")
@@ -613,6 +644,7 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--email")
     t.add_argument("--first")
     t.add_argument("--last")
+    t.add_argument("--cancel", action="store_true", help="withdraw a pending team invitation")
     args = parser.parse_args(argv)
     commands = {
         "tester": cmd_tester,

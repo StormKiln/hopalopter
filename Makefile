@@ -444,10 +444,10 @@ app-testflight-status:
 # An internal TestFlight group (every build) and, with EMAIL, one tester for it:
 #   make testflight-tester GROUP="Second family" [EMAIL=... FIRST=... LAST=...]
 # Run it once to invite them to the team (Customer Support, this app only), and again after they
-# accept, to add them to the group. Addresses are passed in, never stored; output masks them.
+# accept, to add them to the group. CANCEL=1 EMAIL=... withdraws a pending invitation. Addresses are passed in, never stored; output masks them.
 testflight-tester:
 	@test -n "$(GROUP)" || { echo 'usage: make testflight-tester GROUP="<name>" [EMAIL=... FIRST=... LAST=...]' >&2; exit 2; }
-	@$(ASC) tester --bundle-id "$$($(TESTFLIGHT) bundle-id)" --group "$(GROUP)" $(if $(EMAIL),--email "$(EMAIL)" --first "$(FIRST)" --last "$(LAST)",)
+	@$(ASC) tester --bundle-id "$$($(TESTFLIGHT) bundle-id)" --group "$(GROUP)" $(if $(EMAIL),--email "$(EMAIL)" $(if $(CANCEL),--cancel,--first "$(FIRST)" --last "$(LAST)"),)
 
 # Offline tests of scripts/asc.py (recorded responses, no network) in the backend's environment.
 testflight-test:

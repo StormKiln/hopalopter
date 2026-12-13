@@ -407,6 +407,7 @@ class FakeTeam:
         self.users, self.invitations = list(users), list(invitations)
         self.groups, self.testers = list(groups), list(testers)
         self.posts: list[tuple[str, dict]] = []
+        self.deletes: list[str] = []
 
     def get(self, path, params):
         if path == "users":
@@ -429,6 +430,9 @@ class FakeTeam:
     def post(self, path, body):
         self.posts.append((path, body))
         return {"data": {"id": "new-" + path}}
+
+    def delete(self, path):
+        self.deletes.append(path)
 
 
 EMAIL = "someone@example.com"
@@ -488,3 +492,13 @@ def test_a_team_member_is_added_to_the_group_once():
 
 def test_mask_email_hides_the_address():
     assert asc.mask_email("someone@example.com") == "s***@example.com"
+
+
+def test_cancel_withdraws_a_pending_invitation_only():
+    team, logs = FakeTeam(invitations=[EMAIL]), []
+    assert asc.cancel_invitation(team, EMAIL, logs.append) is True
+    assert team.deletes == ["userInvitations/i"]
+    assert all(EMAIL not in line for line in logs)
+    none = FakeTeam()
+    assert asc.cancel_invitation(none, EMAIL, lambda _: None) is False
+    assert none.deletes == []
