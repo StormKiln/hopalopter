@@ -26,3 +26,14 @@ def table() -> Iterator[Any]:
 @pytest.fixture
 def repo(table: Any) -> Repo:
     return Repo(table)
+
+
+@pytest.fixture(autouse=True)
+def no_real_edge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may reach the real key-value store or CDN: tests inject fakes where needed."""
+
+    def refuse(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a test tried to reach the real KVS or CDN")
+
+    monkeypatch.setattr("mwp.edgekeys.KvsEdgeKeys.connect", refuse)
+    monkeypatch.setattr("mwp.edgeprobe.make_probe", refuse)

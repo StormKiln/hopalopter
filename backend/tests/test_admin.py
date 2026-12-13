@@ -1,15 +1,20 @@
 import json
+import logging
 import re
 import urllib.parse
 from typing import Any
 
 import pytest
 
-from mwp import admin
-from mwp.audiokeys import FamilyKeys
+from mwp import admin, edgeprobe
+from mwp.audiokeys import FamilyKeys, kvs_name
 from mwp.auth import Auth, AuthError
+from mwp.edgekeys import EdgeKeyError, FakeEdgeKeys, LocalEdgeKeys
 
 CODE_RE = re.compile(r"mwp://pair\?code=([A-Z2-9]{6})&api=(\S+)")
+# before the fixtures replace them
+REAL_EDGE_KEYS, REAL_PROBE = admin._edge_keys, admin._probe
+REAL_MAKE_PROBE = edgeprobe.make_probe
 API = "https://abc123.execute-api.us-east-1.amazonaws.com/"
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -22,6 +27,28 @@ def _redeemer(table: Any) -> Auth:
 @pytest.fixture(autouse=True)
 def api_url(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MWP_API_URL", API)
+
+
+class Edge:
+    """The admin CLI's KVS and CDN, faked: statuses the probe returns, and the keys it was asked."""
+
+    def __init__(self) -> None:
+        self.keys = FakeEdgeKeys()
+        self.probed: list[str] = []
+        self.status = 200
+
+    def probe(self, key: str) -> int:
+        self.probed.append(key)
+        return self.status
+
+
+@pytest.fixture(autouse=True)
+def edge(monkeypatch: pytest.MonkeyPatch) -> Edge:
+    e = Edge()
+    monkeypatch.setattr(admin, "_edge_keys", lambda: e.keys)
+    monkeypatch.setattr(admin, "_probe", lambda: e.probe)
+    monkeypatch.setattr(admin.time, "sleep", lambda _s: None)
+    return e
 
 
 def _create(capsys: pytest.CaptureFixture[str]) -> tuple[str, str, str]:
@@ -186,3 +213,217 @@ def test_no_warning_when_api_host_is_allowlisted_or_no_list(
     monkeypatch.setenv("MWP_ALLOWED_API_HOSTS", "abc123.execute-api.us-east-1.amazonaws.com")
     assert admin.main(["family-create"]) == 0
     assert "MWP_ALLOWED_API_HOSTS" not in capsys.readouterr().err
+
+
+# per-family audio keys ----------------------------------------------------------------------------
+
+
+def _run(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
+    code = admin.main(argv)
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def _audiokey(table: Any, fid: str) -> dict[str, Any]:
+    resp = table.get_item(Key={"pk": f"FAMILY#{fid}", "sk": "AUDIOKEY"}, ConsistentRead=True)
+    return dict(resp.get("Item") or {})
+
+
+def test_family_create_issues_a_key_before_it_hands_out_a_code(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid, code, out = _create(capsys)
+    item = _audiokey(table, fid)
+    assert item["keyedAtCreation"] is True and item["state"] == "active"
+    assert edge.keys.names() == {kvs_name(item["keyId"])}
+    assert edge.probed == [item["audioKey"]]  # the edge was polled with the new key
+    pairing = _redeemer(table).redeem(code, "Kid iPad", "127.0.0.1")
+    assert pairing.audio_key == item["audioKey"]  # family B never holds the shared key
+    assert item["audioKey"] not in out and item["keyId"] not in out
+
+
+def test_family_create_json_stays_pure_json_with_progress_on_stderr(
+    table: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, err = _run(["family-create", "--json"], capsys)
+    assert code == 0 and set(json.loads(out)) == {"familyId", "code", "expiresAt", "url"}
+    assert "key issued" in err
+
+
+def test_family_create_with_a_failing_kvs_hands_out_no_code(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edge.keys.fail_on = {"put": EdgeKeyError("put key failed: ClientError")}
+    code, out, err = _run(["family-create"], capsys)
+    assert code == 1 and not CODE_RE.search(out) and "Pairing code" not in out
+    assert "RESUME=1" in err and "put key failed: ClientError" in err
+    assert not [i for i in table.scan()["Items"] if i["pk"].startswith("PAIR#")]
+
+
+def test_audio_key_issues_for_the_existing_family(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid = Auth(table).create_family()
+    code, out, err = _run(["audio-key", "--family", fid], capsys)
+    assert code == 0
+    item = _audiokey(table, fid)
+    assert item["state"] == "active" and "previousKeyId" not in item
+    for secret in (item["audioKey"], item["keyId"], kvs_name(item["keyId"])):
+        assert secret not in out and secret not in err
+
+
+def test_audio_key_resume_and_abort(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid = Auth(table).create_family()
+    edge.keys.fail_on = {"put": EdgeKeyError("put key failed: ClientError")}
+    assert _run(["audio-key", "--family", fid], capsys)[0] == 1
+    pending = _audiokey(table, fid)["pendingKey"]
+    edge.keys.fail_on = {}
+    assert _run(["audio-key", "--family", fid, "--resume"], capsys)[0] == 0
+    assert _audiokey(table, fid)["audioKey"] == pending
+    # a rotation, stopped, then aborted
+    edge.keys.fail_on = {"put": EdgeKeyError("x")}
+    assert _run(["audio-key", "--family", fid], capsys)[0] == 1
+    edge.keys.fail_on = {}
+    assert _run(["audio-key", "--family", fid, "--abort"], capsys)[0] == 0
+    assert "pendingKeyId" not in _audiokey(table, fid)
+
+
+def test_audio_key_rejects_resume_with_abort(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as e:
+        admin.main(["audio-key", "--family", "f", "--resume", "--abort"])
+    assert e.value.code == 2
+
+
+def test_audio_key_unknown_family_and_refusal_exit_1_with_a_message(
+    table: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(["audio-key", "--family", "missing"], capsys)
+    assert code == 1 and "missing" in err and "Traceback" not in err
+    fid = Auth(table).create_family()
+    assert _run(["audio-key", "--family", fid], capsys)[0] == 0
+    assert _run(["audio-key", "--family", fid], capsys)[0] == 0  # first rotation is allowed
+    code, _, err = _run(["audio-key", "--family", fid], capsys)
+    assert code == 1 and "retire-previous" in err
+
+
+def test_audio_status_exit_codes_and_output(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid, code, _ = _create(capsys)
+    p = _redeemer(table).redeem(code, "Kid iPad", "127.0.0.1")
+    status, out, _ = _run(["audio-status", "--family", fid], capsys)
+    assert status == 1  # sent the key, not seen again
+    assert fid in out and p.device_id in out and "none" in out
+    table.update_item(  # the device syncs again
+        Key={"pk": f"FAMILY#{fid}", "sk": f"DEVICE#{p.device_id}"},
+        UpdateExpression="SET lastSeenAt = lastSeenAt + :one",
+        ExpressionAttributeValues={":one": 1},
+    )
+    status, out, _ = _run(["audio-status", "--family", fid], capsys)
+    assert status == 0 and "current" in out
+    for secret in (p.audio_key, p.token):
+        assert secret not in out
+    edge.keys.put(kvs_name("e" * 64))  # an orphan in the KVS
+    status, out, _ = _run(["audio-status"], capsys)
+    assert status == 1 and "orphans" in out and "e" * 64 not in out
+
+
+def test_audio_reconcile_deletes_orphans_only_on_request(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _create(capsys)
+    orphan = kvs_name("e" * 64)
+    edge.keys.put(orphan)
+    assert _run(["audio-reconcile"], capsys)[0] == 1
+    assert orphan in edge.keys.names()
+    code, out, _ = _run(["audio-reconcile", "--delete-orphans"], capsys)
+    assert code == 0 and orphan not in edge.keys.names() and "deleted 1" in out
+    assert "e" * 64 not in out
+
+
+def test_audio_reconcile_delete_orphans_is_refused_while_an_issue_is_pending(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid = Auth(table).create_family()
+    edge.keys.fail_on = {"put": EdgeKeyError("x")}
+    _run(["audio-key", "--family", fid], capsys)
+    edge.keys.fail_on = {}
+    code, _, err = _run(["audio-reconcile", "--delete-orphans"], capsys)
+    assert code == 1 and "pending" in err
+
+
+def test_audio_retire_previous(table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]) -> None:
+    fid, code, _ = _create(capsys)
+    p = _redeemer(table).redeem(code, "Kid iPad", "127.0.0.1")
+    assert _run(["audio-key", "--family", fid], capsys)[0] == 0
+    code, _, err = _run(["audio-retire-previous", "--family", fid], capsys)
+    assert code == 1 and p.device_id in err  # the device has not synced since the rotation
+    table.update_item(
+        Key={"pk": f"FAMILY#{fid}", "sk": f"DEVICE#{p.device_id}"},
+        UpdateExpression="SET audioKeyId = :k, audioKeyAt = :a, lastSeenAt = :s",
+        ExpressionAttributeValues={":k": _audiokey(table, fid)["keyId"], ":a": 1, ":s": 2},
+    )
+    assert _run(["audio-retire-previous", "--family", fid], capsys)[0] == 0
+    assert len(edge.keys.names()) == 1 and "previousKeyId" not in _audiokey(table, fid)
+
+
+def test_a_kvs_failure_is_reported_by_class_and_never_a_traceback(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid = Auth(table).create_family()
+    edge.keys.fail_on = {"put": EdgeKeyError("put key failed: ClientError (AccessDeniedException)")}
+    code, _, err = _run(["audio-key", "--family", fid], capsys)
+    assert code == 1 and "AccessDeniedException" in err and "Traceback" not in err
+
+
+def test_dump_redacts_the_audio_keys(
+    table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid = Auth(table).create_family()
+    edge.keys.fail_on = {"put": EdgeKeyError("x")}
+    _run(["audio-key", "--family", fid], capsys)  # leaves pendingKey in the item
+    edge.keys.fail_on = {}
+    _run(["audio-key", "--family", fid, "--resume"], capsys)
+    item = _audiokey(table, fid)
+    assert admin.main(["dump", "--family", fid]) == 0
+    out = capsys.readouterr().out
+    assert item["audioKey"] not in out
+    dumped = {i["sk"]: i for i in json.loads(out)}
+    assert "audioKey" not in dumped["AUDIOKEY"] and "pendingKey" not in dumped["AUDIOKEY"]
+    assert dumped["AUDIOKEY"]["state"] == "active"
+    # a pending key is redacted too
+    edge.keys.fail_on = {"put": EdgeKeyError("x")}
+    _run(["audio-key", "--family", fid], capsys)
+    pending = _audiokey(table, fid)["pendingKey"]
+    assert admin.main(["dump", "--family", fid]) == 0
+    assert pending not in capsys.readouterr().out
+
+
+def test_local_harness_has_no_kvs_and_no_edge_to_wait_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MWP_LOCAL", "1")
+    monkeypatch.setattr("mwp.edgeprobe.make_probe", REAL_MAKE_PROBE)
+    assert isinstance(REAL_EDGE_KEYS(), LocalEdgeKeys)
+    assert REAL_PROBE() is None
+
+
+def test_real_factories_build_the_kvs_writer_and_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    sentinel_keys, sentinel_probe = object(), object()
+    monkeypatch.delenv("MWP_LOCAL", raising=False)
+    monkeypatch.setattr("mwp.edgekeys.KvsEdgeKeys.connect", lambda: sentinel_keys)
+    monkeypatch.setattr("mwp.edgeprobe.make_probe", lambda: sentinel_probe)
+    assert REAL_EDGE_KEYS() is sentinel_keys
+    assert REAL_PROBE() is sentinel_probe
+
+
+def test_nothing_secret_is_logged(
+    table: Any, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with caplog.at_level(logging.INFO):
+        fid, _, _ = _create(capsys)
+        _run(["audio-status", "--family", fid], capsys)
+    item = _audiokey(table, fid)
+    assert item["audioKey"] not in caplog.text and item["keyId"] not in caplog.text

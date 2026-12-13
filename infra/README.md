@@ -44,7 +44,8 @@ All AWS commands run in `us-east-1`: the Makefile exports `AWS_REGION` and
    `AWS_PROFILE=<profile> make content-sync` (`MWP_BUCKET` and `MWP_DISTRIBUTION` default to the
    Actions variables of the same name; pass `MWP_BUCKET=<bucket_name>
    MWP_DISTRIBUTION=<distribution_id>` to override).
-4. Create the family: `AWS_PROFILE=<profile> make family-create`. **Save the Family ID it
+4. Create the family: `AWS_PROFILE=<profile> make family-create` (it issues the family's own
+   audio key first; see "Issuing and rotating a family's key"). **Save the Family ID it
    prints**: you need it for further pairing codes (`make family-pair-code FAMILY=<id>`).
    If you lose it, `AWS_PROFILE=<profile> make family-families` lists every family id with its
    creation time and device count (it scans the table for META items, which is fine at family
@@ -97,9 +98,9 @@ tests and the Terraform wiring checks (`backend/tests/test_infra_parity.py`).
 `modules/audio-cdn/function.js` accepts a `k` in two forms:
 
 - **Per-family key** (new): the key store holds the entry `k-<sha256 hex of the key>` with the value
-  `1`; the function hashes `k` and asks `exists()`. The store holds hashes, never keys. Nothing
-  writes these entries yet (the admin tooling for them is a later PR in #135), so today the
-  store holds only the legacy entry and every device keeps using it.
+  `1`; the function hashes `k` and asks `exists()`. The store holds hashes, never keys. Only the
+  admin CLI writes these entries (see "Issuing and rotating a family's key" below); until a
+  family is issued a key, it keeps using the legacy entry.
 - **Legacy**: the shared key under `audio-key`, compared in constant time, exactly as before.
   Every device paired so far sends it, so this PR does not change what any existing device sees.
 
@@ -112,6 +113,32 @@ fails open.
 the keys in the configuration the only keys the store may hold, so the next apply would delete
 every per-family entry the admin tooling wrote. `test_infra_parity.py` fails if it appears anywhere
 under `infra/`. Single `aws_cloudfrontkeyvaluestore_key` resources are fine.
+
+### Issuing and rotating a family's key
+
+The admin CLI is the only writer of the key store. It needs the operator's AWS profile with
+`cloudfront-keyvaluestore:{DescribeKeyValueStore,PutKey,DeleteKey,ListKeys}` on the serving store
+(and `cloudfront:DescribeKeyValueStore` and `cloudfront:ListDistributions`, to find the store and
+the distribution by name), and `awscrt` (a dev dependency: `make backend-sync`). The Lambda has no
+rights on the store and its zip does not contain `awscrt`. Nothing below prints a key, key id,
+store name, host or ARN: only family ids, device ids, counts and statuses.
+
+| Command | Does |
+|---|---|
+| `AWS_PROFILE=<p> make family-audio-key FAMILY=<id>` | Issues the family's key, or rotates it. Records the intent in DynamoDB, puts `k-<hash>` in the store, polls the CDN with the new key until it answers 200 (up to 10 minutes), waits `SETTLE` seconds (default 60) for the other edges if the family has devices, then promotes. Devices take the key on their next sync. |
+| `... FAMILY=<id> RESUME=1` / `ABORT=1` | Finish or undo an interrupted issue. The family keeps being served what it was served before, either way. |
+| `make family-audio-status [FAMILY=<id>]` | Per family: state and tracked ids. Per device: which key it has (`current`, `previous`, `legacy` or `none`, where a key counts only after a later sync). Then the reconcile check. Exits non-zero if a device of a keyed family lacks its current key, or reconcile finds anything. |
+| `make family-audio-reconcile [DELETE_ORPHANS=1]` | Names in the store that no family records (orphans), and recorded ids missing from it. `DELETE_ORPHANS=1` removes orphans; refused while any issue is pending. |
+| `make family-audio-retire-previous FAMILY=<id>` | After a rotation, once every device has the new key: deletes the previous key from the store. A second rotation is refused until this has run. |
+
+`make family-create` now makes the family and issues its key before it prints a pairing code, so a
+new family never holds the shared key. If it stops part way it says so and names the `RESUME=1`
+command. **The first key issued for any family is the point of no return for rolling back the
+viewer function and the Lambda read path** (see "Rolling back" below).
+
+`make family-audio-key-local` and `family-audio-status-local` do the same against the local
+harness (`make backend-local`): there is no store and no edge to wait for, and the local CDN accepts
+the key of every active family straight from the local table.
 
 ### The candidate function and the test store
 

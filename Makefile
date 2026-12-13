@@ -200,7 +200,7 @@ core-frozen-guard:
 core-lint:
 	swift format lint -r --strict Packages/MWPCore
 
-.PHONY: backend-sync backend-test backend-lint
+.PHONY: backend-sync backend-test backend-lint backend-lock
 
 backend-sync:
 	cd backend && uv sync --locked
@@ -210,6 +210,10 @@ backend-test:
 
 backend-lint:
 	cd backend && uv run --locked ruff check . && uv run --locked ruff format --check .
+
+# Re-resolve backend/uv.lock after editing backend/pyproject.toml (talks to PyPI only).
+backend-lock:
+	cd backend && uv lock
 
 .PHONY: family-create family-pair-code family-families family-devices family-revoke
 
@@ -236,6 +240,33 @@ family-revoke:
 	@test -n "$(FAMILY)" && test -n "$(DEVICE)" || { echo "usage: make family-revoke FAMILY=<family-id> DEVICE=<device-id>" >&2; exit 2; }
 	cd backend && uv run --locked mwp-admin revoke --family "$(FAMILY)" --device "$(DEVICE)"
 
+# Per-family audio keys (docs/design/family-invite-and-audio-keys.md). The admin CLI is the only
+# writer of the CDN key-value store, so these need AWS_PROFILE (and `make backend-sync`, which
+# installs awscrt). Nothing secret is printed. Issue a key: make family-audio-key FAMILY=<id>.
+# An interrupted issue: RESUME=1 to finish it, ABORT=1 to undo it. SETTLE is the wait, in seconds,
+# for the other edges when the family already has devices.
+.PHONY: family-audio-key family-audio-status family-audio-reconcile family-audio-retire-previous
+
+SETTLE ?= 60
+
+family-audio-key:
+	@test -n "$(FAMILY)" || { echo "usage: make family-audio-key FAMILY=<family-id> [RESUME=1|ABORT=1] [SETTLE=60]" >&2; exit 2; }
+	cd backend && uv run --locked mwp-admin audio-key --family "$(FAMILY)" --settle "$(SETTLE)" $(if $(RESUME),--resume) $(if $(ABORT),--abort)
+
+# Which key each device has, then the reconcile check. Exits non-zero unless every device has its
+# family's current key and the KVS matches what families record.
+family-audio-status:
+	cd backend && uv run --locked mwp-admin audio-status $(if $(FAMILY),--family "$(FAMILY)")
+
+# KVS names that no family records (orphans) and ids recorded but absent. DELETE_ORPHANS=1 deletes
+# orphans; it is refused while any key issue is pending.
+family-audio-reconcile:
+	cd backend && uv run --locked mwp-admin audio-reconcile $(if $(DELETE_ORPHANS),--delete-orphans)
+
+family-audio-retire-previous:
+	@test -n "$(FAMILY)" || { echo "usage: make family-audio-retire-previous FAMILY=<family-id>" >&2; exit 2; }
+	cd backend && uv run --locked mwp-admin audio-retire-previous --family "$(FAMILY)"
+
 .PHONY: backend-local local-guard family-create-local family-pair-code-local local-dump e2e-local app-test-e2e
 
 # Local backend (moto + API adapter on :8787 + key-checking CDN on :8788). Foreground; Ctrl-C stops.
@@ -260,6 +291,16 @@ family-create-local: local-guard
 family-pair-code-local: local-guard
 	@test -n "$(FAMILY)" || { echo "usage: make family-pair-code-local FAMILY=<family-id>" >&2; exit 2; }
 	cd backend && $(LOCAL_ENV) MWP_API_URL=http://127.0.0.1:8787 uv run --locked mwp-admin pair-code --family "$(FAMILY)" $(ARGS)
+
+# Local issue and status: no KVS and no edge to wait for; the local CDN reads the table.
+.PHONY: family-audio-key-local family-audio-status-local
+
+family-audio-key-local: local-guard
+	@test -n "$(FAMILY)" || { echo "usage: make family-audio-key-local FAMILY=<family-id> [RESUME=1|ABORT=1]" >&2; exit 2; }
+	cd backend && $(LOCAL_ENV) uv run --locked mwp-admin audio-key --family "$(FAMILY)" $(if $(RESUME),--resume) $(if $(ABORT),--abort)
+
+family-audio-status-local: local-guard
+	cd backend && $(LOCAL_ENV) uv run --locked mwp-admin audio-status $(if $(FAMILY),--family "$(FAMILY)")
 
 local-dump: local-guard
 	@test -n "$(FAMILY)" || { echo "usage: make local-dump FAMILY=<family-id>" >&2; exit 2; }
