@@ -497,6 +497,40 @@ def test_value_and_lookup_errors_print_only_the_class(
     assert code == 1 and type(exc).__name__ in err and ACCOUNT not in out + err
 
 
+@pytest.mark.parametrize(
+    "exc", [RuntimeError("account 999988887777"), KeyError("arn:aws:x:999988887777")]
+)
+def test_any_other_exception_prints_only_the_class_and_exits_non_zero(
+    table: Any,
+    edge: Edge,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exc: Exception,
+) -> None:
+    fid = Auth(table).create_family()
+
+    def boom(*_: Any, **__: Any) -> Any:
+        raise exc
+
+    monkeypatch.setattr(edge.keys, "put", boom)
+    code, out, err = _run(["audio-key", "--family", fid], capsys)
+    assert code == 1 and type(exc).__name__ in err and ACCOUNT not in out + err
+    assert "Traceback" not in err
+
+
+def test_an_interrupt_is_not_swallowed(
+    table: Any, edge: Edge, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fid = Auth(table).create_family()
+
+    def boom(*_: Any, **__: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(edge.keys, "put", boom)
+    with pytest.raises(KeyboardInterrupt):
+        _run(["audio-key", "--family", fid], capsys)
+
+
 def test_reconcile_clean_stale_and_foreign_names(
     table: Any, edge: Edge, capsys: pytest.CaptureFixture[str]
 ) -> None:

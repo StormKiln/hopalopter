@@ -35,7 +35,7 @@ from mwp.audiokeys import (
     new_key,
 )
 from mwp.auth import Auth
-from mwp.edgekeys import EdgeKeyError, EdgeKeys, is_family_name
+from mwp.edgekeys import EdgeKeyError, EdgeKeys, error_summary, is_family_name
 
 POLL_TIMEOUT_S = 600  # design: poll the nearest edge for up to 10 minutes
 POLL_INTERVAL_S = 3.0
@@ -227,7 +227,16 @@ def abort(svc: Services, family_id: str) -> None:
         if svc.keys.item(family_id).get("keyId") == kid:
             raise KeyAdminError("the issue was promoted before it could be aborted") from None
         raise KeyAdminError("the issue already finished or was aborted") from None
-    svc.edge.delete(kvs_name(kid))
+    try:
+        svc.edge.delete(kvs_name(kid))
+    except (EdgeKeyError, ClientError, BotoCoreError) as e:
+        # The claim already succeeded: the issue is aborted and the family is served as before; only
+        # the name is left (tracked as stale). Class and code only, as everywhere.
+        detail = str(e) if isinstance(e, EdgeKeyError) else error_summary(e)  # no message
+        raise KeyAdminError(
+            f"the issue is aborted, but its key name was not removed ({detail}): "
+            "run `make family-audio-reconcile CLEAN_STALE=1`"
+        ) from None
     svc.keys.finish_abort(family_id, kid)
     svc.say("issue aborted")
 

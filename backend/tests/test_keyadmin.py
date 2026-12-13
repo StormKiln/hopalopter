@@ -444,7 +444,7 @@ def test_a_stop_after_the_claim_leaves_a_stale_id_that_clean_stale_removes(
 ) -> None:
     kid = stopped_after_put(env, fid)
     env.edge.fail_on = {"delete": EdgeKeyError("delete key failed: ClientError")}
-    with pytest.raises(EdgeKeyError):
+    with pytest.raises(KeyAdminError, match="CLEAN_STALE=1"):
         keyadmin.abort(env.svc, fid)  # dies at the KVS delete, after the claim
     env.edge.fail_on = {}
     item = env.item(fid)
@@ -455,6 +455,31 @@ def test_a_stop_after_the_claim_leaves_a_stale_id_that_clean_stale_removes(
     r = keyadmin.reconcile(env.svc, clean_stale=True)
     assert r.stale_cleaned == 1 and env.edge.names() == set()
     assert keyadmin.reconcile(env.svc).clean
+
+
+def test_a_failed_kvs_delete_after_the_claim_says_the_issue_is_aborted_and_how_to_clean_up(
+    env: Env, fid: str
+) -> None:
+    kid = stopped_after_put(env, fid)
+    env.edge.fail_on = {"delete": EdgeKeyError("delete key failed: ClientError (AccessDenied)")}
+    with pytest.raises(KeyAdminError) as e:
+        keyadmin.abort(env.svc, fid)
+    msg = str(e.value)
+    assert "aborted" in msg and "make family-audio-reconcile CLEAN_STALE=1" in msg
+    assert "ClientError (AccessDenied)" in msg and kid not in msg and kvs_name(kid) not in msg
+
+
+def test_a_failed_kvs_delete_message_never_carries_the_aws_message(env: Env, fid: str) -> None:
+    from botocore.exceptions import ClientError
+
+    stopped_after_put(env, fid)
+    secret = "arn:aws:sts::999988887777:assumed-role/x"
+    env.edge.fail_on = {
+        "delete": ClientError({"Error": {"Code": "AccessDenied", "Message": secret}}, "DeleteKey")
+    }
+    with pytest.raises(KeyAdminError) as e:
+        keyadmin.abort(env.svc, fid)
+    assert "AccessDenied" in str(e.value) and "999988887777" not in str(e.value)
 
 
 def test_a_stop_after_the_kvs_delete_also_leaves_only_a_stale_id(env: Env, fid: str) -> None:
