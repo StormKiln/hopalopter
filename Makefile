@@ -173,10 +173,29 @@ kit-test:
 kit-lint:
 	swift format lint -r --strict Packages/MWPKit
 
-.PHONY: core-test core-lint
+.PHONY: core-test core-lint core-frozen-guard
 
-core-test:
-	cd Packages/MWPCore && swift test
+# Suites that open a frozen old-release schema (`Pre*Schema.swift` in the test target). Those
+# declare their own `@Model` classes with the live models' names (ProfileRecord, ...), so they
+# run in a `swift test` process of their own: with both in one process, a live ProfileRecord was
+# seen without its `kind` (NSUnknownKeyException, CI run 49038222033). Test targets only: the app
+# registers one set of models.
+CORE_FROZEN_SCHEMA_SUITES := SwiftDataMigrationTests
+CORE_TESTS := Packages/MWPCore/Tests/MWPCoreTests
+CORE_FROZEN_RE := $(shell echo '$(CORE_FROZEN_SCHEMA_SUITES)' | tr ' ' '|')
+
+core-test: core-frozen-guard
+	cd Packages/MWPCore && swift test --skip '$(CORE_FROZEN_SCHEMA_SUITES)'
+	cd Packages/MWPCore && swift test --filter '$(CORE_FROZEN_SCHEMA_SUITES)'
+
+# Keeps the split honest: a `@Model` in a test only belongs in a frozen `Pre*Schema.swift`, and
+# those types are only used by the suites run apart (their file is named after the suite).
+core-frozen-guard:
+	@bad=$$(grep -lE '^[[:space:]]*@Model[[:space:]]' $(CORE_TESTS)/*.swift | grep -v '/Pre[A-Za-z]*Schema\.swift$$'); \
+	if [ -n "$$bad" ]; then echo "@Model outside a Pre*Schema.swift test file: $$bad"; exit 1; fi
+	@bad=$$(grep -lE 'Pre[A-Za-z]*Schema' $(CORE_TESTS)/*.swift \
+	  | grep -vE '/Pre[A-Za-z]*Schema\.swift$$' | grep -vE '/($(CORE_FROZEN_RE))\.swift$$'); \
+	if [ -n "$$bad" ]; then echo "Pre*Schema used outside a suite in CORE_FROZEN_SCHEMA_SUITES: $$bad"; exit 1; fi
 
 core-lint:
 	swift format lint -r --strict Packages/MWPCore

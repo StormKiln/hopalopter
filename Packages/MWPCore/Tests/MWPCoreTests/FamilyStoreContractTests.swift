@@ -9,6 +9,14 @@ let storeFactories: [StoreFactory] = [
   { try SwiftDataFamilyStore.make(inMemory: true) },
 ]
 
+/// Seconds since the epoch whose millisecond is awkward as a Double: not exactly representable,
+/// just under a millisecond boundary, large, and at the boundaries of the wire's range.
+let awkwardStamps: [Double] = [
+  1_700_000_000.002,  // decodes as 1700000000.0019999...
+  1_700_000_000.001, 1_700_000_000.007, 1_700_000_000.0295, 1_577_836_800.001, 1_924_991_999.999,
+  0.001, 0.003, 5.0,
+]
+
 private let fixedUUID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
 
 private func prog(
@@ -41,6 +49,16 @@ private func profile(
     updatedAt: at, deviceId: dev, deleted: deleted, kind: kind)
 }
 
+/// Expects the stored profiles to have these kinds, in order, and on a failure says which
+/// profiles were stored (kind, stamp, device) so a CI log is enough to see why.
+private func expectKinds(
+  _ s: any FamilyStore, _ want: [ListenerKind], _ step: String,
+  sourceLocation: SourceLocation = #_sourceLocation
+) async throws {
+  let ps = try await s.profiles()
+  #expect(ps.map(\.kind) == want, "\(step): \(shown(ps))", sourceLocation: sourceLocation)
+}
+
 @Suite struct MergeTests {
   @Test func laterDateWins() {
     #expect(Merge.wins((t(2), "a"), over: (t(1), "z")))
@@ -57,6 +75,23 @@ private func profile(
   }
   @Test func fullyEqualDoesNotWin() {
     #expect(!Merge.wins((t(1), "a"), over: (t(1), "a")))
+  }
+  /// A date that is not exactly its millisecond (a Double cannot hold most of them) is still that
+  /// millisecond: two spellings of one stamp never win over each other, and the next millisecond
+  /// always wins, whatever the device ids.
+  @Test(arguments: awkwardStamps)
+  func anAwkwardStampIsItsMillisecondOnly(stamp: Double) {
+    let ms = Double(epochMillis(t(stamp)))
+    let spellings = [t(stamp), t(ms / 1000), t((ms + 0.9) / 1000)]
+    for a in spellings {
+      for b in spellings {
+        #expect(!Merge.wins((a, "a"), over: (b, "a")), "\(epochMillis(a)) vs \(epochMillis(b))")
+        #expect(Merge.wins((a, "b"), over: (b, "a")))
+        #expect(!Merge.wins((a, "a"), over: (b, "b")))
+      }
+      #expect(Merge.wins((t((ms + 1) / 1000), "a"), over: (a, "z")))
+      #expect(!Merge.wins((t((ms - 1) / 1000), "z"), over: (a, "a")))
+    }
   }
 }
 
@@ -190,22 +225,53 @@ private func profile(
     let s = try make()
     try await s.upsert(profile("p1", name: "Ada", at: t(5), dev: "a"))  // read without a kind
     try await s.apply(.profile(profile("p1", name: "Ada", at: t(5), dev: "a", kind: .grownUp)))
-    #expect(try await s.profiles().map(\.kind) == [.grownUp])
+    try await expectKinds(s, [.grownUp], "the same stamp fills the kind in")
     // Not downwards: the same stamp arriving as the default (a backend that dropped the kind).
     try await s.apply(.profile(profile("p1", name: "Ada", at: t(5), dev: "a")))
-    #expect(try await s.profiles().map(\.kind) == [.grownUp])
+    try await expectKinds(s, [.grownUp], "the default never turns a grown-up back")
     // Only the kind is filled in, and only for the same write.
     try await s.upsert(profile("p2", name: "Bee", sort: 1, at: t(5), dev: "a"))
     try await s.apply(
       .profile(profile("p2", name: "Other", sort: 1, at: t(5), dev: "b", kind: .grownUp)))
     try await s.apply(
       .profile(profile("p2", name: "Other", sort: 1, at: t(4), dev: "a", kind: .grownUp)))
-    #expect(try await s.profiles().map(\.kind) == [.grownUp, .grownUp])  // dev "b" is a later write
-    #expect(try await s.profiles().map(\.name) == ["Ada", "Other"])
+    // dev "b" is a later write
+    try await expectKinds(s, [.grownUp, .grownUp], "a later write and an older one")
+    let merged = try await s.profiles()
+    #expect(merged.map(\.name) == ["Ada", "Other"], "\(shown(merged))")
     let unknown = ListenerKind(rawValue: "teen")
     try await s.upsert(profile("p3", sort: 2, at: t(5), dev: "a"))
     try await s.apply(.profile(profile("p3", sort: 2, at: t(5), dev: "a", kind: unknown)))
-    #expect(try await s.profiles().last?.kind == unknown)
+    let ps = try await s.profiles()
+    #expect(ps.last?.kind == unknown, "an unknown kind fills in too: \(shown(ps))")
+  }
+
+  /// The stamp is the millisecond, however the `Date` came by it: the wire floors a sub-millisecond
+  /// date, and a decoded "...00.002Z" can be 0.0019999... of a second. Both stores must treat
+  /// those as the same write, and the next millisecond as another.
+  @Test(arguments: storeFactories, awkwardStamps)
+  func aSameStampThatIsNotExactlyRepresentableStillFillsInTheKind(
+    make: StoreFactory, stamp: Double
+  ) async throws {
+    let s = try make()
+    let ms = Double(epochMillis(t(stamp)))
+    let sameMs = [
+      stamp, Date(timeIntervalSince1970: ms / 1000).timeIntervalSince1970,
+      (ms + 0.9) / 1000,  // sub-millisecond: the wire would floor it to the same millisecond
+    ]
+    for (i, same) in sameMs.enumerated() {
+      let id = "p\(i)"
+      try await s.upsert(profile(id, sort: i, at: t(stamp), dev: "a"))
+      try await s.apply(.profile(profile(id, sort: i, at: t(same), dev: "a", kind: .grownUp)))
+    }
+    try await expectKinds(s, [.grownUp, .grownUp, .grownUp], "same millisecond, stamp \(stamp)")
+    // The next millisecond is a different write: it is not the same stamp, so only a win changes it.
+    try await s.upsert(profile("q", sort: 9, at: t(stamp), dev: "a"))
+    try await s.apply(
+      .profile(
+        profile("q", name: "Newer", sort: 9, at: t((ms - 1) / 1000), dev: "a", kind: .grownUp)))
+    let ps = try await s.profiles()
+    #expect(ps.last?.kind == .kid, "an earlier millisecond is not the same write: \(shown(ps))")
   }
 
   @Test(arguments: storeFactories)
