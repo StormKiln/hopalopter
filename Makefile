@@ -370,7 +370,7 @@ content-patreon:
 content-patreon-test:
 	uv run --quiet --project backend --locked pytest -q scripts/tests/test_patreon_import.py
 
-.PHONY: app-testflight-check app-testflight-preflight app-archive app-testflight-upload app-testflight app-testflight-status testflight-test testflight-lint
+.PHONY: app-testflight-check app-testflight-preflight app-archive app-testflight-upload app-testflight app-testflight-status testflight-tester testflight-test testflight-lint
 
 # TestFlight (docs/release.md). Team, bundle id and API host come from App/Config/*.xcconfig; the
 # archive and upload authenticate with an App Store Connect API key from env ASC_KEY_ID,
@@ -440,6 +440,14 @@ app-testflight:
 # Wait (read-only) for Apple to process a build: exit 0 VALID, 1 FAILED/INVALID, 2 still processing.
 app-testflight-status:
 	$(ASC) status --bundle-id "$$($(TESTFLIGHT) bundle-id)" --version "$(MARKETING_VERSION)" --build "$(BUILD)" --wait-minutes "$(WAIT_MINUTES)" --pending-exit-code "$(PENDING_EXIT)"
+
+# An internal TestFlight group (every build) and, with EMAIL, one tester for it:
+#   make testflight-tester GROUP="Second family" [EMAIL=... FIRST=... LAST=...]
+# Run it once to invite them to the team (Customer Support, this app only), and again after they
+# accept, to add them to the group. CANCEL=1 EMAIL=... withdraws a pending invitation. Addresses are passed in, never stored; output masks them.
+testflight-tester:
+	@test -n "$(GROUP)" || { echo 'usage: make testflight-tester GROUP="<name>" [EMAIL=... FIRST=... LAST=...]' >&2; exit 2; }
+	@$(ASC) tester --bundle-id "$$($(TESTFLIGHT) bundle-id)" --group "$(GROUP)" $(if $(EMAIL),--email "$(EMAIL)" $(if $(CANCEL),--cancel,--first "$(FIRST)" --last "$(LAST)"),)
 
 # Offline tests of scripts/asc.py (recorded responses, no network) in the backend's environment.
 testflight-test:
