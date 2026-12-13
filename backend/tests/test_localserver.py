@@ -12,6 +12,7 @@ import boto3
 import pytest
 
 from mwp import admin, localserver
+from mwp.audiokeys import FamilyKeys
 from mwp.auth import Auth
 
 AUDIO_KEY = "localdevaudiokey0123456789abcdef"
@@ -294,7 +295,7 @@ def test_cdn_logs_no_query(cdn: str, capsys: pytest.CaptureFixture[str]) -> None
 def test_dump_excludes_secrets(
     env: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    auth = Auth(env)
+    auth = Auth(env, keys=FamilyKeys(env, lambda: AUDIO_KEY))
     fid = auth.create_family()
     code, _ = auth.create_pairing_code(fid)
     paired = auth.redeem(code, "iPad", "203.0.113.5")

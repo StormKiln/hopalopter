@@ -17,6 +17,7 @@ from typing import Any
 
 import boto3
 
+from mwp.audiokeys import FamilyKeys, KeyBusyError, KeyDisabledError
 from mwp.auth import Auth, AuthError, Device
 from mwp.repo import Repo
 from mwp.wire import OP_TYPES, WireError, dump_op, format_ms, parse_ms, parse_op
@@ -34,6 +35,7 @@ _AUTH_STATUS = {
     "invalid_device_name": 400,
     "rate_limited": 429,
     "unauthorized": 401,
+    "busy": 503,
 }
 
 
@@ -46,14 +48,20 @@ class HttpError(Exception):
 
 @dataclass
 class _Deps:
-    auth: Auth
-    repo: Repo
-    audio_key_param: str
+    table: Any
+    audio_key_param: str  # the shared legacy key's SSM parameter; empty once it is retired
     clock: Callable[[], float] = time.monotonic
     _audio_key: str | None = None
     _fetched_at: float = 0.0
 
+    def __post_init__(self) -> None:
+        legacy = self.audio_key if self.audio_key_param else None
+        self.keys = FamilyKeys(self.table, legacy)
+        self.auth = Auth(self.table, keys=self.keys)
+        self.repo = Repo(self.table)
+
     def audio_key(self) -> str:
+        """The shared legacy key, cached per container."""
         now = self.clock()
         if self._audio_key is None or now - self._fetched_at >= AUDIO_KEY_TTL_S:
             resp = boto3.client("ssm").get_parameter(Name=self.audio_key_param, WithDecryption=True)
@@ -70,7 +78,10 @@ def _deps() -> _Deps:
     global _cached_deps
     if _cached_deps is None:
         table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
-        _cached_deps = _Deps(Auth(table), Repo(table), os.environ["AUDIO_KEY_PARAM"])
+        param = os.environ.get("AUDIO_KEY_PARAM", "")
+        if not param:
+            log.warning("AUDIO_KEY_PARAM is not set: the shared audio key is treated as retired")
+        _cached_deps = _Deps(table, param)
     return _cached_deps
 
 
@@ -133,14 +144,13 @@ def _redeem(event: dict[str, Any], deps: _Deps) -> dict[str, Any]:
     if not isinstance(name, str):
         raise HttpError(400, "invalid_device_name")
     source_ip = str(event["requestContext"]["http"]["sourceIp"])
-    # Fetch first: an SSM failure must not burn the code or orphan a device.
-    audio_key = deps.audio_key()
+    # The family's key is read before the redeem transaction, so a failure there burns no code.
     pairing = deps.auth.redeem(code, name, source_ip)
     return {
         "familyId": pairing.family_id,
         "deviceId": pairing.device_id,
         "token": pairing.token,
-        "audioKey": audio_key,
+        "audioKey": pairing.audio_key,
         "cdnBase": os.environ["CDN_BASE"],
     }
 
@@ -180,17 +190,24 @@ def _sync(event: dict[str, Any], deps: _Deps) -> dict[str, Any]:
     if len(raw_ops) > MAX_OPS:
         raise HttpError(413, "too_many_ops")
     ops = _validated_ops(raw_ops, device)
-    audio_key = deps.audio_key()
+    try:
+        key = deps.keys.current(device.family_id)
+    except KeyDisabledError as e:
+        raise AuthError("unauthorized") from e
+    except KeyBusyError as e:
+        raise AuthError("busy") from e
     applied = sum(1 for op in ops if deps.repo.apply(device.family_id, op))
     changes, new_cursor, has_more = deps.repo.changes_since(device.family_id, cursor)
-    return {
+    response = {
         "applied": applied,
         "changes": [dump_op(c) for c in changes],
         "cursor": new_cursor,
         "hasMore": has_more,
-        "audioKey": audio_key,
+        "audioKey": key.key,
         "opTypes": list(OP_TYPES),
     }
+    deps.keys.mark_delivered(device.family_id, device.device_id, device.markers, key, _now_ms())
+    return response
 
 
 _ROUTES = {"/pair/redeem": _redeem, "/pair/codes": _pair_codes, "/sync": _sync}

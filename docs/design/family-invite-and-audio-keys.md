@@ -782,3 +782,9 @@ A second rotation before step 3 is refused.
 - **L-b.** `current()` reads AUDIOKEY with `ConsistentRead=True`, with a unit test that asserts it.
 - **N-a.** ABORT's delete condition now uses `attribute_not_exists(liveKeyIds)`, because DynamoDB string sets cannot be empty.
 - **N-b.** The rollback table now says: after reverting PR 3, do not create families until it is re-landed.
+
+## Implementation notes
+
+- **PR 2, F1.** The legacy-key AUDIOKEY redeem condition uses `(attribute_not_exists(keyedAtCreation) OR keyedAtCreation = :false)` instead of `keyedAtCreation = :false`, so it matches what `current()` treats as legacy (flag absent or false); with the original, a pending-only item with no flag was served the legacy key on `/sync` but failed the redeem check and answered `503 busy`.
+- **PR 2, L1.** `current()` and the redeem AUDIOKEY condition derive from one predicate: a family key needs `state = active` and a `keyId`; the legacy key needs no `state`, no `keyId` and `keyedAtCreation` absent or false; `disabled` is disabled; every other shape is `503 busy`. A parametrized test runs both against every shape.
+- **PR 2, L2.** A redeem's `TransactWriteItems` includes META, so `/sync`'s plain `UpdateItem` on META (`_next_seq`) can be rejected with `TransactionConflictException`, which botocore does not retry. `_next_seq` retries it twice with a short jittered sleep. PR 3's admin writes to AUDIOKEY (and any other plain write to META or AUDIOKEY outside a transaction) need the same handling, because redeem's transaction holds those items too.

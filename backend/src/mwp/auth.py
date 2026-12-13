@@ -1,7 +1,8 @@
 """Families, devices and pairing codes.
 
 Item layout (none carry `seq`, so they stay out of the change-feed LSI):
-  DEVICE  pk FAMILY#{fid}   sk DEVICE#{did}  name, tokenHash, createdAt, revoked
+  DEVICE  pk FAMILY#{fid}   sk DEVICE#{did}  name, tokenHash, createdAt, revoked,
+                                             audioKeyId, audioKeyAt, lastSeenAt (key markers)
   TOKEN   pk TOKEN#{sha256} sk TOKEN         familyId, deviceId
   PAIR    pk PAIR#{code}    sk PAIR          familyId, ttl (epoch s), expiresAtMs, used
 
@@ -22,11 +23,18 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from mwp.audiokeys import (
+    DeviceMarkers,
+    FamilyKey,
+    FamilyKeys,
+    KeyBusyError,
+    KeyDisabledError,
+)
 from mwp.repo import Repo
 from mwp.wire import format_ms
 
@@ -43,6 +51,7 @@ RATE_MAX_FAILS_GLOBAL = 50
 # Accepted residual risk: an attacker with many source IPs can exhaust the global tier and lock
 # pairing for one 10-minute window. Codes are 31^6 and single-use, so guessing stays infeasible.
 RATE_ITEM_GRACE_S = 3600
+_TX_PAIR, _TX_META, _TX_AUDIOKEY, _TX_TOKEN = 0, 1, 2, 4  # redeem transaction item order
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")  # 32 bytes, urlsafe base64, no padding
 
 
@@ -61,13 +70,15 @@ class Device:
     family_id: str
     device_id: str
     name: str
+    markers: DeviceMarkers = DeviceMarkers()
 
 
 @dataclass(frozen=True)
 class Pairing:
     device_id: str
-    token: str
+    token: str = field(repr=False)
     family_id: str
+    audio_key: str = field(repr=False)
 
 
 def _hash_token(token: str) -> str:
@@ -78,14 +89,9 @@ def _is_condition_failure(e: ClientError) -> bool:
     return e.response["Error"]["Code"] == "ConditionalCheckFailedException"
 
 
-def _cancelled_by_condition(e: ClientError) -> bool:
-    """True only if the transaction was cancelled because a condition check failed."""
-    if e.response["Error"]["Code"] != "TransactionCanceledException":
-        return False
-    codes = [r.get("Code") for r in e.response.get("CancellationReasons", [])]
-    return "ConditionalCheckFailed" in codes and all(
-        c in ("None", "ConditionalCheckFailed") for c in codes
-    )
+def _plain_item(reason: dict[str, Any]) -> dict[str, Any]:
+    """The `ALL_OLD` item of a cancellation reason: low-level typed values, or empty."""
+    return reason.get("Item") or {}
 
 
 def _ip_bucket(source_ip: str) -> str:
@@ -129,11 +135,14 @@ class Auth:
         table: Any,
         clock: Callable[[], int] = now_ms,
         rng: _Chooser | None = None,
+        keys: FamilyKeys | None = None,
     ) -> None:
         self._table = table
         self._clock = clock
         self._rng = rng or secrets.SystemRandom()
         self._repo = Repo(table)
+        # Without a legacy key a family that has no key of its own cannot be redeemed into.
+        self._keys = keys or FamilyKeys(table, legacy=None)
 
     def create_family(self) -> str:
         family_id = str(uuid.uuid4())
@@ -217,13 +226,20 @@ class Auth:
         """
         name = _clean_device_name(device_name)
         slots = self._reserve(source_ip, self._clock() // RATE_WINDOW_MS)
-        # Failed attempts keep their slot; a success gives it back.
-        pairing = self._redeem(code, name)
+        # Failed attempts keep their slot; a success gives it back. So does `busy`: a key change or
+        # a write conflict raced the request and the caller did nothing wrong.
+        try:
+            pairing = self._redeem(code, name, slots)
+        except AuthError as e:
+            if e.code == "busy":
+                for key in slots:
+                    self._refund(key)
+            raise
         for key in slots:
             self._refund(key)
         return pairing
 
-    def _redeem(self, code: str, name: str) -> Pairing:
+    def _redeem(self, code: str, name: str, slots: list[dict[str, str]]) -> Pairing:
         code = code.strip().upper()
         if len(code) != CODE_LENGTH or any(c not in CODE_ALPHABET for c in code):
             raise AuthError("invalid_code")
@@ -232,63 +248,136 @@ class Auth:
         if item is None:
             raise AuthError("invalid_code")
         family_id = str(item["familyId"])
+        # The key is read before the transaction, so a failure (SSM, DynamoDB) burns no code. A
+        # key change between this read and the transaction cancels it, and one retry re-reads.
+        for _ in range(2):
+            try:
+                key = self._read_key(family_id)
+            except AuthError as e:
+                if e.code == "busy" and self._is_spent(item):
+                    raise AuthError("invalid_code") from e  # a dead code is never "busy"
+                raise
+            except Exception:
+                # An SSM or DynamoDB error before the transaction is not the caller's fault.
+                for slot in slots:
+                    self._refund(slot)
+                raise
+            try:
+                return self._redeem_transaction(code, family_id, name, key)
+            except ClientError as e:
+                self._raise_unless_retryable(e)
+        raise AuthError("busy")
 
+    def _is_spent(self, pair_item: dict[str, Any]) -> bool:
+        return bool(pair_item.get("used")) or int(pair_item["expiresAtMs"]) <= self._clock()
+
+    def _read_key(self, family_id: str) -> FamilyKey:
+        try:
+            return self._keys.current(family_id)
+        except KeyDisabledError as e:
+            raise AuthError("invalid_code") from e  # a disabled family is not disclosed
+        except KeyBusyError as e:
+            raise AuthError("busy") from e
+
+    def _redeem_transaction(self, code: str, family_id: str, name: str, key: FamilyKey) -> Pairing:
         now = self._clock()
         device_id = str(uuid.uuid4())
         token = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
         token_hash = _hash_token(token)
-        try:
-            self._table.meta.client.transact_write_items(
-                TransactItems=[
-                    {
-                        "Update": {
-                            "TableName": self._table.name,
-                            "Key": {"pk": f"PAIR#{code}", "sk": "PAIR"},
-                            "UpdateExpression": "SET used = :t",
-                            "ConditionExpression": (
-                                "attribute_exists(pk) AND used = :f AND expiresAtMs > :now "
-                                "AND familyId = :fid"
-                            ),
-                            "ExpressionAttributeValues": {
-                                ":t": True,
-                                ":f": False,
-                                ":now": now,
-                                ":fid": family_id,
-                            },
-                        }
-                    },
-                    {
-                        "Put": {
-                            "TableName": self._table.name,
-                            "Item": {
-                                "pk": f"FAMILY#{family_id}",
-                                "sk": f"DEVICE#{device_id}",
-                                "name": name,
-                                "tokenHash": token_hash,
-                                "createdAt": now,
-                                "revoked": False,
-                            },
-                        }
-                    },
-                    {
-                        "Put": {
-                            "TableName": self._table.name,
-                            "Item": {
-                                "pk": f"TOKEN#{token_hash}",
-                                "sk": "TOKEN",
-                                "familyId": family_id,
-                                "deviceId": device_id,
-                            },
-                            "ConditionExpression": "attribute_not_exists(pk)",
-                        }
-                    },
-                ]
-            )
-        except ClientError as e:
-            if _cancelled_by_condition(e):
+        old = "ALL_OLD"
+        self._table.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Update": {
+                        "TableName": self._table.name,
+                        "Key": {"pk": f"PAIR#{code}", "sk": "PAIR"},
+                        "UpdateExpression": "SET used = :t",
+                        "ConditionExpression": (
+                            "attribute_exists(pk) AND used = :f AND expiresAtMs > :now "
+                            "AND familyId = :fid"
+                        ),
+                        "ExpressionAttributeValues": {
+                            ":t": True,
+                            ":f": False,
+                            ":now": now,
+                            ":fid": family_id,
+                        },
+                        "ReturnValuesOnConditionCheckFailure": old,
+                    }
+                },
+                {
+                    "ConditionCheck": {
+                        "TableName": self._table.name,
+                        "Key": {"pk": f"FAMILY#{family_id}", "sk": "META"},
+                        "ConditionExpression": (
+                            "attribute_exists(pk) AND attribute_not_exists(disabledAt)"
+                        ),
+                        "ReturnValuesOnConditionCheckFailure": old,
+                    }
+                },
+                {
+                    "ConditionCheck": {
+                        "TableName": self._table.name,
+                        "Key": {"pk": f"FAMILY#{family_id}", "sk": "AUDIOKEY"},
+                        "ReturnValuesOnConditionCheckFailure": old,
+                        **self._keys.audiokey_condition(key),
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": self._table.name,
+                        "Item": {
+                            "pk": f"FAMILY#{family_id}",
+                            "sk": f"DEVICE#{device_id}",
+                            "name": name,
+                            "tokenHash": token_hash,
+                            "createdAt": now,
+                            "revoked": False,
+                            "audioKeyId": key.key_id,
+                            "audioKeyAt": now,
+                            "lastSeenAt": now,
+                        },
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": self._table.name,
+                        "Item": {
+                            "pk": f"TOKEN#{token_hash}",
+                            "sk": "TOKEN",
+                            "familyId": family_id,
+                            "deviceId": device_id,
+                        },
+                        "ConditionExpression": "attribute_not_exists(pk)",
+                        "ReturnValuesOnConditionCheckFailure": old,
+                    }
+                },
+            ]
+        )
+        return Pairing(device_id=device_id, token=token, family_id=family_id, audio_key=key.key)
+
+    @staticmethod
+    def _raise_unless_retryable(e: ClientError) -> None:
+        """Classify a cancelled redeem from the reasons and the `ALL_OLD` items, never from the
+        earlier read. Returns when the family's key changed or a write conflicted, so the caller
+        reads again. Raises AuthError("invalid_code") when the code or family is refused, and
+        re-raises anything else."""
+        if e.response["Error"]["Code"] != "TransactionCanceledException":
+            raise e
+        reasons = e.response.get("CancellationReasons", [])
+        codes = [r.get("Code") for r in reasons]
+        if not all(c in ("None", "ConditionalCheckFailed", "TransactionConflict") for c in codes):
+            raise e
+        if "TransactionConflict" in codes:
+            return
+        failed = {i for i, c in enumerate(codes) if c == "ConditionalCheckFailed"}
+        if failed & {_TX_PAIR, _TX_META, _TX_TOKEN}:
+            raise AuthError("invalid_code") from e
+        if _TX_AUDIOKEY in failed:
+            if _plain_item(reasons[_TX_AUDIOKEY]).get("state") == {"S": "disabled"}:
                 raise AuthError("invalid_code") from e
-            raise
-        return Pairing(device_id=device_id, token=token, family_id=family_id)
+            return  # any other shape: the key changed after we read it
+        raise e
 
     def authenticate(self, token: str) -> Device:
         if not _TOKEN_RE.fullmatch(token):
@@ -309,7 +398,16 @@ class Auth:
             or not hmac.compare_digest(str(dev["tokenHash"]), token_hash)
         ):
             raise AuthError("unauthorized")
-        return Device(family_id=family_id, device_id=device_id, name=str(dev["name"]))
+        return Device(
+            family_id=family_id,
+            device_id=device_id,
+            name=str(dev["name"]),
+            markers=DeviceMarkers(
+                audio_key_id=str(dev["audioKeyId"]) if "audioKeyId" in dev else None,
+                audio_key_at=int(dev["audioKeyAt"]) if "audioKeyAt" in dev else None,
+                last_seen_at=int(dev["lastSeenAt"]) if "lastSeenAt" in dev else None,
+            ),
+        )
 
     def family_exists(self, family_id: str) -> bool:
         resp = self._table.get_item(

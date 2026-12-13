@@ -10,6 +10,8 @@ conditions are harmless: the cursor means "seq greater than".
 from __future__ import annotations
 
 import json
+import random
+import time
 from typing import Any
 
 from boto3.dynamodb.conditions import Key
@@ -44,6 +46,7 @@ TABLE_SPEC: dict[str, Any] = {
 }
 
 META_SK = "META"
+_CONFLICT_RETRIES = 2
 
 
 class FamilyNotFoundError(LookupError):
@@ -79,19 +82,31 @@ class Repo:
                 raise
 
     def _next_seq(self, family_id: str) -> int:
-        try:
-            resp = self._table.update_item(
-                Key={"pk": _fam_pk(family_id), "sk": META_SK},
-                UpdateExpression="ADD changeSeq :one",
-                ConditionExpression="attribute_exists(pk)",
-                ExpressionAttributeValues={":one": 1},
-                ReturnValues="UPDATED_NEW",
-            )
-        except ClientError as e:
-            if _is_condition_failure(e):
-                raise FamilyNotFoundError(family_id) from e
-            raise
-        return int(resp["Attributes"]["changeSeq"])
+        # A redeem's transaction includes META, and DynamoDB rejects a plain write to an item in
+        # an in-flight transaction with TransactionConflictException, which botocore does not
+        # retry. Retry briefly. Any other writer of META or AUDIOKEY outside a transaction needs
+        # the same.
+        for attempt in range(_CONFLICT_RETRIES + 1):
+            try:
+                resp = self._table.update_item(
+                    Key={"pk": _fam_pk(family_id), "sk": META_SK},
+                    UpdateExpression="ADD changeSeq :one",
+                    ConditionExpression="attribute_exists(pk)",
+                    ExpressionAttributeValues={":one": 1},
+                    ReturnValues="UPDATED_NEW",
+                )
+            except ClientError as e:
+                if _is_condition_failure(e):
+                    raise FamilyNotFoundError(family_id) from e
+                if (
+                    e.response["Error"]["Code"] == "TransactionConflictException"
+                    and attempt < _CONFLICT_RETRIES
+                ):
+                    time.sleep(random.uniform(0.02, 0.1))
+                    continue
+                raise
+            return int(resp["Attributes"]["changeSeq"])
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def apply(self, family_id: str, op: Op) -> bool:
         """Store op if it wins LWW (or is a new listen). Returns False for a no-op."""

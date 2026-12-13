@@ -1,4 +1,7 @@
+from typing import Any
+
 import pytest
+from botocore.exceptions import ClientError
 
 from mwp.repo import FamilyNotFoundError, Repo
 from mwp.wire import Op, dump_op
@@ -198,3 +201,64 @@ def test_favourite_and_progress_do_not_collide(repo: Repo) -> None:
     assert repo.apply(FAM, prog(1000)) is True
     assert repo.apply(FAM, fav(1000)) is True
     assert {o.type for o in repo.changes_since(FAM, 0)[0]} == {"progress", "favourite"}
+
+
+def _conflict() -> ClientError:
+    return ClientError(
+        {"Error": {"Code": "TransactionConflictException", "Message": "x"}}, "UpdateItem"
+    )
+
+
+def test_next_seq_retries_a_transaction_conflict_twice(
+    table: Any, repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redeem's transaction includes META, and DynamoDB rejects a plain write to it meanwhile."""
+    repo.create_family(FAM, 1)
+    sleeps: list[float] = []
+    monkeypatch.setattr("mwp.repo.time.sleep", sleeps.append)
+    real = table.update_item
+    calls: list[int] = []
+
+    def flaky(**kw: Any) -> Any:
+        calls.append(1)
+        if len(calls) <= 2:
+            raise _conflict()
+        return real(**kw)
+
+    table.update_item = flaky
+    assert repo.apply(FAM, prog(1000)) is True
+    assert len(calls) == 3 and len(sleeps) == 2 and all(0 < s <= 0.2 for s in sleeps)
+
+
+def test_next_seq_gives_up_after_two_retries(
+    table: Any, repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.create_family(FAM, 1)
+    monkeypatch.setattr("mwp.repo.time.sleep", lambda _s: None)
+    calls: list[int] = []
+
+    def always(**_: Any) -> Any:
+        calls.append(1)
+        raise _conflict()
+
+    table.update_item = always
+    with pytest.raises(ClientError):
+        repo.apply(FAM, prog(1000))
+    assert len(calls) == 3
+
+
+def test_next_seq_does_not_retry_other_errors(
+    table: Any, repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.create_family(FAM, 1)
+    monkeypatch.setattr("mwp.repo.time.sleep", lambda _s: None)
+    calls: list[int] = []
+
+    def throttled(**_: Any) -> Any:
+        calls.append(1)
+        raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "x"}}, "UpdateItem")
+
+    table.update_item = throttled
+    with pytest.raises(ClientError):
+        repo.apply(FAM, prog(1000))
+    assert len(calls) == 1
