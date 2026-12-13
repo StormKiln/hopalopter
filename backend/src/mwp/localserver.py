@@ -15,16 +15,20 @@ import re
 import signal
 import sys
 import threading
+import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import boto3
+from boto3.dynamodb.conditions import Attr
 
 from mwp import handler as lambda_handler
+from mwp.audiokeys import key_id
 from mwp.localguard import loopback_endpoint_error
+from mwp.repo import TABLE_NAME
 
 log = logging.getLogger("mwp.localserver")
 
@@ -168,7 +172,43 @@ CDN_PREFLIGHT_HEADERS = (
 )
 
 
-def _make_cdn_handler(root: Path, key: Callable[[], str]) -> type[_QuietLogMixin]:
+FAMILY_KEY_CACHE_S = 2.0
+
+
+def table_key_ids(
+    table: Any, clock: Callable[[], float] = time.monotonic
+) -> Callable[[], set[str]]:
+    """The key ids the edge would find in the KVS for active families: `keyId` and, during a
+    rotation, `previousKeyId`, read from the local table's AUDIOKEY items (a scan, cached for 2 s).
+    The local CDN hashes the supplied key and looks it up, like `function.js` does. A pending,
+    disabled or never-issued key is not in it."""
+    cached: tuple[float, set[str]] | None = None
+
+    def ids() -> set[str]:
+        nonlocal cached
+        now = clock()
+        if cached is None or now - cached[0] >= FAMILY_KEY_CACHE_S:
+            kwargs: dict[str, Any] = {
+                "FilterExpression": Attr("sk").eq("AUDIOKEY") & Attr("state").eq("active"),
+                "ConsistentRead": True,
+            }
+            found: set[str] = set()
+            while True:
+                page = table.scan(**kwargs)
+                for item in page["Items"]:
+                    found |= {str(item[a]) for a in ("keyId", "previousKeyId") if item.get(a)}
+                if "LastEvaluatedKey" not in page:
+                    break
+                kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+            cached = (now, found)
+        return cached[1]
+
+    return ids
+
+
+def _make_cdn_handler(
+    root: Path, key: Callable[[], str], family_key_ids: Callable[[], Collection[str]]
+) -> type[_QuietLogMixin]:
     root = root.resolve()
 
     class CdnHandler(_QuietLogMixin):
@@ -208,7 +248,10 @@ def _make_cdn_handler(root: Path, key: Callable[[], str]) -> type[_QuietLogMixin
         def _serve(self) -> None:
             parts = urllib.parse.urlsplit(self.path)
             supplied = urllib.parse.parse_qs(parts.query).get("k", [""])[0]
-            if not supplied or not hmac.compare_digest(supplied.encode(), key().encode()):
+            if not supplied or not (
+                key_id(supplied) in family_key_ids()
+                or hmac.compare_digest(supplied.encode(), key().encode())
+            ):
                 self._text(403, "forbidden")
                 return
             target = self._resolve(parts.path)
@@ -255,9 +298,14 @@ def _make_cdn_handler(root: Path, key: Callable[[], str]) -> type[_QuietLogMixin
 
 
 def make_cdn_server(
-    host: str, port: int, root: Path, key: Callable[[], str]
+    host: str,
+    port: int,
+    root: Path,
+    key: Callable[[], str],
+    family_key_ids: Callable[[], Collection[str]] = lambda: (),
 ) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer((host, port), _make_cdn_handler(root, key))
+    """`key` is the shared legacy key; `family_key_ids` the ids of the active per-family keys."""
+    server = ThreadingHTTPServer((host, port), _make_cdn_handler(root, key, family_key_ids))
     server.daemon_threads = True
     return server
 
@@ -283,8 +331,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     logging.basicConfig(level=logging.INFO)
     api = make_api_server(HOST, args.api_port)
+    table = boto3.resource("dynamodb").Table(os.environ.get("TABLE_NAME", TABLE_NAME))
     cdn = make_cdn_server(
-        HOST, args.cdn_port, args.cdn_root, _ssm_key(os.environ["AUDIO_KEY_PARAM"])
+        HOST,
+        args.cdn_port,
+        args.cdn_root,
+        _ssm_key(os.environ["AUDIO_KEY_PARAM"]),
+        table_key_ids(table),
     )
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):

@@ -12,7 +12,7 @@ import boto3
 import pytest
 
 from mwp import admin, localserver
-from mwp.audiokeys import FamilyKeys
+from mwp.audiokeys import FamilyKeys, key_id
 from mwp.auth import Auth
 
 AUDIO_KEY = "localdevaudiokey0123456789abcdef"
@@ -402,3 +402,95 @@ def test_main_stops_on_sigterm(tmp_path: Path) -> None:
     finally:
         proc.kill()
         proc.wait()
+
+
+# per-family keys at the local CDN -----------------------------------------------------------------
+
+FAMILY_KEY = "familykey0123456789abcdefABCDEFGHIJ"
+
+
+@pytest.fixture
+def cdn_with_family_keys(tmp_path: Path) -> Iterator[tuple[str, set[str]]]:
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "catalog.json").write_text('{"ok":true}')
+    ids = {key_id(FAMILY_KEY)}
+    yield from (
+        (url, ids)
+        for url in _serve(
+            localserver.make_cdn_server("127.0.0.1", 0, root, lambda: AUDIO_KEY, lambda: ids)
+        )
+    )
+
+
+def test_cdn_accepts_the_legacy_key_or_a_key_whose_hash_is_listed(
+    cdn_with_family_keys: tuple[str, set[str]],
+) -> None:
+    cdn, ids = cdn_with_family_keys
+    assert _open(f"{cdn}/catalog.json?k={AUDIO_KEY}")[0] == 200
+    assert _open(f"{cdn}/catalog.json?k={FAMILY_KEY}")[0] == 200
+    assert _open(f"{cdn}/catalog.json?k=wrong")[0] == 403
+    assert _open(f"{cdn}/catalog.json")[0] == 403
+    assert _open(f"{cdn}/catalog.json?k={key_id(FAMILY_KEY)}")[0] == 403  # the hash is not a key
+    ids.clear()  # a disabled family's key stops working
+    assert _open(f"{cdn}/catalog.json?k={FAMILY_KEY}")[0] == 403
+    assert _open(f"{cdn}/catalog.json?k={AUDIO_KEY}")[0] == 200
+
+
+class _Ticker:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_key_ids_come_from_active_audiokey_items_with_a_two_second_cache(env: Any) -> None:
+    ticker = _Ticker()
+    source = localserver.table_key_ids(env, clock=ticker)
+
+    def put(fid: str, **attrs: Any) -> None:
+        env.put_item(Item={"pk": f"FAMILY#{fid}", "sk": "AUDIOKEY", **attrs})
+
+    put("a", state="active", audioKey="x", keyId="id-a", previousKeyId="id-a-old")  # rotating
+    put("b", state="disabled", audioKey="x", keyId="id-b")
+    put("c", pendingKey="x", pendingKeyId="id-c", keyedAtCreation=False)
+    put("d", keyedAtCreation=True)
+    assert source() == {"id-a", "id-a-old"}  # active only: not disabled, not pending
+    put("e", state="active", audioKey="x", keyId="id-e")
+    ticker.now += 1.9
+    assert source() == {"id-a", "id-a-old"}  # cached
+    ticker.now += 0.2
+    assert source() == {"id-a", "id-a-old", "id-e"}
+
+
+def test_a_promoted_key_plays_locally_and_the_rotated_one_until_it_is_retired(
+    env: Any, tmp_path: Path
+) -> None:
+    """The admin CLI's issue, then the local CDN: the KVS contract, end to end, with no AWS."""
+    from mwp import keyadmin
+    from mwp.edgekeys import FakeEdgeKeys
+
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "catalog.json").write_text("{}")
+    svc = keyadmin.Services(
+        table=env,
+        keys=FamilyKeys(env, None),
+        edge=FakeEdgeKeys(),
+        probe=lambda key: 200,
+        now=lambda: 1,
+        say=lambda _m: None,
+    )
+    fid = Auth(env).create_family()
+    ticker = _Ticker()
+    ids = localserver.table_key_ids(env, clock=ticker)
+    for server in _serve(localserver.make_cdn_server("127.0.0.1", 0, root, lambda: AUDIO_KEY, ids)):
+        keyadmin.issue(svc, fid, settle=0)
+        k1 = FamilyKeys(env, None).item(fid)["audioKey"]
+        ticker.now += 3
+        assert _open(f"{server}/catalog.json?k={k1}")[0] == 200
+        keyadmin.issue(svc, fid, settle=0)
+        k2 = FamilyKeys(env, None).item(fid)["audioKey"]
+        ticker.now += 3
+        assert [_open(f"{server}/catalog.json?k={k}")[0] for k in (k1, k2)] == [200, 200]

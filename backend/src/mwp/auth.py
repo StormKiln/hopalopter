@@ -144,9 +144,39 @@ class Auth:
         # Without a legacy key a family that has no key of its own cannot be redeemed into.
         self._keys = keys or FamilyKeys(table, legacy=None)
 
-    def create_family(self) -> str:
+    def create_family(self, *, keyed: bool = False) -> str:
+        """A new family. `keyed` families (made by the admin CLI) get an AUDIOKEY item holding
+        only `keyedAtCreation`, in the same transaction as META, so they are never served the
+        shared key: until their key is live they are `busy`."""
         family_id = str(uuid.uuid4())
-        self._repo.create_family(family_id, self._clock())
+        now = self._clock()
+        if not keyed:
+            self._repo.create_family(family_id, now)
+            return family_id
+        self._table.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Put": {
+                        "TableName": self._table.name,
+                        "Item": Repo.meta_item(family_id, now),
+                        "ConditionExpression": "attribute_not_exists(pk)",
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": self._table.name,
+                        "Item": {
+                            "pk": f"FAMILY#{family_id}",
+                            "sk": "AUDIOKEY",
+                            "keyedAtCreation": True,
+                            "createdAt": now,
+                            "updatedAt": now,
+                        },
+                        "ConditionExpression": "attribute_not_exists(pk)",
+                    }
+                },
+            ]
+        )
         return family_id
 
     def create_pairing_code(self, family_id: str) -> tuple[str, int]:
@@ -266,6 +296,8 @@ class Auth:
                 return self._redeem_transaction(code, family_id, name, key)
             except ClientError as e:
                 self._raise_unless_retryable(e)
+        if self._is_spent(item):
+            raise AuthError("invalid_code")  # a dead code is never "busy", even after conflicts
         raise AuthError("busy")
 
     def _is_spent(self, pair_item: dict[str, Any]) -> bool:

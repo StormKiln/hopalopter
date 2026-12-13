@@ -22,6 +22,9 @@ packages = ["src/mwp"]
 
 [dependency-groups]
 dev = [
+    # awscrt: the KeyValueStore data plane needs SigV4A. Admin CLI only; the Lambda zip is exported
+    # with --no-dev (make backend-package) and never loads it.
+    "botocore[crt]>=1.44.20",
     "cryptography>=51",
     "moto[dynamodb,s3,ssm,server]>=5.2.7",
     "pytest",

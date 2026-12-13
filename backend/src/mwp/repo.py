@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import random
 import time
+from collections.abc import Callable
 from typing import Any
 
 from boto3.dynamodb.conditions import Key
@@ -49,6 +50,28 @@ META_SK = "META"
 _CONFLICT_RETRIES = 2
 
 
+def retry_on_conflict[T](write: Callable[[], T]) -> T:
+    """Run a plain (non-transactional) write to META or AUDIOKEY, retrying briefly when it hits an
+    item that is part of an in-flight transaction.
+
+    A redeem's transaction includes both items, and DynamoDB rejects a plain write to an item in a
+    transaction with TransactionConflictException, which botocore does not retry. Every plain write
+    to META or AUDIOKEY goes through here. Any other error propagates.
+    """
+    for attempt in range(_CONFLICT_RETRIES + 1):
+        try:
+            return write()
+        except ClientError as e:
+            if (
+                e.response["Error"]["Code"] == "TransactionConflictException"
+                and attempt < _CONFLICT_RETRIES
+            ):
+                time.sleep(random.uniform(0.02, 0.1))
+                continue
+            raise
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 class FamilyNotFoundError(LookupError):
     """Raised when applying an op to a family that has not been created."""
 
@@ -65,16 +88,15 @@ class Repo:
     def __init__(self, table: Any) -> None:
         self._table = table
 
+    @staticmethod
+    def meta_item(family_id: str, now_ms: int) -> dict[str, Any]:
+        return {"pk": _fam_pk(family_id), "sk": META_SK, "changeSeq": 0, "createdAt": now_ms}
+
     def create_family(self, family_id: str, now_ms: int) -> None:
         """Create the family META item; a no-op if it already exists."""
         try:
             self._table.put_item(
-                Item={
-                    "pk": _fam_pk(family_id),
-                    "sk": META_SK,
-                    "changeSeq": 0,
-                    "createdAt": now_ms,
-                },
+                Item=self.meta_item(family_id, now_ms),
                 ConditionExpression="attribute_not_exists(pk)",
             )
         except ClientError as e:
@@ -82,31 +104,21 @@ class Repo:
                 raise
 
     def _next_seq(self, family_id: str) -> int:
-        # A redeem's transaction includes META, and DynamoDB rejects a plain write to an item in
-        # an in-flight transaction with TransactionConflictException, which botocore does not
-        # retry. Retry briefly. Any other writer of META or AUDIOKEY outside a transaction needs
-        # the same.
-        for attempt in range(_CONFLICT_RETRIES + 1):
-            try:
-                resp = self._table.update_item(
+        try:
+            resp = retry_on_conflict(
+                lambda: self._table.update_item(
                     Key={"pk": _fam_pk(family_id), "sk": META_SK},
                     UpdateExpression="ADD changeSeq :one",
                     ConditionExpression="attribute_exists(pk)",
                     ExpressionAttributeValues={":one": 1},
                     ReturnValues="UPDATED_NEW",
                 )
-            except ClientError as e:
-                if _is_condition_failure(e):
-                    raise FamilyNotFoundError(family_id) from e
-                if (
-                    e.response["Error"]["Code"] == "TransactionConflictException"
-                    and attempt < _CONFLICT_RETRIES
-                ):
-                    time.sleep(random.uniform(0.02, 0.1))
-                    continue
-                raise
-            return int(resp["Attributes"]["changeSeq"])
-        raise AssertionError("unreachable")  # pragma: no cover
+            )
+        except ClientError as e:
+            if _is_condition_failure(e):
+                raise FamilyNotFoundError(family_id) from e
+            raise
+        return int(resp["Attributes"]["changeSeq"])
 
     def apply(self, family_id: str, op: Op) -> bool:
         """Store op if it wins LWW (or is a new listen). Returns False for a no-op."""

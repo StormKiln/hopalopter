@@ -930,3 +930,20 @@ def test_pairing_repr_hides_the_token_and_key(auth: Auth) -> None:
     fid = auth.create_family()
     p = auth.redeem(_code(auth, fid), "a", "1.2.3.4")
     assert p.token not in repr(p) and LEGACY_KEY not in repr(p)
+
+
+def test_a_code_that_expires_during_two_conflicts_is_invalid_code_not_busy(
+    auth: Auth, table: Any, clock: Clock
+) -> None:
+    """n3: the spent-code check runs before the final `busy`, so a dead code is never retryable."""
+    fid = auth.create_family()
+    code = _code(auth, fid)
+
+    def conflict(**_: Any) -> Any:
+        clock.ms += TEN_MIN_MS  # the code runs out while we keep losing the race
+        raise _cancel("None", "None", "None", "TransactionConflict", "None")
+
+    table.meta.client.transact_write_items = conflict
+    with pytest.raises(AuthError) as e:
+        auth.redeem(code, "a", "1.2.3.4")
+    assert e.value.code == "invalid_code"
