@@ -229,7 +229,7 @@ class Auth:
         # Failed attempts keep their slot; a success gives it back. So does `busy`: a key change or
         # a write conflict raced the request and the caller did nothing wrong.
         try:
-            pairing = self._redeem(code, name)
+            pairing = self._redeem(code, name, slots)
         except AuthError as e:
             if e.code == "busy":
                 for key in slots:
@@ -239,7 +239,7 @@ class Auth:
             self._refund(key)
         return pairing
 
-    def _redeem(self, code: str, name: str) -> Pairing:
+    def _redeem(self, code: str, name: str, slots: list[dict[str, str]]) -> Pairing:
         code = code.strip().upper()
         if len(code) != CODE_LENGTH or any(c not in CODE_ALPHABET for c in code):
             raise AuthError("invalid_code")
@@ -251,7 +251,15 @@ class Auth:
         # The key is read before the transaction, so a failure (SSM, DynamoDB) burns no code. A
         # key change between this read and the transaction cancels it, and one retry re-reads.
         for _ in range(2):
-            key = self._read_key(family_id)
+            try:
+                key = self._read_key(family_id)
+            except AuthError:
+                raise
+            except Exception:
+                # An SSM or DynamoDB error before the transaction is not the caller's fault.
+                for slot in slots:
+                    self._refund(slot)
+                raise
             try:
                 return self._redeem_transaction(code, family_id, name, key)
             except ClientError as e:

@@ -750,3 +750,39 @@ def test_redeem_without_any_key_source_raises(table: Any, clock: Clock) -> None:
     with pytest.raises(NoKeyError):
         plain.redeem(code, "a", "1.2.3.4")
     assert table.get_item(Key={"pk": f"PAIR#{code}", "sk": "PAIR"})["Item"]["used"] is False
+
+
+def test_pending_fields_without_a_keyed_flag_redeem_with_the_legacy_key(
+    auth: Auth, table: Any
+) -> None:
+    """current() treats an absent flag as legacy, so the redeem condition must too."""
+    fid = auth.create_family()
+    _audiokey(table, fid, pendingKey="p" * 43, pendingKeyId="a" * 64, liveKeyIds={"a" * 64})
+    p = auth.redeem(_code(auth, fid), "a", "1.2.3.4")
+    assert p.audio_key == LEGACY_KEY
+
+
+def test_key_read_failure_refunds_the_rate_slot(auth: Auth, table: Any) -> None:
+    fid = auth.create_family()
+    code = _code(auth, fid)
+
+    def boom() -> str:
+        raise RuntimeError("ssm down")
+
+    broken = Auth(table, clock=auth._clock, keys=FamilyKeys(table, boom))
+    for _ in range(12):  # more than the per-IP limit of 10
+        with pytest.raises(RuntimeError):
+            broken.redeem(code, "a", "1.2.3.4")
+    window = auth._clock() // TEN_MIN_MS
+    assert _fails(table, f"RATE#redeem#{window}") == 0
+    assert _fails(table, f"RATE#redeem-ip#1.2.3.4#{window}") == 0
+    assert auth.redeem(code, "a", "1.2.3.4").audio_key == LEGACY_KEY
+
+
+def test_disabled_family_keeps_its_rate_slot(auth: Auth, table: Any) -> None:
+    fid = auth.create_family()
+    code = _code(auth, fid)
+    _audiokey(table, fid, **{**_active(), "state": "disabled"})
+    with pytest.raises(AuthError):
+        auth.redeem(code, "a", "1.2.3.4")
+    assert _fails(table, f"RATE#redeem#{auth._clock() // TEN_MIN_MS}") == 1

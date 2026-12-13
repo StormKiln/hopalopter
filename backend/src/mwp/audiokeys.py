@@ -113,7 +113,8 @@ class FamilyKeys:
             return {
                 "ConditionExpression": (
                     "attribute_not_exists(pk) OR (attribute_not_exists(keyId) "
-                    "AND keyedAtCreation = :false AND attribute_not_exists(#state))"
+                    "AND (attribute_not_exists(keyedAtCreation) OR keyedAtCreation = :false) "
+                    "AND attribute_not_exists(#state))"
                 ),
                 "ExpressionAttributeNames": {"#state": "state"},
                 "ExpressionAttributeValues": {":false": False},
