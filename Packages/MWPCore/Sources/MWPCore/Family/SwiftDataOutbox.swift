@@ -16,6 +16,10 @@ public protocol SyncOutbox: Outbox {
   /// Rewrites `deviceId` in every non-quarantined row (undecodable rows get quarantined, as in
   /// `pending`). Keeps `seq` order and listen ids. Returns the number of rows rewritten.
   func rewriteDeviceId(to newId: String) async throws -> Int
+  /// Deletes every row, quarantined ones too: what was queued for one family must never reach
+  /// another. `seq` is not reset, so an acknowledge still in flight for the old rows can never
+  /// remove a row queued afterwards.
+  func removeAll() async throws
 }
 
 extension SyncOutbox {
@@ -230,5 +234,15 @@ extension SyncOp {
     }
     if changed { try modelContext.save() }
     return rewritten
+  }
+
+  public func removeAll() async throws {
+    do {
+      try modelContext.delete(model: OutboxRecord.self)
+      try modelContext.save()
+    } catch {
+      modelContext.rollback()
+      throw error
+    }
   }
 }

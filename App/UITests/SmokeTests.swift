@@ -2292,4 +2292,182 @@ final class SmokeTests: XCTestCase {
     app.buttons["storeError.retry"].tap()
     XCTAssertTrue(app.buttons["who.tile.Ivy"].waitForExistence(timeout: 15), "retry did not recover")
   }
+
+  // MARK: First run and switching family
+
+  /// The DEBUG fake family service (`-FakeFamilies`): code `AAAAAA` is family A, `BBBBBB` family B.
+  private static let familyALink = "mwp://pair?code=AAAAAA&api=http%3A%2F%2F127.0.0.1%3A9%2Fprod"
+
+  private func listener(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+    app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+  }
+
+  /// "Connected" is up after the automatic Join: close it.
+  private func closeConnected(_ app: XCUIApplication) {
+    let done = app.buttons["connect.done"]
+    XCTAssertTrue(done.waitForExistence(timeout: 20), "pairing did not finish")
+    done.tap()
+    waitForDisappearance(done)
+  }
+
+  /// Family → Disconnect this device (its confirmation), the way a grown-up leaves a family.
+  private func disconnect(_ app: XCUIApplication) {
+    app.tabBars.buttons["Family"].tap()
+    let row = app.buttons["sync.disconnect"]
+    XCTAssertTrue(row.waitForExistence(timeout: 10), "no Disconnect row")
+    row.tap()
+    let confirm = app.buttons["Disconnect"]
+    XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Disconnect did not ask")
+    confirm.tap()
+    XCTAssertTrue(app.buttons["sync.connect"].waitForExistence(timeout: 10), "still connected")
+  }
+
+  /// Family → Connect this device → the typed code → its confirmation. Returns the Join button.
+  @discardableResult
+  private func typeCodeAndReachConfirmation(_ app: XCUIApplication, _ code: String) -> XCUIElement {
+    let connect = app.buttons["sync.connect"]
+    XCTAssertTrue(connect.waitForExistence(timeout: 10), "no Connect row")
+    XCTAssertTrue(connect.isEnabled, "Connect is locked")
+    connect.tap()
+    let field = app.textFields["connect.code"]
+    XCTAssertTrue(field.waitForExistence(timeout: 10), "no field for the code")
+    field.tap()
+    field.typeText(code)
+    app.buttons["Next"].tap()
+    let join = app.buttons["connect.join"]
+    XCTAssertTrue(join.waitForExistence(timeout: 10), "the code did not reach the confirmation")
+    return join
+  }
+
+  /// A device with nothing and no family offers "Join your family": what it is for, who has the
+  /// code, what works before joining. The code goes to Connect; "Look around first" puts it aside
+  /// for good (`FirstRunJoinTests` pins that it stays away on the next launch).
+  func testFirstRunOffersJoinYourFamilyAndCanBePutAside() throws {
+    let app = launch(["-NoProfiles", "-ShowFirstRunJoin"])
+    let join = app.buttons["firstRun.join"]
+    XCTAssertTrue(join.waitForExistence(timeout: 15), "no Join your family on a fresh device")
+    XCTAssertTrue(app.staticTexts["Join your family"].exists)
+    XCTAssertTrue(
+      element(app, "firstRun.grownUps").label.contains("Grown-ups get the code"),
+      "it does not say who has the code")
+    XCTAssertTrue(
+      element(app, "firstRun.honesty").label.contains("can't play"),
+      "it does not say stories need joining first")
+    try audit(app, "Join your family")
+
+    join.tap()
+    XCTAssertTrue(app.buttons["connect.paste"].waitForExistence(timeout: 10), "Connect did not open")
+    app.buttons["Cancel"].tap()
+    XCTAssertTrue(join.waitForExistence(timeout: 10), "cancelling Connect lost the start")
+
+    app.buttons["firstRun.lookAround"].tap()
+    XCTAssertTrue(
+      app.staticTexts["Add the first listener"].waitForExistence(timeout: 10),
+      "looking around did not go on")
+    waitForDisappearance(join)
+  }
+
+  /// Joining from the first-run start: once paired it is gone for good, and is not shown to a
+  /// device that has listeners.
+  func testFirstRunStartIsGoneOncePairedAndNeverShownWithListeners() {
+    let withListeners = launch(["-ShowFirstRunJoin"])
+    XCTAssertTrue(
+      withListeners.buttons["who.tile.Ivy"].waitForExistence(timeout: 15), "no listeners shown")
+    XCTAssertFalse(withListeners.buttons["firstRun.join"].exists)
+    withListeners.terminate()
+
+    let app = launch([
+      "-NoProfiles", "-ShowFirstRunJoin", "-FakeFamilies", "-PairLink", Self.familyALink,
+    ])
+    closeConnected(app)
+    XCTAssertTrue(
+      app.staticTexts["Add the first listener"].waitForExistence(timeout: 10),
+      "a paired device with no listeners is asked for the first one")
+    XCTAssertFalse(app.buttons["firstRun.join"].exists, "the start came back once paired")
+  }
+
+  /// Family A, then B: nothing of A is left (listeners, and what was queued for A's server never
+  /// reaches B's: the fake B refuses any change, so "Synced just now" means none was sent).
+  func testJoiningAnotherFamilyClearsTheFirstAndSendsNothingOfIt() {
+    let app = launch([
+      "-SeedListen", "-SeedPlace", "-FakeFamilies", "-FakeFamilyAOffline", "-PairLink",
+      Self.familyALink,
+    ])
+    closeConnected(app)
+    app.tabBars.buttons["Family"].tap()
+    XCTAssertTrue(listener(app, "Ivy").waitForExistence(timeout: 10), "family A's Ivy is not here")
+    XCTAssertTrue(listener(app, "Theo").exists)
+
+    disconnect(app)
+    let join = typeCodeAndReachConfirmation(app, "BBBBBB")
+    let warning = element(app, "connect.switchWarning")
+    XCTAssertTrue(warning.exists, "no warning that another family clears this device's data")
+    XCTAssertTrue(warning.label.contains("different family"), "warning: \(warning.label)")
+    XCTAssertTrue(warning.label.contains("Downloads stay"), "warning: \(warning.label)")
+    join.tap()
+    // Tapping Join asks first: nothing has happened yet.
+    let confirm = app.buttons["Join this family"]
+    XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Join did not ask for confirmation")
+    XCTAssertFalse(app.buttons["connect.done"].exists, "joined before it was confirmed")
+    confirm.tap()
+    closeConnected(app)
+
+    // Family B's listener is the only one: "Who's listening?" offers Milo and none of A's.
+    XCTAssertTrue(app.buttons["who.tile.Milo"].waitForExistence(timeout: 20), "no Milo from B")
+    XCTAssertFalse(app.buttons["who.tile.Ivy"].exists, "A's Ivy is still here")
+    XCTAssertFalse(app.buttons["who.tile.Theo"].exists, "A's Theo is still here")
+    app.buttons["who.tile.Milo"].tap()
+    app.buttons["who.listen"].tap()
+    waitForDisappearance(app.buttons["who.listen"])
+
+    app.tabBars.buttons["Family"].tap()
+    XCTAssertTrue(listener(app, "Milo").waitForExistence(timeout: 10))
+    XCTAssertFalse(listener(app, "Ivy").exists, "A's Ivy is on Family")
+    XCTAssertFalse(listener(app, "Theo").exists, "A's Theo is on Family")
+    let status = element(app, "sync.status")
+    let synced = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == 'Synced just now'"), object: status)
+    XCTAssertEqual(
+      XCTWaiter().wait(for: [synced], timeout: 30), .completed,
+      "B did not sync cleanly (a change of A's reaching it ends in an error): \(status.label)")
+  }
+
+  /// Joining the same family again keeps everything.
+  func testJoiningTheSameFamilyAgainKeepsEverything() {
+    let app = launch(["-SeedListen", "-FakeFamilies", "-PairLink", Self.familyALink])
+    closeConnected(app)
+    app.tabBars.buttons["Family"].tap()
+    XCTAssertTrue(listener(app, "Ivy").waitForExistence(timeout: 10))
+
+    disconnect(app)
+    typeCodeAndReachConfirmation(app, "AAAAAA").tap()
+    let confirm = app.buttons["Join this family"]
+    XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Join did not ask for confirmation")
+    confirm.tap()
+    closeConnected(app)
+
+    app.tabBars.buttons["Family"].tap()
+    XCTAssertTrue(listener(app, "Ivy").waitForExistence(timeout: 10), "Ivy was lost")
+    XCTAssertTrue(listener(app, "Theo").exists, "Theo was lost")
+    XCTAssertFalse(app.buttons["who.tile.Milo"].exists)
+  }
+
+  /// A device that was in a family and holds nothing now (disconnected, listeners gone) gets no
+  /// "Join your family" and no free Connect: it needs the grown-up hold first, since joining
+  /// another family clears what the old one left.
+  func testDeviceThatWasInAFamilyNeedsTheGrownUpHoldToConnectFromOnboarding() {
+    let app = launch(["-NoProfiles", "-SeedFamilyOwner", "-ShowFirstRunJoin", "-FakeFamilies"])
+    XCTAssertTrue(
+      app.staticTexts["Add the first listener"].waitForExistence(timeout: 15),
+      "onboarding did not show")
+    XCTAssertFalse(app.buttons["firstRun.join"].exists, "a device that was in a family got the start")
+    XCTAssertFalse(app.buttons["onboarding.connect"].exists, "Connect was offered with no hold")
+    let card = familyCard(app)
+    XCTAssertTrue(card.waitForExistence(timeout: 10), "no grown-ups card to hold")
+    card.press(forDuration: 2.5)
+    let connect = app.buttons["onboarding.connect"]
+    XCTAssertTrue(connect.waitForExistence(timeout: 5), "holding did not offer Connect")
+    connect.tap()
+    XCTAssertTrue(app.buttons["connect.paste"].waitForExistence(timeout: 10), "Connect did not open")
+  }
 }

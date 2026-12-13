@@ -71,6 +71,9 @@ public struct DeviceIdentity: Sendable {
     struct Entry {
       var id: String
       var persisted: Bool
+      /// This process made the id up (nothing was stored), as on a first launch or a phone
+      /// restored from a backup, whose Keychain item (this device only) did not come along.
+      var created: Bool
     }
     let lock = NSLock()
     var entries: [String: Entry] = [:]
@@ -87,6 +90,32 @@ public struct DeviceIdentity: Sendable {
   /// id; the persisted one takes effect on the next launch.
   public static func current(keychainService: String = "mwp.device") -> String {
     current(service: keychainService, store: KeychainStore(service: keychainService))
+  }
+
+  /// What the id in use says about this device's history.
+  public enum Standing: Equatable, Sendable {
+    /// Read from the Keychain, where an earlier launch wrote it: records on this device that carry
+    /// another device's id came from a family, not from this device's own past.
+    case established
+    /// Made up by this launch: the device has no earlier id, so records already on it (a
+    /// backup restored onto a new phone) carry an id this device never had. Nothing to learn from
+    /// them.
+    case fresh
+    /// Only lives in this process (the Keychain could not be read or written): not a basis for
+    /// comparing records against.
+    case unsettled
+  }
+
+  /// The standing of the id `current` returned. Call after it.
+  public static func standing(keychainService: String = "mwp.device") -> Standing {
+    standing(service: keychainService)
+  }
+
+  public static func standing(service: String) -> Standing {
+    cache.lock.lock()
+    defer { cache.lock.unlock() }
+    guard let entry = cache.entries[service], entry.persisted else { return .unsettled }
+    return entry.created ? .fresh : .established
   }
 
   public static func current(service: String, store: any KeyValueSecureStore) -> String {
@@ -108,16 +137,18 @@ public struct DeviceIdentity: Sendable {
     }
     var id = UUID().uuidString.lowercased()
     var persisted = false
+    var created = true
     switch store.read(account: account) {
     case .found(let v) where isValid(v):
       id = v
       persisted = true
+      created = false
     case .notFound, .found:
       persisted = store.write(id, account: account)
     case .failure:
       break
     }
-    cache.entries[service] = Cache.Entry(id: id, persisted: persisted)
+    cache.entries[service] = Cache.Entry(id: id, persisted: persisted, created: created)
     return id
   }
 

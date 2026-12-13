@@ -49,6 +49,17 @@
   ///   auto-stop) until the microphone is tapped; `-StartVoice` taps the microphone at launch.
   /// - `-FakeSpeechAlternatives <a|b>`: with `-FakeSpeech`, the fake recogniser also offers these
   ///   other readings (separated by `|`) before the final words.
+  /// - `-ShowFirstRunJoin`: with `-UITestFixture`, the first-run "Join your family" start shows
+  ///   (with `-NoProfiles`); without it the fixture skips the start, as if it had been put aside,
+  ///   so the tests of what comes after it begin there.
+  /// - `-FakeFamilies`: the sync service is in the app (`DebugFakeFamilies`): code `AAAAAA` joins
+  ///   family A, `BBBBBB` family B (which has one listener, Milo, and refuses any change sent to
+  ///   it, so a sync that ends "Synced just now" sent nothing). `-FakeFamilyAOffline`: family A
+  ///   cannot be reached, so what the device queued stays queued. Link:
+  ///   `mwp://pair?code=AAAAAA&api=http%3A%2F%2F127.0.0.1%3A9%2Fprod`.
+  /// - `-SeedFamilyOwner`: with `-UITestFixture`, this device was in a family and was disconnected
+  ///   (its data was cleared since): no credentials, but a recorded owner, so joining needs the
+  ///   grown-up hold and a confirmation. Use with `-NoProfiles`.
   /// - `-OpenConnect`: opens "Connect this device" (screenshots).
   /// - `-GrownUp`: starts with the grown-up check passed (screenshots).
   /// - `-ShowAddDevice`: opens "Add a device" once this device is paired (screenshots).
@@ -78,11 +89,23 @@
         ? 1 : GrownUpHoldGesture.kidModeExitFingers
     }
 
+    /// `-ShowFirstRunJoin`: see above.
+    static var showsFirstRunJoin: Bool {
+      ProcessInfo.processInfo.arguments.contains("-ShowFirstRunJoin")
+    }
+
     /// `-SeedKidModeRemoved`: called before `ListenerSelection` reads its defaults.
     static func seedKidModeIfRequested(_ defaults: UserDefaults) {
       guard isUITestFixture, ProcessInfo.processInfo.arguments.contains("-SeedKidModeRemoved")
       else { return }
       defaults.set("missing-id", forKey: KidModeState.defaultsKey)
+    }
+
+    /// `-SeedFamilyOwner`: called before `FamilyOwnerStoring` is read.
+    static func seedFamilyOwnerIfRequested(_ defaults: UserDefaults) {
+      guard isUITestFixture, ProcessInfo.processInfo.arguments.contains("-SeedFamilyOwner")
+      else { return }
+      DefaultsFamilyOwner(defaults: defaults).save("family-a")
     }
 
     /// The disk the fixture pretends to have; nil outside `-UITestFixture`.

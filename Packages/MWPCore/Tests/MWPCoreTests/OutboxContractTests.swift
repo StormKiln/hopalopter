@@ -275,4 +275,25 @@ private func allOps(dev: String) -> [SyncOp] {
     try await box.append(contentsOf: [SyncOp]())
     #expect(try await box.pending(limit: 10).isEmpty)
   }
+
+  // MARK: Removing everything (switching family)
+
+  @Test(arguments: outboxFactories)
+  func removeAllDropsPendingAndQuarantinedRowsButSeqKeepsCounting(_ make: OutboxFactory)
+    async throws
+  {
+    let box = try make()
+    for n in 1...3 { try await box.append(stateOp(n)) }
+    try await box.quarantine(seq: 2)
+
+    try await box.removeAll()
+
+    #expect(try await box.pending(limit: 10).isEmpty)
+    #expect(try await box.pending(limit: 10, holding: ["state"]).isEmpty)
+    #expect(try await box.quarantinedCount() == 0)
+    #expect(try await box.rewriteDeviceId(to: "new") == 0)
+    // An ack still in flight for the old rows can never take a new row: seq is not reused.
+    try await box.append(stateOp(4))
+    #expect(try await box.pending(limit: 10).map(\.seq) == [4])
+  }
 }

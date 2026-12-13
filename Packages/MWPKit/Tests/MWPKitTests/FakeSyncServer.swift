@@ -28,6 +28,8 @@ final class FakeSyncServer: @unchecked Sendable {
   }
 
   let host: String
+  /// The family this server is: what redeem and `device()` hand out.
+  let familyId: String
   var apiBase: URL { URL(string: "https://\(host)/prod")! }
   let cdnBase = URL(string: "https://cdn.example.com")!
 
@@ -44,7 +46,8 @@ final class FakeSyncServer: @unchecked Sendable {
   private var _rejects: (@Sendable (SyncOp) -> Bool)?
   private var _beforeSync: (@Sendable (Int) async -> Void)?
 
-  init() {
+  init(familyId: String = "fam") {
+    self.familyId = familyId
     host = "t\(UUID().uuidString.lowercased().prefix(12)).example.com"
     FakeSyncProtocol.register(self)
   }
@@ -90,7 +93,7 @@ final class FakeSyncServer: @unchecked Sendable {
     let token = Self.newToken()
     lock.withLock { tokens[token] = deviceId }
     return SyncCredentials(
-      apiBase: apiBase, familyId: "fam", deviceId: deviceId, token: token, cdnBase: cdnBase,
+      apiBase: apiBase, familyId: familyId, deviceId: deviceId, token: token, cdnBase: cdnBase,
       audioKey: audioKey, cursor: cursor, lastSyncedAt: nil)
   }
 
@@ -150,7 +153,7 @@ final class FakeSyncServer: @unchecked Sendable {
       let token = Self.newToken()
       tokens[token] = deviceId
       return Self.json([
-        "familyId": "fam", "deviceId": deviceId, "token": token, "audioKey": _audioKey,
+        "familyId": familyId, "deviceId": deviceId, "token": token, "audioKey": _audioKey,
         "cdnBase": cdnBase.absoluteString,
       ])
     }

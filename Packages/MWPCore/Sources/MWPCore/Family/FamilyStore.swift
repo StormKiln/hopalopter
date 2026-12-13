@@ -53,6 +53,10 @@ public protocol FamilyStore: Sendable {
   /// Idempotent by `id`.
   func insert(_ e: ListenEvent) async throws
   func listenCount(profileId: String, episodeId: String) async throws -> Int
+  /// Deletes everything the store holds (profiles with their tombstones, places, states,
+  /// favourites and listen events), as one change where the store can. For a device that leaves
+  /// one family for another: nothing of the old one may take part in a later merge.
+  func removeAll() async throws
 }
 
 extension FamilyStore {

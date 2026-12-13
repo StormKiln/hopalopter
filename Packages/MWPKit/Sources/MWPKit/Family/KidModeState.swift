@@ -64,6 +64,13 @@ public final class KidModeState {
     setNotice(true)
   }
 
+  /// This device joined another family: nothing of the old one's kid mode is left, and no notice
+  /// about a listener that was never in the new one.
+  func reset() {
+    exit()
+    setNotice(false)
+  }
+
   /// A grown-up has seen "The listener for kid mode was removed".
   public func acknowledgeRemoved() { setNotice(false) }
 

@@ -2,7 +2,8 @@ import MWPCore
 import MWPKit
 import SwiftUI
 
-/// Launch flow: kid mode on → the kid screen; no profiles → "Add the first listener"; nobody
+/// Launch flow: kid mode on → the kid screen; no profiles → "Join your family" (an unpaired device,
+/// until put aside), then "Add the first listener"; nobody
 /// selected on this device → "Who's listening?"; otherwise the main tabs (iPhone) or sidebar (iPad).
 struct RootView: View {
   @Environment(AppContainer.self) private var app
@@ -21,8 +22,13 @@ struct RootView: View {
         KidModeView()
           .transition(.opacity)
       } else if app.profiles.profiles.isEmpty {
-        OnboardingView()
-          .transition(.opacity)
+        if app.showsJoinYourFamily {
+          JoinYourFamilyView()
+            .transition(.opacity)
+        } else {
+          OnboardingView()
+            .transition(.opacity)
+        }
       } else if app.needsWhoListening {
         WhoListeningView {
           withAnimation(.easeInOut(duration: 0.35)) { app.needsWhoListening = false }
@@ -108,13 +114,39 @@ struct OnboardingView: View {
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
         // A new phone in a family that already uses the app joins instead of starting over.
-        // Only before this device was ever paired: otherwise Connect is behind Family's check.
-        if app.sync.status == .notConnected, app.mayConnectWithoutGrownUpCheck {
-          connectLink
+        // Before this device was ever in a family. One that was (and still holds that family's
+        // data) gets the grown-up hold first: joining another family clears that data.
+        if app.sync.status == .notConnected {
+          if app.mayConnectWithoutGrownUpCheck {
+            connectLink
+          } else if app.holdsFamilyData {
+            guardedConnect
+          }
         }
       }
     }
     .background(palette.bg.ignoresSafeArea())
+  }
+
+  /// The grown-up check, then Connect: for a device that holds a family's data.
+  private var guardedConnect: some View {
+    TimelineView(.periodic(from: .now, by: 10)) { _ in
+      VStack(spacing: 0) {
+        GrownUpCard(gate: Bindable(app).familyGate)
+          .padding(.horizontal, 24)
+          .padding(.bottom, 8)
+        if app.familyGate.isUnlocked() { connectLink }
+      }
+    }
+    .background(palette.bg)
+    .grownUpHold(
+      Bindable(app).familyGate,
+      copy: GrownUpCopy(
+        lockedHint:
+          "Press and hold here for \(GrownUpGate.spoken(app.familyGate.holdDuration)) to "
+          + "connect this device to a family.",
+        unlockedHint: "Locks again after \(GrownUpGate.spoken(app.familyGate.unlockWindow)).",
+        confirmMessage: "Only a grown-up should do this."))
   }
 
   private var connectLink: some View {

@@ -43,6 +43,10 @@ public final class ProfileService {
     self.init(store: store, outbox: outbox, deviceId: { deviceId }, clock: clock)
   }
 
+  /// Drops the list held in memory without reading the store: this device left the family the
+  /// profiles belonged to.
+  public func forgetAll() { profiles = [] }
+
   public func refresh() async throws {
     profiles = Self.sorted(try await store.profiles())
   }

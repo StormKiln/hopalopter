@@ -10,6 +10,7 @@ final class MemoryCredentialsStore: SyncCredentialsStoring, @unchecked Sendable 
   private let lock = NSLock()
   private var state: SyncCredentialsLoad
   private var failSaves = 0
+  private var failSaveNumber: Int?
   private var _saves = 0
 
   init(_ state: SyncCredentialsLoad = .notPaired) { self.state = state }
@@ -18,6 +19,10 @@ final class MemoryCredentialsStore: SyncCredentialsStoring, @unchecked Sendable 
   func load() -> SyncCredentialsLoad { lock.withLock { state } }
   func save(_ c: SyncCredentials) throws {
     try lock.withLock {
+      if let n = failSaveNumber {
+        failSaveNumber = n > 1 ? n - 1 : nil
+        if n == 1 { throw SyncCredentialsStoreError.writeFailed }
+      }
       if failSaves > 0 {
         failSaves -= 1
         throw SyncCredentialsStoreError.writeFailed
@@ -29,6 +34,8 @@ final class MemoryCredentialsStore: SyncCredentialsStoring, @unchecked Sendable 
   func clear() { lock.withLock { state = .notPaired } }
 
   func failNextSaves(_ n: Int) { lock.withLock { failSaves = n } }
+  /// The `n`th save from now (1 is the next one) fails; the others succeed.
+  func failSave(number n: Int) { lock.withLock { failSaveNumber = n } }
   func set(_ s: SyncCredentialsLoad) { lock.withLock { state = s } }
   var saves: Int { lock.withLock { _saves } }
   var current: SyncCredentials? {
@@ -57,6 +64,7 @@ private actor FlakyOutbox: SyncOutbox {
   }
   func quarantine(seq: Int) async throws { try await inner.quarantine(seq: seq) }
   func quarantinedCount() async throws -> Int { try await inner.quarantinedCount() }
+  func removeAll() async throws { try await inner.removeAll() }
   func rewriteDeviceId(to newId: String) async throws -> Int {
     rewriteCalls += 1
     if rewriteFailures > 0 {

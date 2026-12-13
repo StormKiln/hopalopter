@@ -151,4 +151,18 @@ import SwiftData
       FetchDescriptor<ListenRecord>(
         predicate: #Predicate { $0.profileId == profileId && $0.episodeId == episodeId }))
   }
+
+  public func removeAll() async throws {
+    do {
+      try modelContext.delete(model: ProfileRecord.self)
+      try modelContext.delete(model: ProgressRecord.self)
+      try modelContext.delete(model: StateRecord.self)
+      try modelContext.delete(model: FavouriteRecord.self)
+      try modelContext.delete(model: ListenRecord.self)
+      try modelContext.save()
+    } catch {
+      modelContext.rollback()
+      throw error
+    }
+  }
 }

@@ -277,4 +277,5 @@ private actor SlowProfilesStore: FamilyStore {
   func listenCount(profileId: String, episodeId: String) async throws -> Int {
     try await inner.listenCount(profileId: profileId, episodeId: episodeId)
   }
+  func removeAll() async throws { try await inner.removeAll() }
 }

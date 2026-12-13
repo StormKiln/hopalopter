@@ -437,4 +437,34 @@ private func expectKinds(
     try await s.setFavourite(heart(profile: "later"))
     #expect(try await s.favourites(profileId: "later").count == 1)
   }
+
+  // MARK: Removing everything (switching family)
+
+  @Test(arguments: storeFactories)
+  func removeAllClearsEveryKindOfRecordAndTheStoreStaysUsable(make: StoreFactory) async throws {
+    let s = try make()
+    try await s.upsert(profile("p1", at: t(1)))
+    try await s.upsert(profile("p2", at: t(1), deleted: true))  // a tombstone goes too
+    try await s.upsert(prog(pos: 5, at: t(1), dev: "a"))
+    try await s.upsert(
+      ProfileState(profileId: "p1", lastEpisodeId: "e1", updatedAt: t(1), deviceId: "a"))
+    try await s.setFavourite(heart())
+    try await s.insert(event(id: fixedUUID))
+
+    try await s.removeAll()
+
+    #expect(try await s.profiles().isEmpty)
+    #expect(try await s.progress(profileId: "p1", episodeId: "e1") == nil)
+    #expect(try await s.state(profileId: "p1") == nil)
+    #expect(try await s.favourite(profileId: "p1", episodeId: "e1") == nil)
+    #expect(try await s.favourites(profileId: "p1").isEmpty)
+    #expect(try await s.listenCount(profileId: "p1", episodeId: "e1") == 0)
+
+    // Nothing of the old rows takes part in a later merge: an older write is accepted again, and
+    // the same listen id is not "already seen".
+    try await s.upsert(profile("p1", name: "Other", at: t(0)))
+    #expect(try await s.profiles().map(\.name) == ["Other"])
+    try await s.insert(event(id: fixedUUID))
+    #expect(try await s.listenCount(profileId: "p1", episodeId: "e1") == 1)
+  }
 }
