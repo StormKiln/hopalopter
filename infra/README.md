@@ -88,7 +88,98 @@ The Lambda caches the key for up to 5 minutes; devices receive the new key as `a
 their next `/sync`. CloudFront KeyValueStore changes take a short while to propagate, so
 expect brief 403s on media requests until both the edge and the device have the new key.
 
-`make infra-validate infra-test` run offline (no credentials) and in CI.
+`make infra-validate infra-test` run offline (no credentials) and in CI; `make infra-lint` checks
+the CDN check scripts below (CI runs it with the backend job), and `make backend-test` covers their
+tests and the Terraform wiring checks (`backend/tests/test_infra_parity.py`).
+
+## The viewer function, per-family keys, and how to check them
+
+`modules/audio-cdn/function.js` accepts a `k` in two forms:
+
+- **Per-family key** (new): the key store holds the entry `k-<sha256 hex of the key>` with the value
+  `1`; the function hashes `k` and asks `exists()`. The store holds hashes, never keys. Nothing
+  writes these entries yet (the admin tooling for them is a later PR in #135), so today the
+  store holds only the legacy entry and every device keeps using it.
+- **Legacy**: the shared key under `audio-key`, compared in constant time, exactly as before.
+  Every device paired so far sends it, so this PR does not change what any existing device sees.
+
+A `k` that is not 16 to 128 characters of `A-Za-z0-9_-` gets a 403 without any store read. If the
+hashed lookup fails for any reason (the store errors, or `require('crypto')` is unavailable in the
+runtime), the function falls through to the legacy key, and to 403 if that fails too: it never
+fails open.
+
+**Do not manage the serving store with `aws_cloudfrontkeyvaluestore_keys_exclusive`.** It makes
+the keys in the configuration the only keys the store may hold, so the next apply would delete
+every per-family entry the admin tooling wrote. `test_infra_parity.py` fails if it appears anywhere
+under `infra/`. Single `aws_cloudfrontkeyvaluestore_key` resources are fine.
+
+### The candidate function and the test store
+
+A function may have only one key store, so the function is tested at the edge on a second one:
+
+| Resource | What it is |
+|---|---|
+| `mwp-audio-keys-test` | A test-only key store. Terraform fills it from `docs/sync-wire-fixtures/audio-key-id.json` (dummy values, committed, not secret): the dummy legacy key under `audio-key`, and `kvsName` (`k-<sha256 of the dummy family key>`) with the value `1`. |
+| `mwp-audio-auth-candidate` | The same `function.js`, associated with the test store. **Attached to no distribution.** |
+
+The serving path still has exactly one store. `backend/tests/test_infra_parity.py` reads
+`modules/audio-cdn/main.tf` and fails unless every key resource fed from the fixture points at the
+test store, so a dummy key cannot reach the serving store (the check has its own test showing it
+fails when a key is miswired). Run `make backend-test` to run it.
+
+### Rolling out a change to `function.js`
+
+All commands need `AWS_PROFILE=<profile>`. `make cdn-function-test` and `make cdn-check` print
+no key, id or host. **`make infra-plan`, `infra-apply` and their `-cdn-candidate` forms do**: plan
+diffs show the key store id, and apply prints the outputs (API URL, distribution id, bucket).
+Keep that output private: do not paste it into issues, PRs or chat.
+
+1. `make infra-test`: the function's unit tests (no AWS).
+2. `make infra-plan-cdn-candidate`, then `make infra-apply-cdn-candidate`: create or update only
+   the test store, its two dummy keys and the candidate. The live function is not touched.
+3. `make cdn-function-test`: runs six `TestFunction` events against the candidate, in the `LIVE`
+   stage, and prints one line each:
+
+   | Event | Expected |
+   |---|---|
+   | `OPTIONS` preflight | `204` |
+   | no `k` | `403` |
+   | a junk `k` (well shaped, in no store) | `403` |
+   | a badly shaped `k` | `403` |
+   | the dummy legacy key | `pass` |
+   | the dummy family key | `pass` |
+
+   Each line also shows `ComputeUtilization`; the target fails if any is 50% or more (the budget
+   is in `scripts/cdn_function_test.py`). It prints only the outcome (the status the function
+   answered with, or `pass`) and that number. It never prints `FunctionOutput` (it echoes the
+   request, including `k`), `FunctionSummary` (it holds the store ARN, so the account id), the
+   execution logs or an error message: a failed call is reported by exception class. To debug a
+   failure, call the AWS CLI yourself and keep its output private.
+4. Only when it passes, `make infra-plan` and `make infra-apply` for the live function.
+5. `make cdn-check`: sends one `HEAD` for `catalog.json` per key to the real distribution and
+   prints the four statuses: the **real legacy key** (read from SSM in the script, never printed)
+   must give `200`; the **dummy legacy key**, the **dummy family key** and a random junk key must
+   each give `403`. The dummy keys giving 403 proves the test store is not in the serving path. A
+   function update takes a short while to reach every edge; if the real key does not give 200,
+   wait a minute and run it again.
+
+If `cdn-function-test` shows the dummy legacy key passing but the dummy family key getting `403`,
+the store was read (the legacy entry came from it), so `TestFunction` does read the associated store.
+The cause is then the hashed path itself: most likely `require('crypto')` cannot be mixed with
+`import cf from 'cloudfront'` (the function catches that and falls back to the legacy key, which is
+why the legacy key still passes). Both are unproven on the real runtime. If so, the fix is
+`import crypto from 'crypto'` at the top of `function.js` in place of the `require` call. That
+drops the fail-safe: a runtime that rejects the import would reject the whole function, so it
+must be re-run on the candidate before the live function is touched, and `function.test.mjs`
+must change too (it injects `require`, not an imported `crypto`). If instead the legacy key gets
+`403` as well, the store was not read: check the candidate's store association first.
+
+### Rolling back
+
+Until the first per-family key is issued, revert the PR and apply: the old function knows only
+`audio-key`, which the store still holds. After the first per-family key exists, the old function
+would refuse every family key, so fix forward: change `function.js`, test it on the candidate,
+apply. The candidate and the test store can stay.
 
 ## CORS (Cast)
 

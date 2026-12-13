@@ -7,24 +7,88 @@ resource "aws_cloudfront_key_value_store" "audio" {
   comment = "Shared audio key checked by the mwp-audio-auth function"
 }
 
+# The shared (legacy) key. Per-family entries (`k-<sha256 hex of the key>` -> `1`) will also live
+# in this store; the admin CLI writes them, not Terraform.
+#
+# Do NOT manage this store's keys with aws_cloudfrontkeyvaluestore_keys_exclusive: it makes the
+# listed keys the only keys the store may hold, so the next apply would delete every per-family
+# entry the admin CLI wrote. Single aws_cloudfrontkeyvaluestore_key resources, like this one, leave
+# other entries alone.
 resource "aws_cloudfrontkeyvaluestore_key" "audio_key" {
   key_value_store_arn = aws_cloudfront_key_value_store.audio.arn
   key                 = "audio-key"
   value               = var.audio_key
 }
 
+locals {
+  # One source for the live function and the candidate; only the store id differs.
+  function_source = file("${path.module}/function.js")
+
+  # Dummy values only: committed, not secret, and never to be used anywhere but the test store.
+  # test_infra_parity.py fails if any key resource that reads this points at the serving store.
+  fixture = jsondecode(file("${path.module}/../../../docs/sync-wire-fixtures/audio-key-id.json"))
+}
+
 resource "aws_cloudfront_function" "auth" {
   name    = "mwp-audio-auth"
   runtime = "cloudfront-js-2.0"
-  comment = "Allow only requests whose k query parameter matches the audio key"
+  comment = "Allow only requests whose k query parameter is a known audio key"
   publish = true
-  # cf.kvs() takes the store id, the last segment of its ARN.
+  # cf.kvs() takes the store id, the last segment of its ARN. Only that call is rewritten, so the
+  # id appears once in the deployed code (and in plan diffs), not in comments.
   code = replace(
-    file("${path.module}/function.js"),
-    "__KVS_ID__",
-    element(split("/", aws_cloudfront_key_value_store.audio.arn), 1),
+    local.function_source,
+    "cf.kvs('__KVS_ID__')",
+    "cf.kvs('${element(split("/", aws_cloudfront_key_value_store.audio.arn), 1)}')",
   )
   key_value_store_associations = [aws_cloudfront_key_value_store.audio.arn]
+}
+
+# --- Candidate function and its test store -------------------------------------------------------
+# A function may have only one KeyValueStore, so testing function.js without touching real keys
+# takes a second store, filled with the dummy fixture. The candidate is the same code, associated
+# with that store and attached to no distribution: `make cdn-function-test` runs TestFunction
+# events against it, and the distribution never sees it. The serving path still has one store.
+
+resource "aws_cloudfront_key_value_store" "test" {
+  name    = "mwp-audio-keys-test"
+  comment = "Dummy keys from the committed fixture, for the candidate function only"
+}
+
+# The dummy legacy key, which exercises the `audio-key` path.
+resource "aws_cloudfrontkeyvaluestore_key" "test_legacy" {
+  key_value_store_arn = aws_cloudfront_key_value_store.test.arn
+  key                 = "audio-key"
+  value               = local.fixture.legacyKey
+}
+
+# The hashed name of the dummy family key, which exercises the `k-<sha256>` path.
+resource "aws_cloudfrontkeyvaluestore_key" "test_family" {
+  key_value_store_arn = aws_cloudfront_key_value_store.test.arn
+  key                 = local.fixture.kvsName
+  value               = "1"
+
+  # Writes to one store are serialized by its ETag; creating both keys at once can lose a race.
+  depends_on = [aws_cloudfrontkeyvaluestore_key.test_legacy]
+}
+
+resource "aws_cloudfront_function" "candidate" {
+  name    = "mwp-audio-auth-candidate"
+  runtime = "cloudfront-js-2.0"
+  comment = "function.js against the test store; not attached to any distribution"
+  publish = true
+  code = replace(
+    local.function_source,
+    "cf.kvs('__KVS_ID__')",
+    "cf.kvs('${element(split("/", aws_cloudfront_key_value_store.test.arn), 1)}')",
+  )
+  key_value_store_associations = [aws_cloudfront_key_value_store.test.arn]
+
+  # The test events need both keys present before the function runs.
+  depends_on = [
+    aws_cloudfrontkeyvaluestore_key.test_legacy,
+    aws_cloudfrontkeyvaluestore_key.test_family,
+  ]
 }
 
 resource "aws_cloudfront_origin_access_control" "audio" {

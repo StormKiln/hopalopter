@@ -76,7 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: make backend-sync backend-test backend-lint
+      - run: make backend-sync backend-test backend-lint infra-lint
 
   infra:
     runs-on: ubuntu-latest
