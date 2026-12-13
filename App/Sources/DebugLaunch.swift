@@ -57,6 +57,9 @@
   ///   it, so a sync that ends "Synced just now" sent nothing). `-FakeFamilyAOffline`: family A
   ///   cannot be reached, so what the device queued stays queued. Link:
   ///   `mwp://pair?code=AAAAAA&api=http%3A%2F%2F127.0.0.1%3A9%2Fprod`.
+  /// - `-SeedFamilyOwner`: with `-UITestFixture`, this device was in a family and was disconnected
+  ///   (its data was cleared since): no credentials, but a recorded owner, so joining needs the
+  ///   grown-up hold and a confirmation. Use with `-NoProfiles`.
   /// - `-OpenConnect`: opens "Connect this device" (screenshots).
   /// - `-GrownUp`: starts with the grown-up check passed (screenshots).
   /// - `-ShowAddDevice`: opens "Add a device" once this device is paired (screenshots).
@@ -96,6 +99,13 @@
       guard isUITestFixture, ProcessInfo.processInfo.arguments.contains("-SeedKidModeRemoved")
       else { return }
       defaults.set("missing-id", forKey: KidModeState.defaultsKey)
+    }
+
+    /// `-SeedFamilyOwner`: called before `FamilyOwnerStoring` is read.
+    static func seedFamilyOwnerIfRequested(_ defaults: UserDefaults) {
+      guard isUITestFixture, ProcessInfo.processInfo.arguments.contains("-SeedFamilyOwner")
+      else { return }
+      DefaultsFamilyOwner(defaults: defaults).save("family-a")
     }
 
     /// The disk the fixture pretends to have; nil outside `-UITestFixture`.

@@ -77,20 +77,53 @@ enum LocalFamily: Equatable {
 /// A device that was paired and disconnected before the owner was recorded has no record of whose
 /// data it holds. If the store or the queue holds anything written under another device's id (the
 /// id a family issued), it is a family's: the owner is set to a placeholder that matches no family,
-/// so joining one asks first and then clears. Run once at launch.
+/// so joining one asks first and then clears.
+///
+/// Runs once, on the first launch of the build that has it (`doneKey`), and only while this
+/// device's own id says something (`DeviceIdentity.Standing.established`): on a phone restored from
+/// a backup the Keychain id is new and the records carry the old phone's id, and with an id that
+/// lives only in this process there is nothing to compare with. In both, what is on the device
+/// is its own, and a wipe on the first pairing would lose it.
 public enum FamilyOwnerMigration {
   public static let unknownFamily = "unknown-family"
+  public static let doneKey = "mwp.sync.ownerMigrated"
 
   /// - Parameter localDeviceId: this device's own id (the one used while unpaired).
   /// - Returns: true when the placeholder owner was set.
-  @discardableResult
+  @MainActor @discardableResult
   public static func run(
     owner: any FamilyOwnerStoring, credentials: any SyncCredentialsStoring,
-    store: any FamilyStore, outbox: any SyncOutbox, localDeviceId: String
+    store: any FamilyStore, outbox: any SyncOutbox, localDeviceId: String,
+    standing: DeviceIdentity.Standing, defaults: UserDefaults
   ) async -> Bool {
-    guard owner.load() == nil, credentials.load() == .notPaired else { return false }
-    let profiles = (try? await store.profiles()) ?? []
-    let queued = (try? await outbox.pending(limit: 1_000)) ?? []
+    guard !defaults.bool(forKey: doneKey) else { return false }
+    switch standing {
+    case .unsettled: return false  // try again at a launch where the Keychain answers
+    case .fresh:
+      defaults.set(true, forKey: doneKey)
+      return false
+    case .established: break
+    }
+    switch credentials.load() {
+    case .unavailable: return false
+    case .paired:
+      defaults.set(true, forKey: doneKey)
+      return false
+    case .notPaired: break
+    }
+    if owner.load() != nil {
+      defaults.set(true, forKey: doneKey)
+      return false
+    }
+    let profiles: [Profile]
+    let queued: [(seq: Int, op: SyncOp)]
+    do {
+      profiles = try await store.profiles()
+      queued = try await outbox.pending(limit: 1_000)
+    } catch {
+      return false  // not read: not decided
+    }
+    defaults.set(true, forKey: doneKey)
     let foreign =
       profiles.contains { $0.deviceId != localDeviceId }
       || queued.contains { $0.op.deviceId != localDeviceId }

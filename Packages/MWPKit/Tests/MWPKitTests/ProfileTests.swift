@@ -443,6 +443,35 @@ extension ProfileServiceTests {
     #expect(store.stored("device-id") == a)
   }
 
+  @Test func standingTellsAnEarlierLaunchFromAFreshOrUnsettledId() {
+    // An id an earlier launch stored.
+    let had = FakeSecureStore()
+    had.seed(UUID().uuidString.lowercased(), account: "device-id")
+    let a = key()
+    _ = DeviceIdentity.current(service: a, store: had)
+    #expect(DeviceIdentity.standing(service: a) == .established)
+
+    // Nothing stored (a first launch, or a restored phone: the item is this device only).
+    let none = FakeSecureStore()
+    let b = key()
+    _ = DeviceIdentity.current(service: b, store: none)
+    #expect(DeviceIdentity.standing(service: b) == .fresh)
+
+    // The Keychain could not be read.
+    let broken = FakeSecureStore()
+    broken.set(failReads: true)
+    let c = key()
+    _ = DeviceIdentity.current(service: c, store: broken)
+    #expect(DeviceIdentity.standing(service: c) == .unsettled)
+
+    // Or written.
+    let readOnly = FakeSecureStore()
+    readOnly.set(failWrites: true)
+    let d = key()
+    _ = DeviceIdentity.current(service: d, store: readOnly)
+    #expect(DeviceIdentity.standing(service: d) == .unsettled)
+  }
+
   @Test func memoisedIdWinsWithinProcessEvenIfStoreChanges() {
     let store = FakeSecureStore()
     store.set(failReads: true)

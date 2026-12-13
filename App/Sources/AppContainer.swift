@@ -232,6 +232,7 @@ import os
     #if DEBUG
       try DebugLaunch.simulateStoreFailureOnce()
       DebugLaunch.seedKidModeIfRequested(defaults)
+      DebugLaunch.seedFamilyOwnerIfRequested(defaults)
       DebugLaunch.seedAutoDownloadIfRequested(defaults)
     #endif
     let stack = try SwiftDataStack.make(url: storage.storeURL)
@@ -473,6 +474,9 @@ import os
     needsWhoListening = false
     pendingListeners?.cancel()
     pendingListeners = nil
+    // Not left to the store read: if it fails the old family's names must still be gone.
+    profiles.forgetAll()
+    who.reconcile()
     do {
       try await who.refresh()
     } catch {
@@ -597,7 +601,7 @@ import os
     // next family it joins asks first and clears (`FamilyOwnerMigration`).
     await FamilyOwnerMigration.run(
       owner: familyOwner, credentials: credentials, store: store, outbox: outbox,
-      localDeviceId: deviceIds.resolve())
+      localDeviceId: deviceIds.resolve(), standing: DeviceIdentity.standing(), defaults: defaults)
     await catalog.load()
     updateSiriVocabulary()
     do {

@@ -231,10 +231,11 @@ public struct StuckOp: Equatable, Sendable {
     do {
       // Read before redeem: what this device's data belongs to must not depend on a second read
       // of a Keychain that may fail in between.
-      let local = localFamily()
+      let before = credentials.load()
+      let local = localFamily(before)
       if local == .unreadable(nil) { throw SyncEngineError.credentialsUnavailable }
       creds = try await api.redeem(link, deviceName: deviceName)
-      try await clearLocalFamilyIfDifferent(from: local, joining: creds.familyId)
+      try await clearLocalFamilyIfDifferent(from: local, old: before, joining: creds.familyId)
       try credentials.save(creds)
     } catch {
       // We may have cancelled a run: put the status back and sync the old credentials again.
@@ -263,8 +264,8 @@ public struct StuckOp: Equatable, Sendable {
   /// What this device's data belongs to, read when pairing begins: the family it is paired with
   /// (recorded as the owner too), else the one it last was, else nothing (never paired), else
   /// unreadable when the Keychain cannot be read.
-  private func localFamily() -> LocalFamily {
-    switch credentials.load() {
+  private func localFamily(_ before: SyncCredentialsLoad) -> LocalFamily {
+    switch before {
     case .paired(let c):
       if owner.load() != c.familyId { owner.save(c.familyId) }
       return .family(c.familyId)
@@ -274,15 +275,17 @@ public struct StuckOp: Equatable, Sendable {
   }
 
   /// Step 1b of `pair`.
-  private func clearLocalFamilyIfDifferent(from local: LocalFamily, joining familyId: String)
-    async throws
-  {
+  private func clearLocalFamilyIfDifferent(
+    from local: LocalFamily, old before: SyncCredentialsLoad, joining familyId: String
+  ) async throws {
     switch local.decision(forJoining: familyId) {
     case .keep: return
     case .refuse: throw SyncEngineError.credentialsUnavailable
     case .clear: break
     }
-    if case .paired(var old) = credentials.load(), old.cursor != 0 {
+    // The credentials read when pairing began, not read again: a second read that fails must not
+    // skip the rewind that lets a failed clear heal.
+    if case .paired(var old) = before, old.cursor != 0 {
       old.cursor = 0
       try credentials.save(old)
     }

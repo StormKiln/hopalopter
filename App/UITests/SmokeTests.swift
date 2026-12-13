@@ -2451,4 +2451,23 @@ final class SmokeTests: XCTestCase {
     XCTAssertTrue(listener(app, "Theo").exists, "Theo was lost")
     XCTAssertFalse(app.buttons["who.tile.Milo"].exists)
   }
+
+  /// A device that was in a family and holds nothing now (disconnected, listeners gone) gets no
+  /// "Join your family" and no free Connect: it needs the grown-up hold first, since joining
+  /// another family clears what the old one left.
+  func testDeviceThatWasInAFamilyNeedsTheGrownUpHoldToConnectFromOnboarding() {
+    let app = launch(["-NoProfiles", "-SeedFamilyOwner", "-ShowFirstRunJoin", "-FakeFamilies"])
+    XCTAssertTrue(
+      app.staticTexts["Add the first listener"].waitForExistence(timeout: 15),
+      "onboarding did not show")
+    XCTAssertFalse(app.buttons["firstRun.join"].exists, "a device that was in a family got the start")
+    XCTAssertFalse(app.buttons["onboarding.connect"].exists, "Connect was offered with no hold")
+    let card = familyCard(app)
+    XCTAssertTrue(card.waitForExistence(timeout: 10), "no grown-ups card to hold")
+    card.press(forDuration: 2.5)
+    let connect = app.buttons["onboarding.connect"]
+    XCTAssertTrue(connect.waitForExistence(timeout: 5), "holding did not offer Connect")
+    connect.tap()
+    XCTAssertTrue(app.buttons["connect.paste"].waitForExistence(timeout: 10), "Connect did not open")
+  }
 }

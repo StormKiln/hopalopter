@@ -39,6 +39,33 @@ private func listen(_ profileId: String, _ ep: String, device: String) -> SyncOp
       id: UUID(), profileId: profileId, episodeId: ep, completedAt: t0, deviceId: device))
 }
 
+/// Credentials that answer like the wrapped store, until told to stop reading: a Keychain that
+/// locks part way through.
+private final class ReadFlakyCredentials: SyncCredentialsStoring, @unchecked Sendable {
+  private let inner: MemoryCredentialsStore
+  private let lock = NSLock()
+  private var loadsLeft: Int?
+
+  init(_ inner: MemoryCredentialsStore) { self.inner = inner }
+
+  /// The next `n` loads answer; after them every load is `.unavailable`.
+  func loadsLeftBeforeUnreadable(_ n: Int) { lock.withLock { loadsLeft = n } }
+
+  func load() -> SyncCredentialsLoad {
+    let answers = lock.withLock { () -> Bool in
+      guard let n = loadsLeft else { return true }
+      if n > 0 {
+        loadsLeft = n - 1
+        return true
+      }
+      return false
+    }
+    return answers ? inner.load() : .unavailable
+  }
+  func save(_ credentials: SyncCredentials) throws { try inner.save(credentials) }
+  func clear() { inner.clear() }
+}
+
 /// An outbox whose `removeAll` can be made to fail.
 private actor RemovalFailingOutbox: SyncOutbox {
   let inner = InMemoryOutbox()
@@ -83,6 +110,8 @@ private func waitUntil(_ cond: @MainActor () -> Bool) async {
 /// A device paired to family A (`serverA`), holding A's data and a queue of A's unsent changes.
 @MainActor private final class Device {
   let creds: MemoryCredentialsStore
+  /// What the engine reads: `creds`, unless `flaky` is told to stop answering.
+  let flaky: ReadFlakyCredentials
   let outbox = RemovalFailingOutbox()
   let store = InMemoryFamilyStore()
   let owner = MemoryFamilyOwner()
@@ -92,10 +121,12 @@ private func waitUntil(_ cond: @MainActor () -> Bool) async {
   /// Every fake server answers on its own host whichever session asks, so one engine can pair
   /// with any of them: the link names where.
   init(_ server: FakeSyncServer, creds: SyncCredentialsLoad? = nil, owner: String? = nil) {
-    self.creds = MemoryCredentialsStore(creds ?? .paired(server.device()))
+    let creds = MemoryCredentialsStore(creds ?? .paired(server.device()))
+    self.creds = creds
+    flaky = ReadFlakyCredentials(creds)
     self.owner.save(owner)
     engine = SyncEngine(
-      api: server.api(), credentials: self.creds, outbox: outbox, store: store, owner: self.owner,
+      api: server.api(), credentials: flaky, outbox: outbox, store: store, owner: self.owner,
       clock: Clock(), sleeper: { _ in }, jitter: { 1 })
     engine.onFamilyDataCleared = { [unowned self] in self.clearedCalls += 1 }
   }
@@ -372,6 +403,30 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     #expect(a.syncRequests.count >= 2)
   }
 
+  /// The rewind uses the credentials read when pairing began: a later read that fails (the
+  /// Keychain locks) must not skip it.
+  @Test func theCursorIsRewoundFromTheCredentialsReadBeforeRedeem() async throws {
+    let a = FakeSyncServer(familyId: "famA")
+    let b = FakeSyncServer(familyId: "famB")
+    let d = Device(a)
+    try await d.seedFamilyA()
+    await d.engine.syncNow()
+    let old = try #require(d.creds.current)
+    #expect(old.cursor > 0)
+    // `pair` reads twice before redeem (the guard, then the one it keeps); after that the
+    // Keychain "locks". B's credentials do not save either, so A's rewound ones are what is left.
+    d.flaky.loadsLeftBeforeUnreadable(2)
+    d.creds.failSave(number: 2)
+
+    await #expect(throws: SyncCredentialsStoreError.writeFailed) {
+      try await d.engine.pair(link(b), deviceName: "iPad", replacingExisting: true)
+    }
+    let kept = try #require(d.creds.current)
+    #expect(kept.familyId == "famA")
+    #expect(kept.token == old.token)
+    #expect(kept.cursor == 0)
+  }
+
   /// B's credentials cannot be saved after the clear: still A's device, and the next sync reads
   /// A's history from the start, so what was cleared comes back.
   @Test func aFailedSaveAfterTheClearBringsTheOldFamilysHistoryBack() async throws {
@@ -491,6 +546,16 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     #expect(selection.selectedIds.isEmpty)
   }
 
+  @Test func theProfileListCanBeEmptiedWithoutReadingTheStore() async throws {
+    let store = InMemoryFamilyStore()
+    let service = ProfileService(
+      store: store, outbox: InMemoryOutbox(), deviceId: "d", clock: Clock())
+    try await service.create(name: "Ivy", symbol: "🐰", colorHex: "#F6D6E1")
+    #expect(service.profiles.count == 1)
+    service.forgetAll()
+    #expect(service.profiles.isEmpty)
+  }
+
   @Test func theOwnerIsRememberedAndForgotten() {
     let d = defaults()
     let owner = DefaultsFamilyOwner(defaults: d)
@@ -507,68 +572,107 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
 @MainActor @Suite struct FamilyOwnerMigrationTests {
   private let local = "local-device"
 
-  private func rig() -> (
-    MemoryFamilyOwner, MemoryCredentialsStore, InMemoryFamilyStore, InMemoryOutbox
-  ) {
-    (
-      MemoryFamilyOwner(), MemoryCredentialsStore(.notPaired), InMemoryFamilyStore(),
-      InMemoryOutbox()
-    )
+  private struct Rig {
+    let owner = MemoryFamilyOwner()
+    let creds = MemoryCredentialsStore(.notPaired)
+    let store = InMemoryFamilyStore()
+    let outbox = InMemoryOutbox()
+    let defaults = UserDefaults(suiteName: "mwp.test.\(UUID().uuidString)")!
   }
 
-  private func run(
-    _ r: (MemoryFamilyOwner, MemoryCredentialsStore, InMemoryFamilyStore, InMemoryOutbox)
-  )
-    async -> Bool
-  {
+  private func run(_ r: Rig, _ standing: DeviceIdentity.Standing = .established) async -> Bool {
     await FamilyOwnerMigration.run(
-      owner: r.0, credentials: r.1, store: r.2, outbox: r.3, localDeviceId: local)
+      owner: r.owner, credentials: r.creds, store: r.store, outbox: r.outbox,
+      localDeviceId: local, standing: standing, defaults: r.defaults)
+  }
+
+  private func ivy(device: String) -> Profile {
+    Profile(
+      id: "ivy", name: "Ivy", avatar: Avatar(symbol: "star", colorHex: "#112233"), sortOrder: 0,
+      updatedAt: t0, deviceId: device, deleted: false)
   }
 
   @Test func profilesWrittenUnderAFamilyIssuedDeviceIdMarkTheDevice() async throws {
-    let r = rig()
-    try await r.2.upsert(
-      Profile(
-        id: "ivy", name: "Ivy", avatar: Avatar(symbol: "star", colorHex: "#112233"), sortOrder: 0,
-        updatedAt: t0, deviceId: "server-issued", deleted: false))
+    let r = Rig()
+    try await r.store.upsert(ivy(device: "server-issued"))
     #expect(await run(r))
-    #expect(r.0.load() == FamilyOwnerMigration.unknownFamily)
+    #expect(r.owner.load() == FamilyOwnerMigration.unknownFamily)
     // Joining any family clears it, after asking.
-    #expect(
-      LocalFamily.family(r.0.load()!).decision(forJoining: "famA") == .clear)
+    #expect(LocalFamily.family(r.owner.load()!).decision(forJoining: "famA") == .clear)
   }
 
   @Test func queuedChangesUnderAFamilyIssuedDeviceIdMarkTheDevice() async throws {
-    let r = rig()
-    try await r.3.append(listen("ivy", "ep1", device: "server-issued"))
+    let r = Rig()
+    try await r.outbox.append(listen("ivy", "ep1", device: "server-issued"))
     #expect(await run(r))
-    #expect(r.0.load() == FamilyOwnerMigration.unknownFamily)
+    #expect(r.owner.load() == FamilyOwnerMigration.unknownFamily)
   }
 
   @Test func aDeviceWithOnlyItsOwnWritesIsNotMarked() async throws {
-    let r = rig()
-    try await r.2.upsert(
-      Profile(
-        id: "ivy", name: "Ivy", avatar: Avatar(symbol: "star", colorHex: "#112233"), sortOrder: 0,
-        updatedAt: t0, deviceId: local, deleted: false))
-    try await r.3.append(listen("ivy", "ep1", device: local))
+    let r = Rig()
+    try await r.store.upsert(ivy(device: local))
+    try await r.outbox.append(listen("ivy", "ep1", device: local))
     #expect(!(await run(r)))
-    #expect(r.0.load() == nil)
+    #expect(r.owner.load() == nil)
   }
 
   @Test func anEmptyDeviceOrOneWithARecordOrPairedIsLeftAlone() async throws {
-    let empty = rig()
+    let empty = Rig()
     #expect(!(await run(empty)))
-    let recorded = rig()
-    recorded.0.save("famA")
-    try await recorded.3.append(listen("ivy", "ep1", device: "server-issued"))
+    let recorded = Rig()
+    recorded.owner.save("famA")
+    try await recorded.outbox.append(listen("ivy", "ep1", device: "server-issued"))
     #expect(!(await run(recorded)))
-    #expect(recorded.0.load() == "famA")
-    let paired = rig()
-    paired.1.set(.paired(FakeSyncServer().device()))
-    try await paired.3.append(listen("ivy", "ep1", device: "server-issued"))
+    #expect(recorded.owner.load() == "famA")
+    let paired = Rig()
+    paired.creds.set(.paired(FakeSyncServer().device()))
+    try await paired.outbox.append(listen("ivy", "ep1", device: "server-issued"))
     #expect(!(await run(paired)))
-    #expect(paired.0.load() == nil)
+    #expect(paired.owner.load() == nil)
+  }
+
+  /// A backup restored onto a new phone: the Keychain item (this device only) did not come along,
+  /// so the id is new, and the records carry the old phone's. They are this device's own.
+  @Test func aRestoredDeviceWithANewIdIsNotMarkedAndNeverWillBe() async throws {
+    let r = Rig()
+    try await r.store.upsert(ivy(device: "the-old-phones-local-id"))
+    try await r.outbox.append(listen("ivy", "ep1", device: "the-old-phones-local-id"))
+    #expect(!(await run(r, .fresh)))
+    #expect(r.owner.load() == nil)
+    // Not later either, once the id has settled: the migration ran, once.
+    #expect(!(await run(r, .established)))
+    #expect(r.owner.load() == nil)
+  }
+
+  /// The Keychain could not be read: the id lives only in this process, so nothing is decided,
+  /// and a later launch where it answers decides.
+  @Test func anIdThatOnlyLivesInThisProcessDecidesNothingYet() async throws {
+    let r = Rig()
+    try await r.store.upsert(ivy(device: "server-issued"))
+    #expect(!(await run(r, .unsettled)))
+    #expect(r.owner.load() == nil)
+    #expect(!r.defaults.bool(forKey: FamilyOwnerMigration.doneKey))
+    #expect(await run(r, .established))
+    #expect(r.owner.load() == FamilyOwnerMigration.unknownFamily)
+  }
+
+  @Test func credentialsThatCannotBeReadDecideNothingYet() async throws {
+    let r = Rig()
+    r.creds.set(.unavailable)
+    try await r.store.upsert(ivy(device: "server-issued"))
+    #expect(!(await run(r)))
+    #expect(!r.defaults.bool(forKey: FamilyOwnerMigration.doneKey))
+  }
+
+  @Test func itRunsOnceOnlyNotAtEveryLaunch() async throws {
+    let r = Rig()
+    #expect(!(await run(r)))  // a clean first launch
+    #expect(r.defaults.bool(forKey: FamilyOwnerMigration.doneKey))
+    // Records from another device's id arriving later (a sync, then Disconnect) are not this
+    // migration's business: Disconnect records the owner itself.
+    try await r.store.upsert(ivy(device: "server-issued"))
+    #expect(!(await run(r)))
+    #expect(r.owner.load() == nil)
   }
 }
 
