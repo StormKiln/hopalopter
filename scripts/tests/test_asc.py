@@ -395,3 +395,96 @@ def test_missing_credentials_are_named():
     assert "ASC_ISSUER_ID" in str(err.value)
     assert "ASC_KEY_PATH" in str(err.value)
     assert "ASC_KEY_ID," not in str(err.value)
+
+
+# ---- Internal testers ----
+
+
+class FakeTeam:
+    """users / userInvitations / betaGroups / betaTesters, recording posts."""
+
+    def __init__(self, users=(), invitations=(), groups=(), testers=()):
+        self.users, self.invitations = list(users), list(invitations)
+        self.groups, self.testers = list(groups), list(testers)
+        self.posts: list[tuple[str, dict]] = []
+
+    def get(self, path, params):
+        if path == "users":
+            return {"data": [{"id": "u"} for u in self.users if u == params["filter[username]"]]}
+        if path == "userInvitations":
+            return {"data": [{"id": "i"} for e in self.invitations if e == params["filter[email]"]]}
+        if path == "betaGroups":
+            return {
+                "data": [
+                    g for g in self.groups if g["attributes"]["name"] == params["filter[name]"]
+                ]
+            }
+        if path == "betaTesters":
+            return {"data": [{"id": "t"} for e in self.testers if e == params["filter[email]"]]}
+        raise AssertionError(path)
+
+    def pages(self, path, params):
+        yield self.get(path, params)
+
+    def post(self, path, body):
+        self.posts.append((path, body))
+        return {"data": {"id": "new-" + path}}
+
+
+EMAIL = "someone@example.com"
+
+
+def test_group_is_created_internal_with_every_build():
+    team = FakeTeam()
+    assert asc.ensure_group(team, "app1", "Second family", lambda _: None) == "new-betaGroups"
+    path, body = team.posts[0]
+    assert path == "betaGroups"
+    assert body["data"]["attributes"] == {
+        "name": "Second family",
+        "isInternalGroup": True,
+        "hasAccessToAllBuilds": True,
+    }
+    assert body["data"]["relationships"]["app"]["data"]["id"] == "app1"
+
+
+def test_existing_group_is_reused_and_an_external_one_refused():
+    internal = {"id": "g1", "attributes": {"name": "Second family", "isInternalGroup": True}}
+    team = FakeTeam(groups=[internal])
+    assert asc.ensure_group(team, "app1", "Second family", lambda _: None) == "g1"
+    assert team.posts == []
+    external = {"id": "g2", "attributes": {"name": "Second family", "isInternalGroup": False}}
+    with pytest.raises(asc.AscError, match="external"):
+        asc.ensure_group(FakeTeam(groups=[external]), "app1", "Second family", lambda _: None)
+
+
+def test_a_new_person_is_invited_to_this_app_only_with_the_least_role():
+    team, logs = FakeTeam(), []
+    assert asc.add_tester(team, "app1", "g1", EMAIL, "A", "B", logs.append) == "invited"
+    path, body = team.posts[0]
+    assert path == "userInvitations"
+    a = body["data"]["attributes"]
+    assert a["roles"] == ["CUSTOMER_SUPPORT"]
+    assert a["allAppsVisible"] is False and a["provisioningAllowed"] is False
+    assert body["data"]["relationships"]["visibleApps"]["data"] == [{"type": "apps", "id": "app1"}]
+    assert all(EMAIL not in line for line in logs)
+
+
+def test_a_pending_invitation_is_not_sent_twice():
+    team = FakeTeam(invitations=[EMAIL])
+    assert asc.add_tester(team, "app1", "g1", EMAIL, "A", "B", lambda _: None) == "pending"
+    assert team.posts == []
+
+
+def test_a_team_member_is_added_to_the_group_once():
+    team = FakeTeam(users=[EMAIL])
+    assert asc.add_tester(team, "app1", "g1", EMAIL, "A", "B", lambda _: None) == "added"
+    path, body = team.posts[0]
+    assert path == "betaTesters"
+    assert body["data"]["relationships"]["betaGroups"]["data"][0]["id"] == "g1"
+    again = FakeTeam(users=[EMAIL], testers=[EMAIL])
+    assert asc.add_tester(again, "app1", "g1", EMAIL, "A", "B", lambda _: None) == "added"
+    assert again.posts == []
+
+
+def test_mask_email_hides_the_address():
+    assert asc.mask_email("someone@example.com") == "s***@example.com"

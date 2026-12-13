@@ -469,6 +469,123 @@ def cmd_status(args: argparse.Namespace) -> int:
     return args.pending_exit_code
 
 
+# ---- Internal testers ----
+
+GROUP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,49}")
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+# The least App Store Connect access that can still be an internal tester, on this app only.
+TESTER_ROLES = ["CUSTOMER_SUPPORT"]
+
+
+def mask_email(email: str) -> str:
+    """Enough to recognise the address in output, not enough to collect it."""
+    local, _, domain = email.partition("@")
+    return f"{local[:1]}***@{domain}"
+
+
+def group_in(payload: dict, name: str) -> str | None:
+    """The id of the internal group with exactly this name, if any."""
+    for g in payload.get("data", []):
+        a = g.get("attributes", {})
+        if a.get("name") == name:
+            if not a.get("isInternalGroup"):
+                raise AscError(f"Group {name!r} exists but is external; pick another name")
+            return g["id"]
+    return None
+
+
+def group_body(app: str, name: str) -> dict:
+    return {
+        "data": {
+            "type": "betaGroups",
+            "attributes": {"name": name, "isInternalGroup": True, "hasAccessToAllBuilds": True},
+            "relationships": {"app": {"data": {"type": "apps", "id": app}}},
+        }
+    }
+
+
+def invitation_body(app: str, email: str, first: str, last: str) -> dict:
+    return {
+        "data": {
+            "type": "userInvitations",
+            "attributes": {
+                "email": email,
+                "firstName": first,
+                "lastName": last,
+                "roles": TESTER_ROLES,
+                "allAppsVisible": False,
+                "provisioningAllowed": False,
+            },
+            "relationships": {"visibleApps": {"data": [{"type": "apps", "id": app}]}},
+        }
+    }
+
+
+def tester_body(group: str, email: str, first: str, last: str) -> dict:
+    return {
+        "data": {
+            "type": "betaTesters",
+            "attributes": {"email": email, "firstName": first, "lastName": last},
+            "relationships": {"betaGroups": {"data": [{"type": "betaGroups", "id": group}]}},
+        }
+    }
+
+
+def ensure_group(api: Api, app: str, name: str, log: Callable[[str], None]) -> str:
+    found = group_in(api.get("betaGroups", {"filter[app]": app, "filter[name]": name}), name)
+    if found:
+        log(f"Internal group {name!r} exists.")
+        return found
+    created = api.post("betaGroups", group_body(app, name))["data"]["id"]
+    log(f"Created internal group {name!r} (every build).")
+    return created
+
+
+def add_tester(
+    api: Api, app: str, group: str, email: str, first: str, last: str, log: Callable[[str], None]
+) -> str:
+    """Invite to the team (this app only), or once accepted, add to the group.
+
+    Returns "invited", "pending" or "added". An internal tester must be a team member, so the
+    group step only works after the invitation is accepted: run the command again then.
+    """
+    who = mask_email(email)
+    if not api.get("users", {"filter[username]": email}).get("data"):
+        if api.get("userInvitations", {"filter[email]": email}).get("data"):
+            log(f"{who} has not accepted the team invitation yet; run this again once they have.")
+            return "pending"
+        api.post("userInvitations", invitation_body(app, email, first, last))
+        log(
+            f"Invited {who} to the team: Customer Support, this app only. Once they accept the "
+            "e-mail, run this again to add them to the group."
+        )
+        return "invited"
+    testers = api.get("betaTesters", {"filter[email]": email, "filter[betaGroups]": group})
+    if testers.get("data"):
+        log(f"{who} is already in the group.")
+        return "added"
+    api.post("betaTesters", tester_body(group, email, first, last))
+    log(f"Added {who} to the group: TestFlight will e-mail them.")
+    return "added"
+
+
+def cmd_tester(args: argparse.Namespace) -> int:
+    if not GROUP_RE.fullmatch(args.group):
+        raise AscError("Group name: letters, digits, spaces, - and _ (up to 50)")
+    if args.email is not None and not EMAIL_RE.fullmatch(args.email):
+        raise AscError("That is not an e-mail address")
+    client = Client(*credentials())
+    app = find_app(
+        client.get("apps", {"filter[bundleId]": args.bundle_id, "limit": "10"}), args.bundle_id
+    )
+    group = ensure_group(client, app, args.group, print)
+    if args.email is not None:
+        if not args.first or not args.last:
+            raise AscError("FIRST and LAST are required with EMAIL (App Store Connect asks)")
+        add_tester(client, app, group, args.email, args.first, args.last, print)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -490,8 +607,15 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--wait-minutes", type=int, default=20)
             # Still processing is not a failure Apple reported.
             p.add_argument("--pending-exit-code", type=int, default=2)
+    t = sub.add_parser("tester", help="ensure an internal group; invite or add one tester")
+    t.add_argument("--bundle-id", required=True)
+    t.add_argument("--group", required=True)
+    t.add_argument("--email")
+    t.add_argument("--first")
+    t.add_argument("--last")
     args = parser.parse_args(argv)
     commands = {
+        "tester": cmd_tester,
         "ensure-bundle-id": cmd_ensure_bundle_id,
         "preflight": cmd_preflight,
         "status": cmd_status,
