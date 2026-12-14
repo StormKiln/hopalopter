@@ -20,6 +20,7 @@ import Testing
   func adopt(_ status: RemoteStatus, item: RemoteItem?) {}
   func owns(_ item: RemoteItem?) -> Bool { true }
   func freeze() {}
+  func resync() {}
 }
 
 @Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct CastSessionModelTests {
@@ -38,16 +39,30 @@ import Testing
     /// Who the app says is listening (for adopting a story the speaker already plays).
     var listeners = [a]
     var stopCastingCalls = 0
+    var disconnectCalls = 0
+    var rescans = 0
+    var rescanDones = 0
     /// Devices a session was started with (moving to another speaker).
     var sessionStarts: [String] = []
     /// What starting a session returns (false: the SDK refused).
     var startSessionResult = true
+    /// What discovery last saw of the speaker (nil: not since the app came to the front).
+    var sighting: SpeakerSighting?
+    /// Other phones with a session on the speaker. The SDK: when this phone is the only sender,
+    /// ending its session stops the receiver, whatever is asked (`GCKSessionManager.h`).
+    var otherSenders = 0
+    /// The receiver app was stopped by this phone's session ending (the model of the SDK's rule).
+    var receiverStopped = false
+    /// Times the receiver was asked for its status through the adapter.
+    var refreshes = 0
+    /// Times the model said it left a speaker (its volume is gone).
+    var speakerLefts = 0
 
     init(
       castPlayer custom: (any RemoteAudioPlayer)? = nil, receiverWait: Duration = .seconds(60),
       commandHold: Duration = .seconds(60), rejoinRetry: Duration = .milliseconds(10),
       lostWindow: Duration = .seconds(300), launchHold: Duration = .milliseconds(1),
-      resumeMarker: (any CastResumeMarking)? = nil, awayLimit: Duration = .seconds(600),
+      resumeMarker: (any CastResumeMarking)? = nil,
       now: @escaping @MainActor () -> Date = { Date() },
       bedtimeStore: (any BedtimeRunStoring)? = nil,
       bedtimeNow: @escaping @MainActor () -> Date = { Date() }
@@ -63,16 +78,38 @@ import Testing
         endpoint: provider, catalog: h.catalog, receiverWait: receiverWait,
         moveRetryDelay: .seconds(60),  // tests send `.moveRetryElapsed` themselves
         commandHold: commandHold, rejoinRetry: rejoinRetry, lostWindow: lostWindow,
-        launchHold: launchHold, resumeMarker: resumeMarker, awayLimit: awayLimit, now: now)
-      hooks.endSession = { [unowned self] in self.endSessionCalls += 1 }
-      hooks.deactivateLocalAudio = { [unowned self] in self.deactivations += 1 }
-      hooks.savePoint = { [unowned self] in self.savePoints += 1 }
-      hooks.listeners = { [unowned self] in self.listeners }
-      hooks.stopCasting = { [unowned self] in self.stopCastingCalls += 1 }
-      hooks.startSession = { [unowned self] device in
-        self.sessionStarts.append(device)
-        return self.startSessionResult
+        launchHold: launchHold, resumeMarker: resumeMarker ?? FakeResumeMarker(), now: now)
+      // Weak: a join or a wait the model's tasks still run when a test ends must not reach a
+      // rig that is gone.
+      hooks.endSession = { [weak self] in
+        guard let self else { return }
+        endSessionCalls += 1
+        if otherSenders == 0 { receiverStopped = true }
       }
+      hooks.deactivateLocalAudio = { [weak self] in self?.deactivations += 1 }
+      hooks.savePoint = { [weak self] in self?.savePoints += 1 }
+      hooks.listeners = { [weak self] in self?.listeners ?? [] }
+      hooks.stopCasting = { [weak self] in
+        guard let self else { return }
+        stopCastingCalls += 1
+        receiverStopped = true
+      }
+      hooks.startSession = { [weak self] device in
+        guard let self else { return false }
+        sessionStarts.append(device)
+        return startSessionResult
+      }
+      hooks.disconnect = { [weak self] in
+        guard let self else { return }
+        disconnectCalls += 1
+        if otherSenders == 0 { receiverStopped = true }
+      }
+      hooks.speakerLeft = { [weak self] in self?.speakerLefts += 1 }
+      hooks.rescanSpeakers = { [weak self] in self?.rescans += 1 }
+      hooks.rescanFinished = { [weak self] in self?.rescanDones += 1 }
+      hooks.speakerSighting = { [weak self] _ in self?.sighting }
+      hooks.refreshReceiver = { [weak self] in self?.refreshes += 1 }
+      hooks.receiverMedia = { [weak self] in self?.remote.snapshot }
       model.hooks = hooks
     }
 
@@ -93,7 +130,19 @@ import Testing
       await h.engine.flush()  // queued behind the event
     }
 
-    func send(_ event: CastSessionModel.Event) async { await model.send(event).value }
+    /// Sends `event`. A receiver the event carries is what the SDK's client holds (the snapshot
+    /// is taken from it and a later request for the status is answered from it), unless
+    /// `holdsIt` is false: the client then holds whatever the test cached before.
+    func send(_ event: CastSessionModel.Event, clientHoldsIt holdsIt: Bool = true) async {
+      if holdsIt {
+        switch event {
+        case .started(_, let media?, _, _), .receiverReported(let media):
+          if let status = media.status { remote.cache(status, item: media.item) }
+        default: break
+        }
+      }
+      await model.send(event).value
+    }
   }
 
   @Test func connectingThenConnectedMovesTheStoryToTheSpeaker() async throws {
@@ -231,17 +280,6 @@ import Testing
     #expect(rig.h.engine.position == 601)
   }
 
-  @Test func reloadAfterSuspensionTakesUpdatesAgain() async throws {
-    let rig = try await Rig()
-    await castThenSuspend(rig)
-    await rig.send(.started(deviceName: "Living Room", resumed: true))  // no status yet
-    #expect(rig.remote.loads.count == 1)  // waits for the receiver rather than reload a stale place
-    await rig.send(.receiverWaitElapsed)  // none came: reload at 410
-    #expect(rig.remote.loads.last?.startAt == 410)
-    await rig.report(.playing(412))
-    #expect(rig.h.engine.position == 412)
-  }
-
   @Test func endAfterSuspensionSavesTheFrozenPlace() async throws {
     let rig = try await Rig()
     await castThenSuspend(rig)
@@ -310,27 +348,47 @@ import Testing
     #expect(rig.h.engine.activePlayerKind == .remote)
   }
 
-  @Test func resumeWithMediaThatIsNotOursReloadsAtTheEnginePlace() async throws {
+  /// Whatever a resumed speaker plays that isn't our queue is left alone (#149): nothing is loaded
+  /// on it, it is not told to pause, and the story is here, paused, with a notice.
+  func expectGivenUp(_ rig: Rig, pauses: Int, loads: Int, notice: String) {
+    #expect(rig.remote.adoptions.isEmpty)
+    #expect(rig.remote.loads.count == loads)
+    #expect(rig.remote.pauseCount == pauses)
+    // The SDK stops the receiver when its last sender ends: a session whose media isn't ours is
+    // never ended, so the receiver keeps playing.
+    #expect(rig.endSessionCalls == 0)
+    #expect(!rig.receiverStopped)
+    #expect(rig.stopCastingCalls == 0)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.h.engine.current?.id == "legends-s1-e01")
+    #expect(rig.model.notice == notice)
+    #expect(rig.model.isDetached)
+  }
+
+  @Test func resumeWithMediaThatIsNotOursLeavesItAloneAndBringsTheStoryBackPaused() async throws {
     let rig = try await Rig()
     await castThenSuspend(rig)
+    let pauses = rig.remote.pauseCount
     let other = ReceiverMedia(
       url: URL(string: "https://elsewhere.example.com/other.m4a")!, status: .playing(30))
     await rig.send(.started(deviceName: "Living Room", receiver: other))
-    #expect(rig.remote.adoptions.isEmpty)
-    #expect(rig.remote.loads.count == 2)
-    #expect(rig.remote.loads.last?.url == e01CDN)
-    #expect(rig.remote.loads.last?.startAt == 410)
-    #expect(rig.remote.loads.last?.autoplay == true)
+    expectGivenUp(
+      rig, pauses: pauses, loads: 1,
+      notice: "Living Room is playing something else. The story is paused here.")
   }
 
-  @Test func resumeWithoutReceiverMediaReloadsToo() async throws {
+  @Test func resumeWithoutReceiverMediaBringsTheStoryBackPausedAfterTheWait() async throws {
     let rig = try await Rig()
     await castThenSuspend(rig)
+    let pauses = rig.remote.pauseCount
     await rig.send(.started(deviceName: "Living Room", resumed: true))
-    #expect(rig.remote.loads.count == 1)
+    #expect(rig.remote.loads.count == 1)  // waits for the receiver rather than reload
+    #expect(rig.h.engine.activePlayerKind == .remote)
     await rig.send(.receiverWaitElapsed)
-    #expect(rig.remote.loads.count == 2)
-    #expect(rig.remote.loads.last?.startAt == 410)
+    expectGivenUp(
+      rig, pauses: pauses, loads: 1,
+      notice: "Couldn\u{2019}t hear from Living Room. The story is paused here.")
   }
 
   @Test func endAfterSuspensionSavesAndComesBackHere() async throws {
@@ -609,10 +667,22 @@ import Testing
 
   // MARK: Relaunch while the speaker plays
 
+  /// The queue the last launch sent (its tag is kept with the resume marker): the only media a
+  /// relaunched session adopts. Anything else on the speaker is left alone (N7).
+  func relaunchedRig() async throws -> Rig {
+    let marker = FakeResumeMarker()
+    marker.nonce = "our-queue"
+    return try await Rig(resumeMarker: marker)
+  }
+
+  func ourOld(_ id: String, _ itemId: Int) -> RemoteItem {
+    RemoteItem(episodeId: id, itemId: itemId, nonce: "our-queue")
+  }
+
   @Test func relaunchAdoptsTheStoryTheSpeakerIsPlaying() async throws {
-    let rig = try await Rig()
+    let rig = try await relaunchedRig()
     let receiver = ReceiverMedia(
-      url: e02CDN, status: .playing(120), item: item("legends-s1-e02", 2))
+      url: e02CDN, status: .playing(120), item: ourOld("legends-s1-e02", 2))
     await rig.send(.started(deviceName: "Kitchen", receiver: receiver, resumed: true))
 
     #expect(rig.model.state == .connected(deviceName: "Kitchen"))
@@ -634,9 +704,9 @@ import Testing
   }
 
   @Test func relaunchAdoptsAPausedSpeakerPaused() async throws {
-    let rig = try await Rig()
+    let rig = try await relaunchedRig()
     let receiver = ReceiverMedia(
-      url: e01CDN, status: .paused(75), item: item("legends-s1-e01", 1))
+      url: e01CDN, status: .paused(75), item: ourOld("legends-s1-e01", 1))
     await rig.send(.started(deviceName: "Kitchen", receiver: receiver, resumed: true))
     #expect(rig.h.engine.current?.id == "legends-s1-e01")
     #expect(!rig.h.engine.isPlaying)
@@ -646,13 +716,13 @@ import Testing
   }
 
   @Test func aSpeakerStatusThatArrivesAfterTheSessionIsAdoptedToo() async throws {
-    let rig = try await Rig()
+    let rig = try await relaunchedRig()
     await rig.send(.receiverReported(ReceiverMedia(url: e02CDN, status: .playing(9))))
     #expect(rig.h.engine.current == nil)  // no session yet: not ours to act on
 
     await rig.send(.started(deviceName: "Kitchen", resumed: true))  // no status there yet
     #expect(rig.h.engine.current == nil)
-    let media = ReceiverMedia(url: e02CDN, status: .playing(90), item: item("legends-s1-e02", 2))
+    let media = ReceiverMedia(url: e02CDN, status: .playing(90), item: ourOld("legends-s1-e02", 2))
     await rig.send(.receiverReported(media))
     #expect(rig.h.engine.current?.id == "legends-s1-e02")
     #expect(rig.h.engine.position == 90)
@@ -675,6 +745,23 @@ import Testing
     #expect(rig.h.engine.current == nil)
     #expect(rig.remote.loads.isEmpty)
     #expect(rig.h.engine.activePlayerKind == .remote)
+  }
+
+  /// N7: after a relaunch the speaker plays a story of the catalog that is not our queue's (its
+  /// tag is not the one kept, or it carries none): it is another sender's. Nothing is adopted and
+  /// nothing is loaded over it.
+  @Test(arguments: [nil, "another-senders-queue"])
+  func relaunchWithAnotherSendersCatalogStoryLeavesTheSpeakerAlone(tag: String?) async throws {
+    let rig = try await relaunchedRig()
+    let receiver = ReceiverMedia(
+      url: e02CDN, status: .playing(120),
+      item: RemoteItem(episodeId: "legends-s1-e02", itemId: 2, nonce: tag))
+    await rig.send(.started(deviceName: "Kitchen", receiver: receiver, resumed: true))
+    #expect(rig.h.engine.current == nil)
+    #expect(rig.remote.loads.isEmpty, "nothing is loaded over another sender's media")
+    #expect(rig.remote.pauseCount == 0)
+    #expect(rig.endSessionCalls == 0)
+    #expect(!rig.receiverStopped)
   }
 
   @Test func relaunchWithMediaThatIsNotOursOrNotPlayingAdoptsNothing() async throws {
@@ -815,10 +902,13 @@ import Testing
     await castThenSuspend(rig)
     await rig.send(.started(deviceName: "Living Room", resumed: true))
     #expect(rig.remote.loads.count == 1)
-    for _ in 0..<300 where rig.remote.loads.count < 2 {
+    for _ in 0..<300 where rig.h.engine.activePlayerKind == .remote {
       try? await Task.sleep(for: .milliseconds(10))
     }
-    #expect(rig.remote.loads.last?.startAt == 410)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(rig.remote.loads.count == 1)
+    #expect(rig.endSessionCalls == 0)
+    #expect(!rig.receiverStopped)
   }
 
   @Test func theKeyChangeReloadsAnEndOfStoryPauseIntoTheQueue() async throws {
@@ -836,7 +926,7 @@ import Testing
       ])
   }
 
-  @Test func resumeWithAnotherSendersQueueOfTheSameStoriesIsNotFollowed() async throws {
+  @Test func resumeWithAnotherSendersQueueOfTheSameStoriesIsLeftAlone() async throws {
     let rig = try await Rig()
     await castThenSuspend(rig)  // e01 on the speaker, last heard at 410
     // A sibling cast the same collection to the same speaker meanwhile: later items, not our
@@ -849,8 +939,12 @@ import Testing
     #expect(try await rig.h.listens(a, "legends-s1-e01") == 0)
     #expect(try await rig.h.listens(a, "legends-s1-e02") == 0)
     #expect(rig.h.engine.current?.id == "legends-s1-e01")
-    #expect(rig.remote.loads.count == 2)  // our story is put back on the speaker
-    #expect(rig.remote.loads.last?.startAt == 410)
+    // Theirs is left alone: nothing loaded over it, not paused, our story is here, paused.
+    #expect(rig.remote.loads.count == 1)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.endSessionCalls == 0)
+    #expect(!rig.receiverStopped)
   }
 
   @Test func aResumeWaitingForTheReceiverGetsAFinishedQueueAsItsFirstStatus() async throws {
@@ -884,14 +978,14 @@ import Testing
   }
 
   @Test func relaunchAdoptionStillIgnoresAFinishedOrBufferingStatus() async throws {
-    let rig = try await Rig()
+    let rig = try await relaunchedRig()
     await rig.send(.started(deviceName: "Kitchen", resumed: true))
     let buffering = ReceiverMedia(
-      url: e02CDN, status: .buffering, item: item("legends-s1-e02", 2))
+      url: e02CDN, status: .buffering, item: ourOld("legends-s1-e02", 2))
     await rig.send(.receiverReported(buffering))
     #expect(rig.h.engine.current == nil)
     let playing = ReceiverMedia(
-      url: e02CDN, status: .playing(40), item: item("legends-s1-e02", 2))
+      url: e02CDN, status: .playing(40), item: ourOld("legends-s1-e02", 2))
     await rig.send(.receiverReported(playing))
     #expect(rig.h.engine.current?.id == "legends-s1-e02")
   }
@@ -902,12 +996,14 @@ import Testing
     await rig.send(.started(deviceName: "Living Room"))
     await rig.report(.playing(450), item: item("legends-s1-e01", 1))  // 50% of the first
     await rig.send(.suspended)
-    // The cached status the SDK holds on resume is from before the lock: the speaker was on the
-    // second story. A live status then shows it is on the third.
+    // The snapshot taken as the session resumes is from before the lock: the speaker was on the
+    // second story. What the receiver says when asked shows it is on the third.
     let cached = ReceiverMedia(
       url: e02CDN, status: .playing(20), item: rig.own("legends-s1-e02", 2))
-    await rig.send(.started(deviceName: "Living Room", receiver: cached, resumed: true))
-    rig.remote.report(.playing(0), item: item("legends-s2-e01", 3))
+    rig.remote.cache(.playing(0), item: rig.own("legends-s2-e01", 3))
+    await rig.send(
+      .started(deviceName: "Living Room", receiver: cached, resumed: true), clientHoldsIt: false)
+    for _ in 0..<10 { await Task.yield() }
     await rig.h.engine.flush()
     #expect(try await rig.h.listens(a, "legends-s1-e01") == 1)
     #expect(try await rig.h.listens(a, "legends-s1-e02") == 1)

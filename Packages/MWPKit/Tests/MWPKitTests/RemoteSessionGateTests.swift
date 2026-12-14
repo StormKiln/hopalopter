@@ -72,6 +72,18 @@ import Testing
     #expect(gate.urlForStatus(sessionID: 4, reportedURL: nil) == nil)
     #expect(gate.urlForStatus(sessionID: 4, reportedURL: rotated) == rotated)
   }
+
+  @Test func onlyOurQueuesNonceIsOurs() {
+    var gate = RemoteSessionGate()
+    #expect(!gate.carriesOurNonce("n1"))  // nothing loaded
+    gate.onLoadSent(urls: [url], nonce: "n1")
+    gate.onLoadFinished(sessionID: 3)
+    #expect(gate.carriesOurNonce("n1"))
+    #expect(!gate.carriesOurNonce("n2"))  // another sender's queue, even of the same stories
+    #expect(!gate.carriesOurNonce(nil))  // an item that carries none
+    gate.reset()
+    #expect(!gate.carriesOurNonce("n1"))
+  }
 }
 
 @Suite struct RemoteSessionGateQueueTests {

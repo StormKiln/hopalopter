@@ -489,9 +489,12 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// the receiver last reported); anything it sends after is dropped. The story is loaded here
   /// paused at its saved place, whatever the speaker was doing. Does nothing while `.local`.
   /// Returns false when the story couldn't be loaded here (`lastError` says why).
+  ///
+  /// `speakerLost`: the speaker is not ours to command (it plays another sender's story, or the
+  /// session is gone): it is not told to pause, and the place is the last one heard.
   @discardableResult
-  public func returnToLocalPlayer() async -> Bool {
-    await enqueue { await self.doReturnToLocalPlayer() }.value
+  public func returnToLocalPlayer(speakerLost: Bool = false) async -> Bool {
+    await enqueue { await self.doReturnToLocalPlayer(speakerLost: speakerLost) }.value
   }
 
   /// The sleep timer was set, cleared or fired. A fade in progress ends at once. A `.stories`
@@ -877,10 +880,10 @@ public struct ListenerHandOver: Equatable, Sendable {
     noteRemoteQueueSent()
   }
 
-  private func doReturnToLocalPlayer() async -> Bool {
+  private func doReturnToLocalPlayer(speakerLost: Bool) async -> Bool {
     guard activePlayerKind == .remote else { return true }
     isPlaying = false  // the handover below leaves the story paused
-    return await doSwitchPlayer(localPlayer, .local, oldPlayerLost: false)
+    return await doSwitchPlayer(localPlayer, .local, oldPlayerLost: speakerLost)
   }
 
   private func doAdoptRemote(

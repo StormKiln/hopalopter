@@ -91,6 +91,14 @@ public struct RemoteItem: Sendable, Equatable {
   /// Takes over the item the receiver has now (after a session resumed) without loading:
   /// its statuses from here on carry `itemToken`.
   func adoptCurrentMedia(itemToken: Int)
+  /// What the SDK's own current status for the loaded (or adopted) queue says the receiver is
+  /// doing now, as `onStatus` would have been told; nil when there is none, it is for another
+  /// queue, or a load is in flight. A resume or a wake can't trust the statuses pushed so far:
+  /// they may have been dropped while the app was away, or be the last ones the SDK held.
+  var liveStatus: RemoteStatus? { get }
+  /// Asks the receiver for its media status. The answer comes back as a pushed status
+  /// (`onStatus`) like any other.
+  func requestStatus()
 }
 
 /// Fires a handler on a fixed interval until stopped (injectable so tests control time).
@@ -144,6 +152,11 @@ public struct RemoteItem: Sendable, Equatable {
 /// `freeze()` (the Cast session is suspended) stops listening to the receiver: no polling, no
 /// statuses, `currentTime` stays the last known place. The next `load`, `reload` or `adopt`
 /// takes updates again.
+///
+/// Whether the story plays is the receiver's to say (#149). A status passes on a change of play
+/// state as `.playState` (an edge, against what this player last passed on). `resync()` reads the
+/// receiver's state again for when the app can't know it heard every change (after a wake or a
+/// resume) and follows it through the same logic.
 @MainActor public final class CastAudioPlayer: AudioPlayer, RemoteQueueAttaching {
   /// Seconds between polls of the receiver's position while it plays (each one a `.time`); the
   /// engine lengthens it in the background. A running poll picks the new interval up at once.
@@ -270,6 +283,8 @@ public struct RemoteItem: Sendable, Equatable {
   /// The tag of the queue last sent to (or taken over from) the receiver.
   public var queueNonce: String? { nonce }
 
+  public var onQueueSent: (@MainActor (String) -> Void)?
+
   /// Takes over the queue already on the receiver without loading it (the app was relaunched
   /// and the receiver's queue is ours, by its nonce). `queue[0]` is the item it is on, at
   /// `startAt`, playing or not as reported. Adopts it in the same call (`adopt`), so no status
@@ -294,8 +309,13 @@ public struct RemoteItem: Sendable, Equatable {
       item: RemoteItem(episodeId: items.first?.episodeId))
   }
 
+  /// The engine attached this player again after the story had been here, paused (it says it is
+  /// not playing): what this player last believed of the receiver is stale, so its next status
+  /// is a change like any first one, and the receiver's state is passed on.
   public func rebind(onEvent: @escaping AudioEventSink) {
     sink = onEvent
+    wantsPlay = false
+    awaitedPlayState = nil
     remote.onStatus = { [weak self] token, status, item in
       self?.handle(status, token: token, item: item, live: true)
     }
@@ -344,6 +364,31 @@ public struct RemoteItem: Sendable, Equatable {
     catchingUp = true
     handle(status, token: itemToken, item: receiverItem, live: false)
     if case .paused = status { emit(.time(lastPosition)) }
+  }
+
+  /// The app can't know it heard everything the receiver said (it came to the front after being
+  /// away, or a session resumed with the status the SDK held from before): asks the receiver for
+  /// its status, which comes back as a pushed status like any other, and meanwhile follows what
+  /// the SDK's own current status for our queue says, through the same logic as a pushed status
+  /// (play state as a change against what this player last passed on, place, item). Does nothing
+  /// while frozen (the session is not connected: its resume adopts the receiver), before a
+  /// load, or when the SDK has no playing or paused status for our queue (an ended or failed one
+  /// is for the pushed statuses to act on, not a snapshot).
+  ///
+  /// A command the receiver hasn't answered yet still wins over what the SDK holds, as for any
+  /// status. Play state is never passed on beyond a change: a Pause or Play queued behind this
+  /// call in the engine would otherwise be undone by a status older than it.
+  public func resync() {
+    guard item != nil, !isFrozen, !endedReported else { return }
+    remote.requestStatus()
+    guard let status = remote.liveStatus else { return }
+    switch status {
+    case .playing, .paused: break
+    case .buffering, .itemFinished, .ended, .failed: return
+    }
+    handle(status, token: itemToken, item: remote.currentItem, live: false)
+    // A paused receiver ticks no more: its place is told once (as `adopt` does).
+    if case .paused = status, pendingPlayState == nil { emit(.time(lastPosition)) }
   }
 
   /// Replaces the items after the current one (the sleep timer changed), by reloading the queue
@@ -408,6 +453,7 @@ public struct RemoteItem: Sendable, Equatable {
     self.nonce = nonce
     remote.loadQueue(
       items: queue, startAt: lastPosition, autoplay: autoplay, itemToken: itemToken, nonce: nonce)
+    onQueueSent?(nonce)
     if autoplay { startPolling() }
   }
 

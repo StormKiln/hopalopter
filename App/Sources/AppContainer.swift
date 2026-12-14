@@ -2,6 +2,7 @@ import Foundation
 import MWPCore
 import MWPKit
 import Observation
+import UIKit
 import os
 
 /// Opens the app: builds the `AppContainer`, or records that the family store couldn't be
@@ -339,6 +340,9 @@ import os
     voice.isCarPlayActive = { [weak self] in self?.isCarPlayConnected ?? false }
     wireSync()
     wireCast()
+    // Launched into the background (a Cast session the system resumed, a CarPlay connection): the
+    // app is not in front, whatever the first scene event says.
+    if UIApplication.shared.applicationState == .background { cast.noteAppBackgrounded() }
     watchLowPowerMode()
   }
 
@@ -389,6 +393,15 @@ import os
     hooks.startSession = { [weak self] device in
       self?.castController?.startSession(deviceID: device) ?? false
     }
+    hooks.disconnect = { [weak self] in self?.castController?.disconnect() }
+    hooks.speakerSighting = { [weak self] device in
+      self?.castController?.sighting(deviceID: device)
+    }
+    hooks.speakerLeft = { [weak self] in self?.castController?.speakerLeft() }
+    hooks.rescanSpeakers = { [weak self] in self?.castController?.rescanSpeakers() }
+    hooks.rescanFinished = { [weak self] in self?.castController?.rescanFinished() }
+    hooks.refreshReceiver = { [weak self] in self?.castController?.refreshReceiver() }
+    hooks.receiverMedia = { [weak self] in self?.castController?.receiverMedia() }
     hooks.deactivateLocalAudio = { [audio] in await audio.session.deactivateIfIdle() }
     hooks.savePoint = { [weak self] in self?.requestSync(.savePoint) }
     // A story the speaker already plays after a relaunch is adopted for whoever is selected.

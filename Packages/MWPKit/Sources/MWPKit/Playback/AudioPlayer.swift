@@ -156,6 +156,9 @@ extension AudioPlayer {
 @MainActor public protocol RemoteQueueAttaching: AudioPlayer {
   /// The tag of the queue last sent to the receiver (nil before the first load).
   var queueNonce: String? { get }
+  /// Called with the tag of every queue sent to the receiver, whoever asked for the load (the
+  /// app's commands, the lock screen, CarPlay, a reload): it is what a relaunch can adopt.
+  var onQueueSent: (@MainActor (String) -> Void)? { get set }
   /// Takes over the queue already on the receiver (`nonce`'s) as `queue`, whose first item is
   /// the one it is on, at `startAt` and `playing` as the receiver reported, without sending
   /// anything. Like an adopted session, whatever the receiver did while the app was away counts

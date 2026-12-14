@@ -380,33 +380,37 @@ import Testing
     #expect(rig.remote.queues.isEmpty)
   }
 
-  /// Another sender's queue of the same stories isn't ours to take over: ours goes on the
-  /// speaker, and it still carries the run's stop.
-  @Test func relaunchingOntoAnotherSendersQueueLoadsOursWithTheRunsStop() async throws {
+  /// Another sender's queue of the same stories isn't ours to take over, or to load over: it is
+  /// left alone, and the run is over.
+  @Test func relaunchingOntoAnotherSendersQueueLeavesItAlone() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()
     _ = try await firstLaunch(2, store: store, clock: clock)
-    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    let marker = FakeResumeMarker()
+    marker.nonce = "ours-before"
+    let rig = try await Rig(resumeMarker: marker, bedtimeStore: store, bedtimeNow: { clock.date })
     await rig.send(resumed(rig, e02, 2, .playing(120), nonce: "someone-else", url: e02CDN))
     await rig.h.engine.flush()
-    #expect(rig.remote.queues.count == 1)
-    #expect(rig.remote.queues.last?.map(\.episodeId) == [e02, s2e01, t01])
-    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
-    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
-    #expect(rig.h.engine.sleepTimer.storiesStarted == 2)
+    // Left alone: nothing loaded over it, nothing adopted, and the run is over.
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.remote.adoptions.isEmpty)
+    #expect(rig.h.engine.current == nil)
+    #expect(rig.h.engine.sleepTimer.mode == .off)
   }
 
-  /// A queue with no tag we know (another sender's, or one that lost it) that holds the run's
-  /// stories is replaced by ours, built from the restored count, so it still has the stop.
-  @Test func relaunchingOntoAQueueWithNoTagStillSendsTheStop() async throws {
+  /// A queue with no tag we know (another sender's, or an older build's) is left alone too.
+  @Test func relaunchingOntoAQueueWithNoTagLeavesItAlone() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()
     _ = try await firstLaunch(2, store: store, clock: clock)
-    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    let marker = FakeResumeMarker()
+    marker.nonce = "ours-before"
+    let rig = try await Rig(resumeMarker: marker, bedtimeStore: store, bedtimeNow: { clock.date })
     await rig.send(resumed(rig, e02, 2, .playing(120), nonce: nil, url: e02CDN))
     await rig.h.engine.flush()
-    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
-    #expect(rig.h.engine.sleepTimer.mode == .stories(2))
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.h.engine.current == nil)
+    #expect(rig.h.engine.sleepTimer.mode == .off)
   }
 
   // MARK: Stale runs: a saved run never stops an unrelated session
@@ -432,7 +436,9 @@ import Testing
     let store = FakeBedtimeStore()
     let clock = HandClock()
     let (nonce, _) = try await firstLaunch(2, store: store, clock: clock)
-    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    let marker = FakeResumeMarker()
+    marker.nonce = nonce
+    let rig = try await Rig(resumeMarker: marker, bedtimeStore: store, bedtimeNow: { clock.date })
     await rig.h.scheduler.fireLast()
     await rig.send(resumed(rig, e02, 2, .playing(120), nonce: nonce, url: e02CDN))
     await rig.h.engine.flush()
@@ -453,7 +459,7 @@ import Testing
     #expect(rig.h.engine.sleepTimer.mode == .off)
     #expect(rig.h.engine.sleepTimer.pendingRun == nil)
     #expect(store.run == nil)
-    #expect(rig.remote.queues.last?.map(\.autoplay).allSatisfy { $0 } == true)
+    #expect(rig.remote.queues.isEmpty)  // not our queue: left alone
   }
 
   // MARK: The app relaunched mid-run, casting a play list
@@ -716,7 +722,9 @@ import Testing
     let clock = HandClock()
     let (nonce, _) = try await firstLaunch(2, store: store, clock: clock)
     clock.advance(hours: SleepTimer.savedRunLifetime / 3600 + 1)
-    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    let marker = FakeResumeMarker()
+    marker.nonce = nonce
+    let rig = try await Rig(resumeMarker: marker, bedtimeStore: store, bedtimeNow: { clock.date })
     #expect(rig.h.engine.sleepTimer.mode == .off)
     await rig.send(resumed(rig, e02, 2, .playing(120), nonce: nonce, url: e02CDN))
     await rig.h.engine.flush()

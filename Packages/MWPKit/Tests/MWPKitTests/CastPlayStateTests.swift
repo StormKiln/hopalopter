@@ -163,9 +163,12 @@ import Testing
   /// After a relaunch the app adopts what the speaker plays (Pause shows), and Pause, Play and
   /// Stop casting act on the speaker.
   @Test func relaunchAdoptsThePlayingSpeakerAndCanPauseAndStopIt() async throws {
-    let rig = try await Rig()
+    let marker = FakeResumeMarker()
+    marker.nonce = "our-queue"
+    let rig = try await Rig(resumeMarker: marker)
     let playing = ReceiverMedia(
-      url: e02CDN, status: .playing(120), item: RemoteItem(episodeId: e02, itemId: 2))
+      url: e02CDN, status: .playing(120),
+      item: RemoteItem(episodeId: e02, itemId: 2, nonce: "our-queue"))
     await rig.send(.started(deviceName: "Kitchen", receiver: playing, resumed: true))
     #expect(rig.h.engine.current?.id == e02)
     #expect(rig.h.engine.isPlaying)
@@ -189,9 +192,12 @@ import Testing
   /// A relaunch while the speaker sits paused on the next story after an end-of-story stop: the
   /// phone shows that story paused, and Play plays it on the speaker.
   @Test func relaunchAfterAnEndOfStoryStopPlaysTheNextStoryOnTheSpeaker() async throws {
-    let rig = try await Rig()
+    let marker = FakeResumeMarker()
+    marker.nonce = "our-queue"
+    let rig = try await Rig(resumeMarker: marker)
     let paused = ReceiverMedia(
-      url: e02CDN, status: .paused(0), item: RemoteItem(episodeId: e02, itemId: 2))
+      url: e02CDN, status: .paused(0),
+      item: RemoteItem(episodeId: e02, itemId: 2, nonce: "our-queue"))
     await rig.send(.started(deviceName: "Kitchen", receiver: paused, resumed: true))
     #expect(rig.h.engine.current?.id == e02)
     #expect(!rig.h.engine.isPlaying)

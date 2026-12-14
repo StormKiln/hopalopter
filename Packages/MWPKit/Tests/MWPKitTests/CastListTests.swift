@@ -236,9 +236,13 @@ import Testing
   /// A relaunch: a fresh app (same store and clock) whose resumed session is on `id`.
   func relaunched(
     _ store: FakeBedtimeStore, _ clock: HandClock, on id: String, _ itemId: Int, at url: URL,
-    nonce: String?, status: RemoteStatus = .playing(100)
+    nonce: String?, ourOldQueue: String? = nil, status: RemoteStatus = .playing(100)
   ) async throws -> Rig {
-    let rig = try await Rig(bedtimeStore: store, bedtimeNow: { clock.date })
+    // The tag of the queue the last launch sent is kept with the resume marker: `nonce` is ours
+    // unless the test says the queue the last launch sent was another (`ourOldQueue`).
+    let marker = FakeResumeMarker()
+    marker.nonce = ourOldQueue ?? nonce
+    let rig = try await Rig(resumeMarker: marker, bedtimeStore: store, bedtimeNow: { clock.date })
     let item = RemoteItem(episodeId: id, itemId: itemId, nonce: nonce)
     await rig.send(
       .started(
@@ -401,33 +405,33 @@ import Testing
     #expect(store.run?.endOfStory == nil)
   }
 
-  /// Another sender's queue (or one with no tag) on the story End of story was set on: the stop
-  /// is ours, so our list queue is sent in its place with the stop in it, as for After N stories.
-  @Test func relaunchingOntoAnotherSendersQueueLoadsTheListWithTheEndOfStoryStop() async throws {
+  /// Another sender's queue (or one with no tag) on the story End of story was set on: it is not
+  /// ours (not the tag this app sent), so nothing is adopted or loaded over it, and the run is over.
+  @Test func relaunchingOntoAnotherSendersQueueLeavesItAlone() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()
     _ = try await endOfStoryFirstLaunch(store: store, clock: clock)
 
     let rig = try await relaunched(
-      store, clock, on: t01, 1, at: t01CDN, nonce: "someone-else")
+      store, clock, on: t01, 1, at: t01CDN, nonce: "someone-else", ourOldQueue: "ours-before")
+    // Not our queue: left alone (nothing adopted, nothing loaded over it), and the run is over.
     #expect(rig.remote.adoptions.isEmpty)
-    #expect(rig.remote.queues.count == 1)
-    #expect(rig.remote.queues.last?.map(\.episodeId) == [t01, e02, e01])
-    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
-    #expect(rig.h.engine.playList?.ids == [t01, e02, e01])
-    #expect(rig.h.engine.sleepTimer.mode == .endOfStory)
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.h.engine.current == nil)
+    #expect(rig.h.engine.sleepTimer.mode == .off)
   }
 
-  @Test func relaunchingOntoAQueueWithNoTagLoadsTheListWithTheEndOfStoryStop() async throws {
+  @Test func relaunchingOntoAQueueWithNoTagLeavesItAlone() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()
     _ = try await endOfStoryFirstLaunch(store: store, clock: clock)
 
-    let rig = try await relaunched(store, clock, on: t01, 1, at: t01CDN, nonce: nil)
+    let rig = try await relaunched(
+      store, clock, on: t01, 1, at: t01CDN, nonce: nil, ourOldQueue: "ours-before")
     #expect(rig.remote.adoptions.isEmpty)
-    #expect(rig.remote.queues.last?.map(\.episodeId) == [t01, e02, e01])
-    #expect(rig.remote.queues.last?.map(\.autoplay) == [true, false, true])
-    #expect(rig.h.engine.sleepTimer.mode == .endOfStory)
+    #expect(rig.remote.queues.isEmpty)
+    #expect(rig.h.engine.current == nil)
+    #expect(rig.h.engine.sleepTimer.mode == .off)
   }
 
   @Test func relaunchingAfterTheListWasLeftGivesLibraryOrder() async throws {
@@ -485,10 +489,11 @@ import Testing
     let store = FakeBedtimeStore()
     let clock = HandClock()
     _ = try await listFirstLaunch([t01, e02, e01], store: store, clock: clock)
-    let rig = try await relaunched(store, clock, on: t01, 1, at: t01CDN, nonce: "someone-else")
+    let rig = try await relaunched(
+      store, clock, on: t01, 1, at: t01CDN, nonce: "someone-else", ourOldQueue: "ours-before")
     #expect(rig.h.engine.playList == nil)
     #expect(rig.remote.adoptions.isEmpty)
-    #expect(rig.remote.queues.last?.map(\.episodeId) == [t01])
+    #expect(rig.remote.queues.isEmpty)  // left alone
     #expect(store.run == nil)
   }
 

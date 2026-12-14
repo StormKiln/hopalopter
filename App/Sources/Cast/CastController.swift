@@ -10,6 +10,7 @@ import os
   private let model: CastSessionModel
   private let volume: CastVolumeModel
   private let bridge: GoogleCastBridge
+  private let sightings = CastSightings()
   /// Domains, codes and reasons only (never URLs or names): to tell on a device which way a
   /// session was lost (#101).
   private let log = Logger(subsystem: "MagicWoods", category: "cast")
@@ -32,6 +33,10 @@ import os
     // change of the phone's output volume (`PhoneVolumeObserver`) and shows the speaker's
     // volume popup (`CastVolumeHUD`) beside the system's own volume bar.
     options.physicalVolumeButtonsWillControlDeviceVolume = false
+    // Joining a speaker again after the connection broke must find our running receiver
+    // application and join it, never relaunch it (that would drop what it plays). This is the
+    // SDK's default; stated here because the wake relies on it.
+    options.launchOptions = GCKLaunchOptions(relaunchIfRunning: false)
     GCKCastContext.setSharedInstanceWith(options)
     GCKCastContext.sharedInstance().useDefaultExpandedMediaControls = false
   }
@@ -52,20 +57,31 @@ import os
       _ = sessions?.currentCastSession?.setDeviceMuted(muted)
     }
     bridge.onUnclaimedMedia = { [weak model] media in _ = model?.send(.receiverReported(media)) }
+    // What our own application shows on the speaker (its status text) while our session is
+    // connected: a lost speaker is joined again on its own only when it shows the same.
+    sightings.connectedDeviceID = { [weak sessions] in
+      guard let sessions, sessions.hasConnectedCastSession() else { return nil }
+      return sessions.currentCastSession?.device.uniqueID
+    }
+    sightings.onConnectedStatusText = { [weak model] text in model?.recordSpeakerStatusText(text) }
+    sightings.start()  // listens only: discovery starts once a session exists or existed
     sessions.add(self)
     // A session the SDK already holds at launch (resumed after a relaunch).
     if let session = sessions.currentCastSession, sessions.hasConnectedCastSession() {
       started(
         session.remoteMediaClient, deviceName: session.device.friendlyName,
-        deviceID: session.device.uniqueID, resumed: true)
+        deviceID: session.device.uniqueID, deviceStatusText: session.device.statusText,
+        resumed: true)
       volumeStarted(session)
     }
   }
 
-  /// Ends the current Cast session (after a failed handover). This is `endSessionAndStopCasting:NO`:
-  /// the receiver stops anyway when this phone is its only sender (the SDK: "If only one sender
-  /// device is connected, the receiver app stops casting the media and ignores the stopCasting
-  /// value"); with other senders connected it keeps playing for them.
+  /// Ends the current Cast session (after a failed handover, or when nothing plays on the
+  /// receiver). This is `endSessionAndStopCasting:NO`: the receiver stops anyway when this phone
+  /// is its only sender (the SDK: "If only one sender device is connected, the receiver app stops
+  /// casting the media and ignores the stopCasting value"); with other senders connected it keeps
+  /// playing for them. The model therefore never calls it while something plays there that
+  /// isn't ours.
   func endSession() {
     GCKCastContext.sharedInstance().sessionManager.endSession()
   }
@@ -73,15 +89,28 @@ import os
   /// Started or resumed: the bridge follows the client, and the model learns what the receiver
   /// has loaded (to adopt it after a suspension).
   private func started(
-    _ client: GCKRemoteMediaClient?, deviceName: String?, deviceID: String?, resumed: Bool
+    _ client: GCKRemoteMediaClient?, deviceName: String?, deviceID: String?,
+    deviceStatusText: String?, resumed: Bool
   ) {
     // A speaker joined again after the session was lost is taken over like a resumed one: the
     // queue we loaded is still on it.
     let resumed = resumed || model.isRejoining
+    sightings.ensureDiscovery()  // a session now exists: its speaker may have to be found again
     bridge.attach(client, resumed: resumed)
     // Only a resumed session can have a story of ours on the speaker; its status may still be
     // on the way.
-    if resumed { bridge.expectReceiverMedia() }
+    if resumed {
+      bridge.expectReceiverMedia()
+      // A new client holds no status yet; the receiver's answer is the first the app hears.
+      bridge.requestStatus()
+    }
+    // What our application shows on this speaker, if it says: recorded again when it changes.
+    let trimmed = deviceStatusText?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let shown = trimmed.flatMap { $0.isEmpty ? nil : $0 }
+    model.recordSpeakerStatusText(shown)
+    log.info(
+      "session started or resumed: status text known \(shown != nil, privacy: .public), resumed \(resumed, privacy: .public), receiver status known \(self.bridge.receiverMedia()?.status != nil, privacy: .public)"
+    )
     model.send(
       .started(
         deviceName: Self.displayName(deviceName), receiver: bridge.receiverMedia(),
@@ -147,9 +176,11 @@ extension CastController: GCKSessionManagerListener {
     nonisolated(unsafe) let client = session.remoteMediaClient
     let name = session.device.friendlyName
     let deviceID = session.device.uniqueID
+    let statusText = session.device.statusText
     nonisolated(unsafe) let session = session
     MainActor.assumeIsolated {
-      started(client, deviceName: name, deviceID: deviceID, resumed: false)
+      started(
+        client, deviceName: name, deviceID: deviceID, deviceStatusText: statusText, resumed: false)
       volumeStarted(session)
     }
   }
@@ -175,9 +206,11 @@ extension CastController: GCKSessionManagerListener {
     nonisolated(unsafe) let client = session.remoteMediaClient
     let name = session.device.friendlyName
     let deviceID = session.device.uniqueID
+    let statusText = session.device.statusText
     nonisolated(unsafe) let session = session
     MainActor.assumeIsolated {
-      started(client, deviceName: name, deviceID: deviceID, resumed: true)
+      started(
+        client, deviceName: name, deviceID: deviceID, deviceStatusText: statusText, resumed: true)
       volumeStarted(session)
     }
   }
@@ -245,6 +278,41 @@ extension CastController {
   func stopCasting() {
     GCKCastContext.sharedInstance().sessionManager.endSessionAndStopCasting(true)
   }
+
+  /// Leaves the session without asking the receiver to stop (`endSessionAndStopCasting:NO`): the
+  /// user's Stop casting while the session's media isn't ours. The SDK still stops the receiver
+  /// when this phone is its only sender; the app does not call this for anything but the user's
+  /// own word.
+  func disconnect() {
+    GCKCastContext.sharedInstance().sessionManager.endSession()
+  }
+
+  /// What discovery saw of the speaker `deviceID` (its `GCKDevice.uniqueID`), as of its last
+  /// callback; nil when it hasn't.
+  func sighting(deviceID: String) -> SpeakerSighting? { sightings.sighting(deviceID) }
+
+  /// Has discovery look again, so a sighting after this is a fresh one.
+  func rescanSpeakers() { sightings.rescan() }
+
+  /// The lost speaker's verdict is settled: the active scan is over.
+  func rescanFinished() { sightings.rescanFinished() }
+
+  /// Asks the receiver for its status, and treats the one it reports next as the session's first.
+  func refreshReceiver() {
+    bridge.expectReceiverMedia()
+    bridge.requestStatus()
+    // The session is followed again: its speaker's volume is too.
+    let sessions = GCKCastContext.sharedInstance().sessionManager
+    if let session = sessions.currentCastSession, sessions.hasConnectedCastSession() {
+      volumeStarted(session)
+    }
+  }
+
+  /// The session stays connected but the story is not on this speaker (its media isn't ours):
+  /// no volume slider or buttons for it.
+  func speakerLeft() { volume.sessionEnded() }
+
+  func receiverMedia() -> ReceiverMedia? { bridge.receiverMedia() }
 
   /// Starts a session with the discovered speaker `deviceID` (its `GCKDevice.uniqueID`). False
   /// when it isn't discovered (any more), or the SDK refused (a session still exists).

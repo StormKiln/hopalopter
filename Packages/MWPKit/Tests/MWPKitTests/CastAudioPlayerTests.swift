@@ -23,7 +23,57 @@ import Testing
   private(set) var seeks: [Double] = []
   var position: Double = 0
   var isPlaying = false
-  var currentItem: RemoteItem?
+  /// The SDK's cached status for the queue, as its client holds it: what the last pushed status
+  /// said (`report`), or what the receiver has done since without the app being told (`cache`).
+  /// Nothing while a load is in flight, or before the first status.
+  private var cached: (status: RemoteStatus, item: RemoteItem?)?
+  private var loading = false
+  /// The item the SDK is on ahead of the statuses delivered (it moves before they arrive).
+  var currentItemAhead: RemoteItem?
+  /// As the bridge: only a status of our own queue (its item carries the nonce of the latest
+  /// load) is the SDK's current one for it; another sender's, or an item with none, is not.
+  private var cachedIsOurs: Bool {
+    guard !loading, let nonce = nonces.last, let item = currentItemAhead ?? cached?.item else {
+      return false
+    }
+    return item.nonce == nonce
+  }
+  /// An item of the latest load's queue, as the receiver reports it.
+  func ours(_ episodeId: String? = nil, itemId: Int? = nil) -> RemoteItem {
+    RemoteItem(episodeId: episodeId, itemId: itemId, nonce: nonces.last)
+  }
+  var liveStatus: RemoteStatus? { cachedIsOurs ? cached?.status : nil }
+  var currentItem: RemoteItem? { cachedIsOurs ? (currentItemAhead ?? cached?.item) : nil }
+  /// What the client holds as a `ReceiverMedia`, as a resume's snapshot would be taken from it
+  /// (the bridge's `receiverMedia()`, which reads the raw status: whoever's it is); nil status on
+  /// a fresh client. `hasNoMedia`: the receiver is idle with nothing loaded.
+  var snapshot: ReceiverMedia {
+    ReceiverMedia(
+      url: nil, status: cached?.status, item: currentItemAhead ?? cached?.item,
+      hasNoMedia: receiverHasNoMedia)
+  }
+  /// The receiver reports itself idle with no media (our application, nothing loaded).
+  var receiverHasNoMedia = false
+  private(set) var statusRequests = 0
+  /// A request for the status is answered by pushing the cached one, as the SDK does (later,
+  /// never from inside the call); off: the answer never comes.
+  var answersStatusRequests = true
+  func requestStatus() {
+    statusRequests += 1
+    guard answersStatusRequests, cached != nil, !loading, cachedIsOurs else { return }
+    // The receiver's answer, as it is when it arrives (statuses pushed meanwhile are newer).
+    Task { @MainActor [weak self] in
+      guard let self, cachedIsOurs, let cached else { return }
+      onStatus?(max(loads.last?.itemToken ?? 0, adoptions.last ?? 0), cached.status, cached.item)
+    }
+  }
+  /// The receiver did something the app was not told about (the SDK's client holds it; no status
+  /// was pushed): its answer to a request, or a snapshot taken now, has it.
+  func cache(_ status: RemoteStatus, item: RemoteItem? = nil) {
+    cached = (status, item ?? cached?.item)
+  }
+  /// The client is new and has no status yet (a session resumed).
+  func forgetStatus() { cached = nil }
   var onStatus: (@MainActor (Int, RemoteStatus, RemoteItem?) -> Void)?
 
   private(set) var nonces: [String] = []
@@ -31,6 +81,8 @@ import Testing
   func loadQueue(
     items: [AudioQueueItem], startAt: Double, autoplay: Bool, itemToken: Int, nonce: String
   ) {
+    loading = true
+    cached = nil
     nonces.append(nonce)
     queues.append(items)
     guard let first = items.first else { return }
@@ -50,15 +102,23 @@ import Testing
   }
   func seek(to seconds: Double) { seeks.append(seconds) }
   private(set) var adoptions: [Int] = []
-  func adoptCurrentMedia(itemToken: Int) { adoptions.append(itemToken) }
+  func adoptCurrentMedia(itemToken: Int) {
+    adoptions.append(itemToken)
+    loading = false
+  }
 
   /// A status for the latest load or adoption (the bridge passes back its token), for the
   /// queue item `item` when given.
   func report(_ status: RemoteStatus, item: RemoteItem? = nil) {
+    loading = false
+    cached = (status, item ?? cached?.item)
     onStatus?(max(loads.last?.itemToken ?? 0, adoptions.last ?? 0), status, item)
   }
   /// A status that belongs to an earlier load.
-  func report(_ status: RemoteStatus, token: Int) { onStatus?(token, status, nil) }
+  func report(_ status: RemoteStatus, token: Int) {
+    loading = false
+    onStatus?(token, status, nil)
+  }
 }
 
 @MainActor final class ManualTicker: PollTicker {
