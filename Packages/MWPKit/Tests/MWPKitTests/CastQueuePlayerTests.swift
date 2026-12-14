@@ -197,7 +197,7 @@ import Testing
     // The SDK has moved to item 2 (position near 0), the status for it hasn't reached us.
     remote.isPlaying = true
     remote.position = 1
-    remote.currentItem = RemoteItem(episodeId: "e2")
+    remote.currentItemAhead = RemoteItem(episodeId: "e2")
     ticker.tick()
     #expect(log.events.isEmpty)
     #expect(player.currentTime == 840)

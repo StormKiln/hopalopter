@@ -121,18 +121,6 @@ this manual run on real hardware before each release that touches Cast or playba
       per listener after the next sync and story 3 has none; Now Playing shows story 3 at the
       speaker's place. **Story 1 with no listen, or any story with two, blocks the build.**
    Record the result. A failure here blocks the build.
-8b. **Wake shows the speaker's real state (#149). Required before every TestFlight build.** Cast and
-   play a story. Lock the phone for **five minutes or more**. While it is locked, use the speaker's
-   own controls (or another phone) to pause it for a moment and play it again, or leave it playing.
-   Wake the phone and open Magic Woods.
-   - Within a second or two the mini player, Now Playing, the lock screen and CarPlay all show
-     what the speaker is doing: **Pause while it plays, Play while it is paused**. Never Play over
-     a speaker that plays. Nothing reloads on the speaker and the place doesn't jump back.
-   - Tap Pause: the speaker pauses. Tap Play: it plays again.
-   - Repeat with the speaker paused from its own controls during the lock: the phone shows Play.
-   - In Console (subsystem `MagicWoods`, category `cast`), "session suspended" / "session ended"
-     lines say whether the SDK resumed the session (the status is then read again as it resumes) or
-     gave it up (then Now Playing says "Lost connection to <device>." and 8a applies).
 8a. **Skip after a long lock (#101). Required before every TestFlight build.** Cast, play a story
    and lock the phone for **10 minutes or more** (long enough for iOS to suspend the app and
    drop its connection to the speaker). Wake the phone, open Magic Woods and, without waiting,
@@ -157,8 +145,9 @@ this manual run on real hardware before each release that touches Cast or playba
      "session suspended, reason N", "session ended with an error: domain … code N" and
      "session ended: … lost true/false". They say which path the SDK took.
    - Repeat with the speaker's power cut during the lock, and switch it back on after waking:
-     the app says "Couldn't reach <device>. It may still be playing." (or "Lost connection to
-     <device>." before any tap), the next story then plays on the phone, and the Cast tile is
+     the app says "Couldn't reach <device>. It may still be playing." (the app now joins a lost
+     speaker again by itself when it comes to the front, see 8c; "Lost connection to <device>."
+     shows until it has), the next story then plays on the phone, and the Cast tile is
      not filled in. Note which of the two outcomes you got and how long the wake took.
    - Repeat once with the app force-quit during the lock: after relaunch, tap a story at once.
      It must not play on the phone and then jump: it waits for the resumed session, then plays
@@ -166,12 +155,14 @@ this manual run on real hardware before each release that touches Cast or playba
      shows. (If the SDK finds no session to resume, it plays on the phone after about 5 s.) With
      an N-stories timer set before the kill, the run must still be there afterwards (unless
      the speaker had already stopped at its stop).
-   - A night's lock: lock the phone for more than 10 minutes with the speaker playing, wake it
-     and tap Next. If the connection was lost while the phone was away that long, nothing is
-     cast to the speaker (no "Lost connection" notice); the story plays on the phone.
+   - A night's lock: lock the phone for more than 10 minutes with the speaker playing and wake
+     it: the time away makes no difference (8c). The app shows the speaker still casting where it
+     is; only a speaker that stopped, or runs someone else's media, ends with the story here,
+     paused, and a notice.
    - Not a loss: while casting, stop the speaker from another phone or the Google Home app, or
-     cast something else to it, then unlock and tap Next: the story plays on the phone and
-     nothing is cast to the speaker. A night later (the speaker idle), the same.
+     cast something else to it, then unlock: Now Playing says "<device> stopped. The story is paused
+     here." Tap Next: the story plays on the phone and nothing is cast to the speaker. A night
+     later (the speaker idle), the same.
 8b. **Device A/B: `suspendSessionsWhenBackgrounded` (not changed by #101).** The app sets it to
    NO (`CastController.setUpContext`), which the SDK documents as right only for an app that
    can hold network connections in the background. This app can't while casting (its audio
@@ -196,6 +187,39 @@ this manual run on real hardware before each release that touches Cast or playba
    4. For each: the volume buttons and the speaker's volume popup after a wake.
    Record which setting loses the session less often and which keeps lock-screen and CarPlay
    control working; change the setting only if YES is better on both.
+8c. **Wake shows that it is still casting, and where (#149). Required before every TestFlight build.**
+   Like any media app: switching back to Magic Woods shows the speaker still playing, whatever
+   the time away. Run each case with a story playing on the speaker.
+   1. **Short lock.** Cast, play, lock the phone for 30 seconds, wake it and open the app. Within
+      a second or two Now Playing, the mini player, the lock screen and CarPlay show **Pause**,
+      "Playing on <device>" and the speaker's place. Nothing reloads on the speaker and the place
+      doesn't jump back.
+   2. **Long lock.** Repeat with the phone locked for **20 minutes or more** (and once with the
+      app swiped to the background instead of locked). The result is the same: still "Playing on
+      <device>" with the speaker's place, Pause showing. For a moment it may say "Reconnecting to
+      <device>…" (the SDK resuming, or the app joining the speaker again); it must never show Play
+      over a speaker that is playing our story.
+   3. **Controls after the wake.** Tap Pause: the speaker pauses. Tap Play: it plays again. Skip
+      15 s: the speaker follows.
+   4. **Speaker changed while away.** Pause the speaker from its own controls (or another phone)
+      during the lock, wake the phone: the phone shows **Play**, at the speaker's place; Play plays
+      it there with no new load. Repeat with the speaker paused before the lock and played from its
+      own controls during it: the phone shows Pause.
+   5. **Speaker no longer ours.** During the lock, cast something else to the speaker from another
+      phone (or YouTube), then wake the phone: the story is here, paused, the Cast line is gone,
+      and Now Playing says "<device> stopped. The story is paused here." The other phone's media
+      is not paused, replaced or loaded over. Repeat with "Hey Google, stop" during the lock, and
+      with the speaker's power cut and back on (the app may say "Couldn't reach <device>. It may
+      still be playing." if it can't find it again within a few seconds). Never silent: a notice
+      always says why.
+   6. In Console (subsystems `MagicWoods` and `MWPKit`, category `cast`) note which path ran:
+      "session suspended" / "session ended: … lost true/false", "joining the lost speaker again"
+      and its result, "resumed: following the speaker's own queue" or "speaker not followed:
+      <reason>". Record them with the result: they tell which way the SDK went after the lock.
+   **Unknown without a device:** whether starting a session with a speaker whose receiver
+   application is still running joins it without relaunching (`relaunchIfRunning` is off), and
+   whether a speaker running someone else's application is replaced by our join before the app
+   finds out it isn't ours (case 5). A failure of either blocks the build.
 9. **Relaunch while casting.** Cast with a listener selected, then force-quit the app while a
    story plays on the speaker, and reopen it. The SDK resumes the session. Within a few
    seconds Now Playing shows "Playing on …" with the story the speaker is on (not an empty

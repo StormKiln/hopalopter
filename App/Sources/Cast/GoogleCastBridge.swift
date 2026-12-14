@@ -204,7 +204,7 @@ import os
   }
 
   var liveStatus: RemoteStatus? {
-    guard let client, let status = client.mediaStatus, isCurrent(status) else { return nil }
+    guard let client, let status = client.mediaStatus, isOurs(status) else { return nil }
     return RemoteStatusMapping.status(
       state: Self.playerState(status.playerState), idleReason: Self.idleReason(status.idleReason),
       position: client.approximateStreamPosition(), queueContinues: Self.queueContinues(status))
@@ -232,11 +232,17 @@ import os
   }
 
   var currentItem: RemoteItem? {
-    guard let status = client?.mediaStatus, isCurrent(status) else { return nil }
+    guard let status = client?.mediaStatus, isOurs(status) else { return nil }
     return Self.remoteItem(status)
   }
 
   // MARK: Statuses
+
+  /// The status is about our queue: its session is the one accepted and its item carries our
+  /// nonce (another sender's queue of the same stories, or an item with none, is not ours).
+  private func isOurs(_ status: GCKMediaStatus) -> Bool {
+    isCurrent(status) && gate.carriesOurNonce(Self.remoteItem(status).nonce)
+  }
 
   private func isCurrent(_ status: GCKMediaStatus?) -> Bool {
     guard let status else { return false }

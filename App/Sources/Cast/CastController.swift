@@ -32,6 +32,10 @@ import os
     // change of the phone's output volume (`PhoneVolumeObserver`) and shows the speaker's
     // volume popup (`CastVolumeHUD`) beside the system's own volume bar.
     options.physicalVolumeButtonsWillControlDeviceVolume = false
+    // Joining a speaker again after the connection broke must find our running receiver
+    // application and join it, never relaunch it (that would drop what it plays). This is the
+    // SDK's default; stated here because the wake relies on it.
+    options.launchOptions = GCKLaunchOptions(relaunchIfRunning: false)
     GCKCastContext.setSharedInstanceWith(options)
     GCKCastContext.sharedInstance().useDefaultExpandedMediaControls = false
   }
@@ -81,7 +85,14 @@ import os
     bridge.attach(client, resumed: resumed)
     // Only a resumed session can have a story of ours on the speaker; its status may still be
     // on the way.
-    if resumed { bridge.expectReceiverMedia() }
+    if resumed {
+      bridge.expectReceiverMedia()
+      // A new client holds no status yet; the receiver's answer is the first the app hears.
+      bridge.requestStatus()
+    }
+    log.info(
+      "session started or resumed: resumed \(resumed, privacy: .public), receiver status known \(self.bridge.receiverMedia()?.status != nil, privacy: .public)"
+    )
     model.send(
       .started(
         deviceName: Self.displayName(deviceName), receiver: bridge.receiverMedia(),
@@ -248,6 +259,13 @@ extension CastController {
 
   /// Starts a session with the discovered speaker `deviceID` (its `GCKDevice.uniqueID`). False
   /// when it isn't discovered (any more), or the SDK refused (a session still exists).
+  /// Whether the SDK last saw the discovered speaker `deviceID` idle: no receiver application
+  /// runs on it, so there is nothing of ours to join (starting a session would launch one).
+  func speakerIsIdle(deviceID: String) -> Bool {
+    let device = GCKCastContext.sharedInstance().discoveryManager.device(withUniqueID: deviceID)
+    return device?.status == .idle
+  }
+
   func startSession(deviceID: String) -> Bool {
     let context = GCKCastContext.sharedInstance()
     guard let device = context.discoveryManager.device(withUniqueID: deviceID) else {

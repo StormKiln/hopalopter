@@ -6,29 +6,32 @@ import Testing
 /// #149: the phone is locked while casting and woken later; the speaker is still playing but the
 /// app showed only Play, in every view. The play state every view shows is the engine's
 /// (`PlaybackEngine.isPlaying`), and while casting it only follows what the receiver reports. These
-/// pin that after a wake it is read from the receiver's own media status again, whatever the
-/// statuses pushed to the app before it were. The real `CastAudioPlayer` runs against
-/// `FakeRemoteMedia`, as the SDK bridge would drive it.
+/// pin that after a wake or a resume it is read from the receiver again, whatever the statuses
+/// pushed to the app before it were. The real `CastAudioPlayer` runs against `FakeRemoteMedia`,
+/// which holds the SDK client's cached status as the SDK does (the app is told of a change only
+/// when a status is pushed) and answers a request for the status by pushing it later.
 @Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct CastResumeStateTests {
   typealias Rig = CastSessionModelTests.Rig
   let e01 = "legends-s1-e01"
+  let e02 = "legends-s1-e02"
+  let living = "living-room-id"
 
   /// Casting e01, playing at 410.
   func casting() async throws -> Rig {
     let rig = try await Rig()
     await rig.playLocally(at: 300)
-    await rig.send(.started(deviceName: "Living Room"))
+    await rig.send(.started(deviceName: "Living Room", deviceID: living))
     await rig.report(.playing(410), item: rig.own(e01, 1))
     #expect(rig.h.engine.isPlaying)
     return rig
   }
 
-  /// The app is in front again; waits until the model and the engine have handled whatever that
-  /// asked for (events run in the order they were sent, so a no-op sent after it is behind it).
-  func comeToTheFront(_ rig: Rig) async {
-    rig.model.noteAppForegrounded()
-    await rig.send(.receiverWaitElapsed)
-    await rig.h.engine.flush()
+  /// Lets what the SDK pushes later (the answer to a request) and the engine's queue run.
+  func settle(_ rig: Rig) async {
+    for _ in 0..<3 {
+      for _ in 0..<5 { await Task.yield() }
+      await rig.h.engine.flush()
+    }
   }
 
   /// The speaker is paused from its own controls: the app hears it.
@@ -37,142 +40,98 @@ import Testing
     #expect(!rig.h.engine.isPlaying)
   }
 
-  // MARK: The session resumes with a status that is out of date
+  /// The SDK drops the session and resumes it with a new client that knows nothing yet.
+  func suspendAndResume(
+    _ rig: Rig, receiver: ReceiverMedia?, resumed: Bool = true
+  ) async {
+    await rig.send(.suspended)
+    await rig.send(.starting)
+    await rig.send(
+      .started(deviceName: "Living Room", receiver: receiver, resumed: resumed, deviceID: living))
+    await settle(rig)
+  }
 
-  /// What the SDK's client held when the session resumed was the paused state from before the
-  /// lock; the speaker has been playing again since (someone used its own controls). No status
-  /// follows, since the receiver only reports changes.
-  @Test func aResumeWithAnOutOfDateStatusFollowsWhatTheSpeakerReportsNow() async throws {
+  // MARK: The session resumes
+
+  /// The new client has no status yet; the receiver's answer is the first the app hears, and it
+  /// is playing (nothing reloaded, the place is the receiver's).
+  @Test func aResumeWithNoStatusYetFollowsTheSpeakerWhenItAnswers() async throws {
     let rig = try await casting()
     await pausedOnTheSpeaker(rig)
     await rig.send(.suspended)
-    rig.remote.liveStatus = .playing(500)
-    rig.remote.currentItem = rig.own(e01, 1)
+    rig.remote.forgetStatus()
+    await rig.send(.starting)
+    await rig.send(
+      .started(deviceName: "Living Room", receiver: rig.remote.snapshot, resumed: true))
+    #expect(rig.model.state == .connected(deviceName: "Living Room"))
+    #expect(rig.remote.loads.count == 1)  // waits for the receiver rather than reload
 
-    let stale = ReceiverMedia(url: nil, status: .paused(420), item: rig.own(e01, 1))
-    await rig.send(.started(deviceName: "Living Room", receiver: stale, resumed: true))
-    await rig.h.engine.flush()
+    rig.remote.cache(.playing(500), item: rig.own(e01, 1))
+    await rig.send(
+      .receiverReported(
+        ReceiverMedia(url: nil, status: .playing(500), item: rig.own(e01, 1))))
+    await settle(rig)
 
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.position == 500)
+    #expect(rig.remote.loads.count == 1)
+    #expect(rig.model.notice == nil)
+  }
+
+  /// The client resumed holding the status from before the drop (paused); the speaker has been
+  /// playing again since, and no status was pushed. The snapshot is what the client holds, and
+  /// the receiver is asked again.
+  @Test func aResumeWithAnOutOfDateStatusFollowsWhatTheSpeakerSaysWhenAsked() async throws {
+    let rig = try await casting()
+    await pausedOnTheSpeaker(rig)
+    await rig.send(.suspended)
+    let stale = rig.remote.snapshot  // what the client holds when the session resumes
+    #expect(stale.status == .paused(420))
+    // The receiver plays again; the client learns it only from the answer it is asked for.
+    rig.remote.cache(.playing(500), item: rig.own(e01, 1))
+    rig.remote.answersStatusRequests = true
+    await rig.send(.starting)
+    await rig.send(
+      .started(deviceName: "Living Room", receiver: stale, resumed: true), clientHoldsIt: false)
+    await settle(rig)
+
+    #expect(rig.remote.statusRequests >= 1)
     #expect(rig.h.engine.isPlaying)
     #expect(rig.h.engine.position == 500)
     #expect(rig.remote.loads.count == 1)  // adopted, never reloaded
   }
 
-  /// The other way round: the app thinks it plays, the speaker was paused during the lock.
   @Test func aResumeWithAnOutOfDatePlayingStatusFollowsAPausedSpeaker() async throws {
     let rig = try await casting()
     await rig.send(.suspended)
-    rig.remote.liveStatus = .paused(450)
-    rig.remote.currentItem = rig.own(e01, 1)
-
-    let stale = ReceiverMedia(url: nil, status: .playing(410), item: rig.own(e01, 1))
-    await rig.send(.started(deviceName: "Living Room", receiver: stale, resumed: true))
-    await rig.h.engine.flush()
+    let stale = rig.remote.snapshot
+    #expect(stale.status == .playing(410))
+    rig.remote.cache(.paused(450), item: rig.own(e01, 1))
+    await rig.send(.starting)
+    await rig.send(
+      .started(deviceName: "Living Room", receiver: stale, resumed: true), clientHoldsIt: false)
+    await settle(rig)
 
     #expect(!rig.h.engine.isPlaying)
+    #expect(rig.h.engine.position == 450)  // told once: a paused speaker ticks no more
   }
 
-  // MARK: The app comes to the front
-
-  /// The statuses pushed while the app was away never reached it (the SDK's client held them, or
-  /// they were dropped as from before the wake): Play showed over a speaker that plays. Coming to
-  /// the front asks the receiver and follows its answer, and Pause then pauses it.
-  @Test func comingToTheFrontShowsPauseOverAPlayingSpeaker() async throws {
+  /// Ordinary resume: the snapshot is right, nothing changes and nothing flickers.
+  @Test func aResumeWithACurrentStatusKeepsPlaying() async throws {
     let rig = try await casting()
-    await pausedOnTheSpeaker(rig)
-    rig.model.noteAppBackgrounded()
-    rig.remote.liveStatus = .playing(900)  // played again on the speaker meanwhile
-    rig.remote.currentItem = rig.own(e01, 1)
-
-    await comeToTheFront(rig)
-
-    #expect(rig.remote.statusRequests == 1)
+    await suspendAndResume(rig, receiver: rig.remote.snapshot)
     #expect(rig.h.engine.isPlaying)
-    #expect(rig.h.engine.position == 900)
-
+    #expect(rig.remote.loads.count == 1)
     let pauses = rig.remote.pauseCount
-    await rig.h.engine.togglePlayPause()
+    await rig.h.engine.togglePlayPause()  // Pause pauses the speaker
     #expect(!rig.h.engine.isPlaying)
     #expect(rig.remote.pauseCount == pauses + 1)
   }
 
-  @Test func comingToTheFrontShowsPlayOverAPausedSpeaker() async throws {
-    let rig = try await casting()
-    rig.model.noteAppBackgrounded()
-    rig.remote.liveStatus = .paused(600)
-    rig.remote.currentItem = rig.own(e01, 1)
+  // MARK: The app comes to the front on a live session
 
-    await comeToTheFront(rig)
-
-    #expect(!rig.h.engine.isPlaying)
-    let plays = rig.remote.playCount
-    await rig.h.engine.togglePlayPause()  // Play plays it on the speaker, no new load
-    #expect(rig.h.engine.isPlaying)
-    #expect(rig.remote.playCount == plays + 1)
-    #expect(rig.remote.loads.count == 1)
-  }
-
-  /// A reconnecting session says nothing about the speaker yet: the resume adopts its status.
-  @Test func comingToTheFrontWhileReconnectingAsksNothing() async throws {
-    let rig = try await casting()
-    rig.model.noteAppBackgrounded()
-    await rig.send(.suspended)
-    rig.remote.liveStatus = .paused(600)
-
-    await comeToTheFront(rig)
-
-    #expect(rig.remote.statusRequests == 0)
-    #expect(rig.h.engine.isPlaying)  // unchanged until the session resumes
-  }
-
-  @Test func comingToTheFrontWithNothingCastingAsksNothing() async throws {
-    let rig = try await Rig()
-    await rig.playLocally(at: 300)
-    await comeToTheFront(rig)
-    #expect(rig.remote.statusRequests == 0)
-    #expect(rig.h.engine.isPlaying)
-  }
-
-  /// A receiver with nothing to say (no status yet, idle) leaves the phone as it was.
-  @Test func comingToTheFrontWithNoStatusLeavesTheStateAlone() async throws {
-    let rig = try await casting()
-    rig.remote.liveStatus = nil
-    await comeToTheFront(rig)
-    #expect(rig.remote.statusRequests == 1)
-    #expect(rig.h.engine.isPlaying)
-  }
-
-  /// The receiver is on a later story of our queue than the phone knows: the same catch-up as a
-  /// pushed status does (the story it finished is credited once).
-  @Test func comingToTheFrontFollowsTheSpeakerOntoTheNextStory() async throws {
-    let rig = try await casting()
-    rig.model.noteAppBackgrounded()
-    rig.remote.liveStatus = .playing(30)
-    rig.remote.currentItem = rig.own("legends-s1-e02", 2)
-
-    await comeToTheFront(rig)
-
-    #expect(rig.h.engine.current?.id == "legends-s1-e02")
-    #expect(rig.h.engine.isPlaying)
-  }
-
-  // MARK: A command's own answer still wins
-
-  /// Pause was just pressed on the phone and the SDK's status is still the playing one from before
-  /// it: that is not the speaker playing again.
-  @Test func aStatusFromBeforeOurOwnPauseDoesNotUndoIt() async throws {
-    let rig = try await casting()
-    await rig.h.engine.pause()
-    #expect(!rig.h.engine.isPlaying)
-    rig.remote.liveStatus = .playing(411)  // the SDK has not heard the pause's result yet
-    rig.remote.currentItem = rig.own(e01, 1)
-
-    await comeToTheFront(rig)
-    #expect(!rig.h.engine.isPlaying)
-  }
-
-  // MARK: Every state the phone and the speaker can disagree in
-
+  /// Whatever the receiver did while the app was away unheard, the phone shows it after the
+  /// wake, for each combination of what the phone thinks and what the speaker does.
   @Test(arguments: [true, false], [true, false])
   func afterAWakeThePhoneShowsWhatTheSpeakerDoes(phonePlays: Bool, speakerPlays: Bool)
     async throws
@@ -180,12 +139,150 @@ import Testing
     let rig = try await casting()
     if !phonePlays { await pausedOnTheSpeaker(rig) }
     rig.model.noteAppBackgrounded()
-    rig.remote.liveStatus = speakerPlays ? .playing(700) : .paused(700)
-    rig.remote.currentItem = rig.own(e01, 1)
+    rig.remote.cache(speakerPlays ? .playing(700) : .paused(700), item: rig.own(e01, 1))
 
-    await comeToTheFront(rig)
+    rig.model.noteAppForegrounded()
+    await settle(rig)
 
+    #expect(rig.remote.statusRequests == 1)
     #expect(rig.h.engine.isPlaying == speakerPlays)
+    #expect(rig.h.engine.position == 700)
+    #expect(rig.remote.loads.count == 1)
+  }
+
+  @Test func pauseAfterAWakePausesThePlayingSpeaker() async throws {
+    let rig = try await casting()
+    await pausedOnTheSpeaker(rig)
+    rig.remote.cache(.playing(900), item: rig.own(e01, 1))
+    rig.model.noteAppForegrounded()
+    await settle(rig)
+    #expect(rig.h.engine.isPlaying)
+
+    let pauses = rig.remote.pauseCount
+    await rig.h.engine.togglePlayPause()
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.remote.pauseCount == pauses + 1)
+  }
+
+  @Test func playAfterAWakePlaysThePausedSpeakerWithoutLoading() async throws {
+    let rig = try await casting()
+    rig.remote.cache(.paused(600), item: rig.own(e01, 1))
+    rig.model.noteAppForegrounded()
+    await settle(rig)
+    #expect(!rig.h.engine.isPlaying)
+
+    let plays = rig.remote.playCount
+    await rig.h.engine.togglePlayPause()
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.remote.playCount == plays + 1)
+    #expect(rig.remote.loads.count == 1)
+  }
+
+  /// The reviewer's race: Pause was tapped, queued in the engine, and the app came to the front
+  /// before it ran, while the SDK still held the playing status. The receiver then reports the
+  /// pause. The phone ends paused, never flipped back to playing by the wake's read.
+  @Test func aPauseQueuedAsTheAppComesToTheFrontIsNotUndone() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    let pause = Task { @MainActor in await rig.h.engine.pause() }
+    rig.model.noteAppForegrounded()
+    await pause.value
+    await settle(rig)
+    await rig.report(.paused(412), item: rig.own(e01, 1))
+    await settle(rig)
+    #expect(!rig.h.engine.isPlaying)
+
+    // The same with Play queued over a paused speaker.
+    let other = try await casting()
+    await pausedOnTheSpeaker(other)
+    other.model.noteAppBackgrounded()
+    let play = Task { @MainActor in await other.h.engine.resume() }
+    other.model.noteAppForegrounded()
+    await play.value
+    await settle(other)
+    await other.report(.playing(430), item: other.own(e01, 1))
+    await settle(other)
+    #expect(other.h.engine.isPlaying)
+  }
+
+  /// A reconnecting session says nothing yet: the SDK's resume reads the receiver.
+  @Test func comingToTheFrontWhileReconnectingAsksNothing() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await rig.send(.suspended)
+    rig.remote.cache(.paused(600), item: rig.own(e01, 1))
+
+    rig.model.noteAppForegrounded()
+    await settle(rig)
+
+    #expect(rig.remote.statusRequests == 0)
+    #expect(rig.h.engine.isPlaying)  // unchanged until the session resumes
+    #expect(rig.model.statusLine == "Reconnecting to Living Room…")
+
+    // It resumes: the receiver's state is what the phone shows.
+    await rig.send(.starting)
+    await rig.send(
+      .started(
+        deviceName: "Living Room", receiver: rig.remote.snapshot, resumed: true, deviceID: living))
+    await settle(rig)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.model.statusLine == "Playing on Living Room")
+  }
+
+  @Test func comingToTheFrontWithNothingCastingAsksNothing() async throws {
+    let rig = try await Rig()
+    await rig.playLocally(at: 300)
+    rig.model.noteAppForegrounded()
+    await settle(rig)
+    #expect(rig.remote.statusRequests == 0)
+    #expect(rig.h.engine.isPlaying)
+  }
+
+  /// The SDK holds no status (a new client): the phone stays as it was and the receiver is asked.
+  @Test func comingToTheFrontWithNoStatusLeavesTheStateAlone() async throws {
+    let rig = try await casting()
+    rig.remote.forgetStatus()
+    rig.model.noteAppForegrounded()
+    await settle(rig)
+    #expect(rig.remote.statusRequests == 1)
+    #expect(rig.h.engine.isPlaying)
+  }
+
+  /// A status of another queue (another sender's) is not ours to follow.
+  @Test func aStatusOfAnotherQueueIsNotFollowedAtAWake() async throws {
+    let rig = try await casting()
+    // The bridge gives no live status for a queue that isn't ours: nil, as on a fresh client.
+    rig.remote.forgetStatus()
+    rig.model.noteAppForegrounded()
+    await settle(rig)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.current?.id == e01)
+  }
+
+  /// The receiver is on a later story of our queue than the phone knows.
+  @Test func comingToTheFrontFollowsTheSpeakerOntoTheNextStory() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    rig.remote.cache(.playing(30), item: rig.own(e02, 2))
+
+    rig.model.noteAppForegrounded()
+    await settle(rig)
+
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.remote.loads.count == 1)
+  }
+
+  /// The SDK's status can be the one from before a command of ours reached the receiver.
+  @Test func aStatusFromBeforeOurOwnPauseDoesNotUndoIt() async throws {
+    let rig = try await casting()
+    await rig.h.engine.pause()
+    #expect(!rig.h.engine.isPlaying)
+    rig.remote.cache(.playing(411), item: rig.own(e01, 1))  // the SDK has not heard the result
+
+    rig.model.noteAppForegrounded()
+    await settle(rig)
+    #expect(!rig.h.engine.isPlaying)
   }
 }
 
@@ -205,34 +302,37 @@ import Testing
     return (player, remote, log)
   }
 
-  @Test func tellsTheEngineTheReceiversStateEvenWhenThePlayerThoughtItAlreadyHadIt() async throws {
+  @Test func followsTheReceiversChangesAndTellsOnlyChanges() async throws {
     let (player, remote, log) = try await loaded()
     player.play()
     remote.report(.playing(5))
     log.events = []  // the engine was told; it has since lost the state
 
-    remote.liveStatus = .playing(60)
+    remote.cache(.playing(60))
     player.resync()
     #expect(remote.statusRequests == 1)
-    #expect(log.events.contains(.playState(true)))
     #expect(log.events.contains(.time(60)))
+    // The player already told the engine it plays: only a change is passed on (a Pause queued
+    // in the engine behind this call must not be undone by it).
+    #expect(!log.events.contains(.playState(true)))
 
     log.events = []
-    remote.liveStatus = .paused(61)
+    remote.cache(.paused(61))
     player.resync()
     #expect(log.events.contains(.playState(false)))
+    #expect(log.events.contains(.time(61)))
   }
 
   @Test func doesNothingWhileFrozenOrBeforeALoad() async throws {
     let remote = FakeRemoteMedia()
     let player = CastAudioPlayer(remote: remote, ticker: ManualTicker())
-    remote.liveStatus = .playing(60)
+    remote.cache(.playing(60))
     player.resync()
     #expect(remote.statusRequests == 0)
 
     let (frozen, frozenRemote, log) = try await loaded()
     frozen.freeze()
-    frozenRemote.liveStatus = .playing(60)
+    frozenRemote.cache(.playing(60))
     frozen.resync()
     #expect(frozenRemote.statusRequests == 0)
     #expect(log.events.isEmpty)
@@ -243,14 +343,14 @@ import Testing
     let (player, remote, log) = try await loaded()
     player.play()
     log.events = []
-    remote.liveStatus = .paused(0)  // from before the play
+    remote.cache(.paused(0))  // from before the play
     player.resync()
     #expect(!log.events.contains(.playState(false)))
 
     remote.report(.playing(1))  // the receiver confirms
     log.events = []
     player.pause()
-    remote.liveStatus = .playing(2)  // from before the pause
+    remote.cache(.playing(2))  // from before the pause
     player.resync()
     #expect(!log.events.contains(.playState(true)))
   }
@@ -260,7 +360,7 @@ import Testing
   @Test func anEndedOrFailedOrBufferingSnapshotIsLeftToThePushedStatuses() async throws {
     let (player, remote, log) = try await loaded()
     for status in [RemoteStatus.ended, .failed("boom"), .buffering, .itemFinished] {
-      remote.liveStatus = status
+      remote.cache(status)
       player.resync()
     }
     #expect(remote.statusRequests == 4)  // it still asked: the answer is pushed
@@ -269,7 +369,7 @@ import Testing
 
   @Test func noStatusFromTheSDKStillAsksTheReceiver() async throws {
     let (player, remote, log) = try await loaded()
-    remote.liveStatus = nil
+    remote.forgetStatus()
     player.resync()
     #expect(remote.statusRequests == 1)
     #expect(log.events.isEmpty)

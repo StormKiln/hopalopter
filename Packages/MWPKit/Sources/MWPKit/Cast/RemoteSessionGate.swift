@@ -84,6 +84,14 @@ public struct RemoteSessionGate: Sendable, Equatable {
     adopt(sessionID: sessionID, urls: url.map { [$0] } ?? [], current: url)
   }
 
+  /// Whether `reported` is the tag of the queue we loaded (or adopted): the status is about our
+  /// queue and not another sender's, even one of the same stories. False when we have no tag or
+  /// the status carries none.
+  public func carriesOurNonce(_ reported: String?) -> Bool {
+    guard let nonce, let reported else { return false }
+    return nonce == reported
+  }
+
   /// Forgets everything (new Cast session).
   public mutating func reset() { self = RemoteSessionGate() }
 
