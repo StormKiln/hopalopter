@@ -70,8 +70,17 @@ public struct SpeakerSighting: Sendable, Equatable {
 /// nothing else: no speaker name, no id).
 @MainActor public protocol CastResumeMarking {
   func load() -> Date?
-  /// nil forgets it.
+  /// nil forgets it (and the queue's tag with it).
   func save(_ date: Date?)
+  /// The tag of the queue this app last sent to the speaker: the only media a relaunched
+  /// session adopts (another sender's stories of the same catalog are not ours to load over).
+  func loadQueueNonce() -> String?
+  func saveQueueNonce(_ nonce: String?)
+}
+
+extension CastResumeMarking {
+  public func loadQueueNonce() -> String? { nil }
+  public func saveQueueNonce(_ nonce: String?) {}
 }
 
 /// `CastResumeMarking` in UserDefaults (device-local: never synced).
@@ -81,6 +90,8 @@ public struct SpeakerSighting: Sendable, Equatable {
 
   public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
+  public static let nonceKey = "mwp.castQueueNonce"
+
   public func load() -> Date? { defaults.object(forKey: Self.defaultsKey) as? Date }
 
   public func save(_ date: Date?) {
@@ -88,6 +99,17 @@ public struct SpeakerSighting: Sendable, Equatable {
       defaults.set(date, forKey: Self.defaultsKey)
     } else {
       defaults.removeObject(forKey: Self.defaultsKey)
+      defaults.removeObject(forKey: Self.nonceKey)
+    }
+  }
+
+  public func loadQueueNonce() -> String? { defaults.string(forKey: Self.nonceKey) }
+
+  public func saveQueueNonce(_ nonce: String?) {
+    if let nonce {
+      defaults.set(nonce, forKey: Self.nonceKey)
+    } else {
+      defaults.removeObject(forKey: Self.nonceKey)
     }
   }
 }

@@ -103,9 +103,9 @@ struct NowPlayingView: View {
               .padding(.top, 6)
               .accessibilityIdentifier("nowplaying.castNotice")
             if let speaker = app.cast.reconnectOffer {
-              // A tap is the user's own word, as the Cast button is: the app may join the speaker
-              // again (it never does on its own when something else may be running there).
-              ReconnectButton(speaker: speaker)
+              // The app can't tell what runs on the speaker now. A tap, after the question below,
+              // is the user's own word (as the Cast button is): it never does this on its own.
+              ReconnectButton(speaker: speaker, replaces: app.cast.reconnectReplacesWhatPlays)
             }
           }
           // The story's own words, under its title; a new story starts folded again.
@@ -473,16 +473,19 @@ private struct ExtrasRow: View {
   }
 }
 
-/// Under the notice about a speaker that was lost (or didn't answer): joins it again and follows
-/// what it plays, without loading anything on it.
+/// Under the notice about a speaker that was lost (or didn't answer) and whose state the app
+/// can't read. Starting a session replaces whatever application runs on a speaker, so it asks
+/// first; when the session is still connected it only looks at the speaker again.
 private struct ReconnectButton: View {
   @Environment(AppContainer.self) private var app
   @Environment(\.palette) private var palette
+  @State private var asking = false
   let speaker: String
+  let replaces: Bool
 
   var body: some View {
     Button {
-      app.cast.send(.reconnectRequested)
+      if replaces { asking = true } else { app.cast.send(.reconnectRequested) }
     } label: {
       Label("Reconnect to \(speaker)", systemImage: "arrow.triangle.2.circlepath")
         .font(.sans(13, .semibold, .footnote))
@@ -493,8 +496,20 @@ private struct ReconnectButton: View {
         .contentShape(Capsule())
     }
     .buttonStyle(SquishButtonStyle())
-    .accessibilityHint("Follows what the speaker is playing. Nothing is sent to it.")
+    .accessibilityHint(
+      replaces
+        ? "Asks first. Connecting replaces what is playing on the speaker."
+        : "Looks at what the speaker is playing. Nothing is sent to it."
+    )
     .accessibilityIdentifier("nowplaying.castReconnect")
+    .confirmationDialog(
+      "Cast the story to \(speaker)?", isPresented: $asking, titleVisibility: .visible
+    ) {
+      Button("Cast") { app.cast.send(.reconnectRequested) }
+      Button("Not now", role: .cancel) {}
+    } message: {
+      Text("This replaces what's playing there.")
+    }
   }
 }
 
@@ -518,8 +533,10 @@ private struct StopCastingButton: View {
     .buttonStyle(SquishButtonStyle())
     .accessibilityHint(
       app.cast.isDetached
-        ? "Leaves the speaker. The story stays here, paused."
-        : "Stops the speaker. The story stays here, paused.")
+        ? "Leaves the speaker. If this phone was the only one connected, it may stop. "
+          + "The story stays here, paused."
+        : "Stops the speaker. The story stays here, paused."
+    )
     .accessibilityIdentifier("nowplaying.stopCasting")
   }
 }

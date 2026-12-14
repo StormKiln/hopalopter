@@ -143,6 +143,7 @@ public enum FamilyOwnerMigration {
   public static let familyKeys = [
     ListenerSelection.defaultsKey, KidModeState.defaultsKey, KidModeState.removedNoticeKey,
     UserDefaultsBedtimeRunStore.defaultsKey, UserDefaultsCastResumeMarker.defaultsKey,
+    UserDefaultsCastResumeMarker.nonceKey,
     HomeModel.bedtimeLinkKey,
   ]
 

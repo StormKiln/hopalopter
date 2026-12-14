@@ -22,8 +22,10 @@ struct CastSpeakersSheet: View {
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("cast.sheet.title")
 
-          // Only a connected session can be moved (not one that is reconnecting).
-          if app.cast.deviceName != nil {
+          // Only a connected session whose story is on the speaker can be moved (not one that is
+          // reconnecting, nor one left because someone else's media plays there: a move stops
+          // that speaker).
+          if app.cast.canMoveStory {
             Text("Move the story to")
               .font(.sans(15, .semibold, .subheadline))
               .foregroundStyle(palette.inkSoft)
@@ -49,11 +51,18 @@ struct CastSpeakersSheet: View {
             app.cast.send(.stopRequested)
             dismiss()
           } label: {
-            PillLabel(title: "Stop casting", systemImage: "stop.fill", kind: .destructive)
+            PillLabel(
+              title: app.cast.isDetached ? "Disconnect" : "Stop casting",
+              systemImage: "stop.fill", kind: .destructive)
           }
           .buttonStyle(SquishButtonStyle())
           .padding(.top, 12)
-          .accessibilityHint("Stops the speaker. The story stays here, paused.")
+          .accessibilityHint(
+            app.cast.isDetached
+              ? "Leaves the speaker. If this phone was the only one connected, it may stop. "
+                + "The story stays here, paused."
+              : "Stops the speaker. The story stays here, paused."
+          )
           .accessibilityIdentifier("cast.sheet.stop")
         }
         .padding(.horizontal, 24)

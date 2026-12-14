@@ -64,7 +64,7 @@ import os
       return sessions.currentCastSession?.device.uniqueID
     }
     sightings.onConnectedStatusText = { [weak model] text in model?.recordSpeakerStatusText(text) }
-    sightings.start()
+    sightings.start()  // listens only: discovery starts once a session exists or existed
     sessions.add(self)
     // A session the SDK already holds at launch (resumed after a relaunch).
     if let session = sessions.currentCastSession, sessions.hasConnectedCastSession() {
@@ -95,6 +95,7 @@ import os
     // A speaker joined again after the session was lost is taken over like a resumed one: the
     // queue we loaded is still on it.
     let resumed = resumed || model.isRejoining
+    sightings.ensureDiscovery()  // a session now exists: its speaker may have to be found again
     bridge.attach(client, resumed: resumed)
     // Only a resumed session can have a story of ours on the speaker; its status may still be
     // on the way.
@@ -297,7 +298,16 @@ extension CastController {
   func refreshReceiver() {
     bridge.expectReceiverMedia()
     bridge.requestStatus()
+    // The session is followed again: its speaker's volume is too.
+    let sessions = GCKCastContext.sharedInstance().sessionManager
+    if let session = sessions.currentCastSession, sessions.hasConnectedCastSession() {
+      volumeStarted(session)
+    }
   }
+
+  /// The session stays connected but the story is not on this speaker (its media isn't ours):
+  /// no volume slider or buttons for it.
+  func speakerLeft() { volume.sessionEnded() }
 
   func receiverMedia() -> ReceiverMedia? { bridge.receiverMedia() }
 

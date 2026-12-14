@@ -2,6 +2,7 @@ import Foundation
 import MWPCore
 import MWPKit
 import Observation
+import UIKit
 import os
 
 /// Opens the app: builds the `AppContainer`, or records that the family store couldn't be
@@ -339,6 +340,9 @@ import os
     voice.isCarPlayActive = { [weak self] in self?.isCarPlayConnected ?? false }
     wireSync()
     wireCast()
+    // Launched into the background (a Cast session the system resumed, a CarPlay connection): the
+    // app is not in front, whatever the first scene event says.
+    if UIApplication.shared.applicationState == .background { cast.noteAppBackgrounded() }
     watchLowPowerMode()
   }
 
@@ -393,6 +397,7 @@ import os
     hooks.speakerSighting = { [weak self] device in
       self?.castController?.sighting(deviceID: device)
     }
+    hooks.speakerLeft = { [weak self] in self?.castController?.speakerLeft() }
     hooks.rescanSpeakers = { [weak self] in self?.castController?.rescanSpeakers() }
     hooks.refreshReceiver = { [weak self] in self?.castController?.refreshReceiver() }
     hooks.receiverMedia = { [weak self] in self?.castController?.receiverMedia() }

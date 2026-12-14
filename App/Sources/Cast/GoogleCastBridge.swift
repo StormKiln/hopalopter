@@ -92,7 +92,8 @@ import os
     return ReceiverMedia(
       url: url, status: mapped, item: Self.remoteItem(status),
       hasNoMedia: Self.hasNoMedia(
-        state: status.playerState, idleReason: status.idleReason, url: Self.currentURL(status)))
+        state: status.playerState, idleReason: status.idleReason, url: Self.currentURL(status)),
+      queueContinues: Self.queueContinues(status))
   }
 
   /// The receiver application is idle with nothing loaded: no media, and no reason it went idle
@@ -412,7 +413,7 @@ extension GoogleCastBridge: GCKRemoteMediaClientListener {
         status: RemoteStatusMapping.status(
           state: Self.playerState(state), idleReason: Self.idleReason(reason),
           position: position, queueContinues: false),
-        item: item, hasNoMedia: empty)
+        item: item, hasNoMedia: empty, queueContinues: continues)
     MainActor.assumeIsolated {
       statusChanged(
         sessionID: sessionID, contentURL: url, playerState: state, idleReason: reason, item: item,

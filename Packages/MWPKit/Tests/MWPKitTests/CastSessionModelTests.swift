@@ -54,6 +54,8 @@ import Testing
     var receiverStopped = false
     /// Times the receiver was asked for its status through the adapter.
     var refreshes = 0
+    /// Times the model said it left a speaker (its volume is gone).
+    var speakerLefts = 0
 
     init(
       castPlayer custom: (any RemoteAudioPlayer)? = nil, receiverWait: Duration = .seconds(60),
@@ -75,7 +77,7 @@ import Testing
         endpoint: provider, catalog: h.catalog, receiverWait: receiverWait,
         moveRetryDelay: .seconds(60),  // tests send `.moveRetryElapsed` themselves
         commandHold: commandHold, rejoinRetry: rejoinRetry, lostWindow: lostWindow,
-        launchHold: launchHold, resumeMarker: resumeMarker, now: now)
+        launchHold: launchHold, resumeMarker: resumeMarker ?? FakeResumeMarker(), now: now)
       // Weak: a join or a wait the model's tasks still run when a test ends must not reach a
       // rig that is gone.
       hooks.endSession = { [weak self] in
@@ -101,6 +103,7 @@ import Testing
         disconnectCalls += 1
         if otherSenders == 0 { receiverStopped = true }
       }
+      hooks.speakerLeft = { [weak self] in self?.speakerLefts += 1 }
       hooks.rescanSpeakers = { [weak self] in self?.rescans += 1 }
       hooks.speakerSighting = { [weak self] _ in self?.sighting }
       hooks.refreshReceiver = { [weak self] in self?.refreshes += 1 }
@@ -662,10 +665,22 @@ import Testing
 
   // MARK: Relaunch while the speaker plays
 
+  /// The queue the last launch sent (its tag is kept with the resume marker): the only media a
+  /// relaunched session adopts. Anything else on the speaker is left alone (N7).
+  func relaunchedRig() async throws -> Rig {
+    let marker = FakeResumeMarker()
+    marker.nonce = "our-queue"
+    return try await Rig(resumeMarker: marker)
+  }
+
+  func ourOld(_ id: String, _ itemId: Int) -> RemoteItem {
+    RemoteItem(episodeId: id, itemId: itemId, nonce: "our-queue")
+  }
+
   @Test func relaunchAdoptsTheStoryTheSpeakerIsPlaying() async throws {
-    let rig = try await Rig()
+    let rig = try await relaunchedRig()
     let receiver = ReceiverMedia(
-      url: e02CDN, status: .playing(120), item: item("legends-s1-e02", 2))
+      url: e02CDN, status: .playing(120), item: ourOld("legends-s1-e02", 2))
     await rig.send(.started(deviceName: "Kitchen", receiver: receiver, resumed: true))
 
     #expect(rig.model.state == .connected(deviceName: "Kitchen"))
@@ -687,9 +702,9 @@ import Testing
   }
 
   @Test func relaunchAdoptsAPausedSpeakerPaused() async throws {
-    let rig = try await Rig()
+    let rig = try await relaunchedRig()
     let receiver = ReceiverMedia(
-      url: e01CDN, status: .paused(75), item: item("legends-s1-e01", 1))
+      url: e01CDN, status: .paused(75), item: ourOld("legends-s1-e01", 1))
     await rig.send(.started(deviceName: "Kitchen", receiver: receiver, resumed: true))
     #expect(rig.h.engine.current?.id == "legends-s1-e01")
     #expect(!rig.h.engine.isPlaying)
@@ -699,13 +714,13 @@ import Testing
   }
 
   @Test func aSpeakerStatusThatArrivesAfterTheSessionIsAdoptedToo() async throws {
-    let rig = try await Rig()
+    let rig = try await relaunchedRig()
     await rig.send(.receiverReported(ReceiverMedia(url: e02CDN, status: .playing(9))))
     #expect(rig.h.engine.current == nil)  // no session yet: not ours to act on
 
     await rig.send(.started(deviceName: "Kitchen", resumed: true))  // no status there yet
     #expect(rig.h.engine.current == nil)
-    let media = ReceiverMedia(url: e02CDN, status: .playing(90), item: item("legends-s1-e02", 2))
+    let media = ReceiverMedia(url: e02CDN, status: .playing(90), item: ourOld("legends-s1-e02", 2))
     await rig.send(.receiverReported(media))
     #expect(rig.h.engine.current?.id == "legends-s1-e02")
     #expect(rig.h.engine.position == 90)
@@ -728,6 +743,23 @@ import Testing
     #expect(rig.h.engine.current == nil)
     #expect(rig.remote.loads.isEmpty)
     #expect(rig.h.engine.activePlayerKind == .remote)
+  }
+
+  /// N7: after a relaunch the speaker plays a story of the catalog that is not our queue's (its
+  /// tag is not the one kept, or it carries none): it is another sender's. Nothing is adopted and
+  /// nothing is loaded over it.
+  @Test(arguments: [nil, "another-senders-queue"])
+  func relaunchWithAnotherSendersCatalogStoryLeavesTheSpeakerAlone(tag: String?) async throws {
+    let rig = try await relaunchedRig()
+    let receiver = ReceiverMedia(
+      url: e02CDN, status: .playing(120),
+      item: RemoteItem(episodeId: "legends-s1-e02", itemId: 2, nonce: tag))
+    await rig.send(.started(deviceName: "Kitchen", receiver: receiver, resumed: true))
+    #expect(rig.h.engine.current == nil)
+    #expect(rig.remote.loads.isEmpty, "nothing is loaded over another sender's media")
+    #expect(rig.remote.pauseCount == 0)
+    #expect(rig.endSessionCalls == 0)
+    #expect(!rig.receiverStopped)
   }
 
   @Test func relaunchWithMediaThatIsNotOursOrNotPlayingAdoptsNothing() async throws {
@@ -944,14 +976,14 @@ import Testing
   }
 
   @Test func relaunchAdoptionStillIgnoresAFinishedOrBufferingStatus() async throws {
-    let rig = try await Rig()
+    let rig = try await relaunchedRig()
     await rig.send(.started(deviceName: "Kitchen", resumed: true))
     let buffering = ReceiverMedia(
-      url: e02CDN, status: .buffering, item: item("legends-s1-e02", 2))
+      url: e02CDN, status: .buffering, item: ourOld("legends-s1-e02", 2))
     await rig.send(.receiverReported(buffering))
     #expect(rig.h.engine.current == nil)
     let playing = ReceiverMedia(
-      url: e02CDN, status: .playing(40), item: item("legends-s1-e02", 2))
+      url: e02CDN, status: .playing(40), item: ourOld("legends-s1-e02", 2))
     await rig.send(.receiverReported(playing))
     #expect(rig.h.engine.current?.id == "legends-s1-e02")
   }

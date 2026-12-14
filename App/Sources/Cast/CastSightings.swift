@@ -19,23 +19,33 @@ import MWPKit
   /// The connected speaker's status text changed (or was seen).
   var onConnectedStatusText: (@MainActor (String) -> Void)?
 
+  /// Listens to discovery without starting it: a family that never casts must not be asked for
+  /// Local Network access at launch (the SDK keeps discovery off until the Cast button is used).
   func start() {
     guard GCKCastContext.isSharedInstanceInitialized() else { return }
+    GCKCastContext.sharedInstance().discoveryManager.add(self)
+  }
+
+  /// A Cast session exists or existed (a resumed one, or a lost one): speakers are looked for so
+  /// a sighting can say what runs on the one we need.
+  func ensureDiscovery() {
+    guard GCKCastContext.isSharedInstanceInitialized() else { return }
     let discovery = GCKCastContext.sharedInstance().discoveryManager
-    discovery.add(self)
     if !discovery.discoveryActive { discovery.startDiscovery() }
   }
 
   func sighting(_ deviceID: String) -> SpeakerSighting? { latest[deviceID] }
 
-  /// Has discovery look again: every device the SDK finds is reported as it is now, with the time
-  /// it was seen. Our own listener is the only thing that notes a sighting, so one that is
-  /// older than the wake is never taken for a rescan.
+  /// A speaker was lost: discovery runs (started if it wasn't) with an active scan (the SDK's
+  /// passive one gives staler results). A running discovery is never stopped and started again:
+  /// that would empty the list the speakers sheet shows. The SDK reports devices again as it
+  /// scans (it restarts discovery itself when the app comes to the front), and a sighting is
+  /// only taken as fresh if it came after the wake.
   func rescan() {
     guard GCKCastContext.isSharedInstanceInitialized() else { return }
     let discovery = GCKCastContext.sharedInstance().discoveryManager
-    if discovery.discoveryActive { discovery.stopDiscovery() }
-    discovery.startDiscovery()
+    discovery.passiveScan = false
+    ensureDiscovery()
   }
 
   private func seen(_ device: GCKDevice) {

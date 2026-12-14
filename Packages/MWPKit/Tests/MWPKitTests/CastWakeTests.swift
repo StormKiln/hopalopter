@@ -7,9 +7,15 @@ import Testing
 /// A resume marker tests set by hand.
 @MainActor final class FakeResumeMarker: CastResumeMarking {
   var date: Date?
+  var nonce: String?
   init(_ date: Date? = nil) { self.date = date }
   func load() -> Date? { date }
-  func save(_ date: Date?) { self.date = date }
+  func save(_ date: Date?) {
+    self.date = date
+    if date == nil { nonce = nil }
+  }
+  func loadQueueNonce() -> String? { nonce }
+  func saveQueueNonce(_ nonce: String?) { self.nonce = nonce }
 }
 
 /// #101: the phone is locked mid-cast and woken later; skipping then played on the phone while

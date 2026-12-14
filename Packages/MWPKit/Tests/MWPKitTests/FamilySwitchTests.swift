@@ -488,6 +488,7 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     d.set(true, forKey: KidModeState.removedNoticeKey)
     d.set(Data([1]), forKey: UserDefaultsBedtimeRunStore.defaultsKey)
     d.set(Date(), forKey: UserDefaultsCastResumeMarker.defaultsKey)
+    d.set("a-queue", forKey: UserDefaultsCastResumeMarker.nonceKey)
     d.set("https://example.com/x", forKey: HomeModel.bedtimeLinkKey)  // the household's own link
     d.set(false, forKey: RereadForListenerKinds.defaultsKey)
     // The device's.
@@ -504,7 +505,7 @@ private func link(_ server: FakeSyncServer, _ code: String = "ABC234") -> Pairin
     for key in [
       ListenerSelection.defaultsKey, KidModeState.defaultsKey, KidModeState.removedNoticeKey,
       UserDefaultsBedtimeRunStore.defaultsKey, UserDefaultsCastResumeMarker.defaultsKey,
-      HomeModel.bedtimeLinkKey,
+      UserDefaultsCastResumeMarker.nonceKey, HomeModel.bedtimeLinkKey,
     ] {
       #expect(d.object(forKey: key) == nil, "\(key) stayed")
     }
