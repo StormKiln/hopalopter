@@ -24,6 +24,11 @@ import Testing
   var position: Double = 0
   var isPlaying = false
   var currentItem: RemoteItem?
+  /// What the SDK's own current status says now (the bridge maps it), for a player to read
+  /// when it can't trust the last status it was pushed.
+  var liveStatus: RemoteStatus?
+  private(set) var statusRequests = 0
+  func requestStatus() { statusRequests += 1 }
   var onStatus: (@MainActor (Int, RemoteStatus, RemoteItem?) -> Void)?
 
   private(set) var nonces: [String] = []

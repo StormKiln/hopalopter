@@ -1,4 +1,4 @@
-.PHONY: app-test-repeat config-pull content-import app-icon app-generate app-build app-check-plist app-build-release app-test app-test-ci app-test-one app-test-ipad app-sim-info app-sim-boot ci-app-tools app-devcontent app-devfixture app-uitestfixture app-run kit-test kit-lint
+.PHONY: kit-test-one app-test-repeat config-pull content-import app-icon app-generate app-build app-check-plist app-build-release app-test app-test-ci app-test-one app-test-ipad app-sim-info app-sim-boot ci-app-tools app-devcontent app-devfixture app-uitestfixture app-run kit-test kit-lint
 
 # Any installed iOS 27 simulator works (`xcrun simctl list devices available`).
 SIM ?= iPhone 17
@@ -169,6 +169,11 @@ app-icon:
 
 kit-test:
 	cd Packages/MWPKit && swift test
+
+# One MWPKit test suite or test: make kit-test-one ONLY=CastResumeStateTests (a regex on the test id)
+kit-test-one:
+	@test -n "$(ONLY)" || { echo "usage: make kit-test-one ONLY=<Suite>[/<test>]" >&2; exit 2; }
+	cd Packages/MWPKit && swift test --filter '$(ONLY)'
 
 kit-lint:
 	swift format lint -r --strict Packages/MWPKit

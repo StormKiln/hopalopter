@@ -199,6 +199,17 @@ import os
     client?.pause()
   }
 
+  func requestStatus() {
+    client?.requestStatus()
+  }
+
+  var liveStatus: RemoteStatus? {
+    guard let client, let status = client.mediaStatus, isCurrent(status) else { return nil }
+    return RemoteStatusMapping.status(
+      state: Self.playerState(status.playerState), idleReason: Self.idleReason(status.idleReason),
+      position: client.approximateStreamPosition(), queueContinues: Self.queueContinues(status))
+  }
+
   func seek(to seconds: Double) {
     if loadRequest != nil {
       heldSeek = seconds

@@ -20,6 +20,7 @@ import Testing
   func adopt(_ status: RemoteStatus, item: RemoteItem?) {}
   func owns(_ item: RemoteItem?) -> Bool { true }
   func freeze() {}
+  func resync() {}
 }
 
 @Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct CastSessionModelTests {

@@ -17,6 +17,8 @@ import os
   /// The session is suspended: stop reporting positions and statuses (the SDK's view of the
   /// receiver is stale) until the next `load`, `reload` or `adopt`.
   func freeze()
+  /// Reads the receiver's state again and follows it (`CastAudioPlayer.resync`).
+  func resync()
 }
 
 /// What the receiver has loaded when a session resumes. `url` carries the audio key: never
@@ -149,6 +151,8 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     case endReported(CastSessionEndError)
     /// A command that starts playback waited `commandHold` for the session in vain (internal).
     case commandHoldElapsed
+    /// The app came to the front (internal, from `noteAppForegrounded`).
+    case foregrounded
   }
 
   /// What the model asks of the app.
@@ -331,6 +335,8 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   /// The app is in front again. A session loss the SDK reports in the next minute is the same
   /// wake: how long the app was away counts for it.
   public func noteAppForegrounded() {
+    // Whatever the receiver did while the app was away, the phone shows what it does now (#149).
+    send(.foregrounded)
     guard let since = backgroundedAt else { return }
     lastAway = (now().timeIntervalSince(since), now())
     backgroundedAt = nil
@@ -457,6 +463,13 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       startMove()
     case .commandHoldElapsed:
       await commandGaveUp()
+    case .foregrounded:
+      // A reconnecting session says nothing yet (its resume adopts the receiver, as does the
+      // wait for its status); with no session nothing is on a speaker.
+      guard case .connected = state, engine.activePlayerKind == .remote, !awaitingReceiver else {
+        return
+      }
+      castPlayer.resync()
     }
   }
 
@@ -817,6 +830,9 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     {
       castPlayer.adopt(
         status, item: RemoteItem(episodeId: target.id, itemId: receiver.item?.itemId))
+      // The status taken may be the SDK's from before the session dropped; the receiver has
+      // gone on since.
+      castPlayer.resync()
       return
     }
     await reloadOnSpeaker()

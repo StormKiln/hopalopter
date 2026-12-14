@@ -121,6 +121,18 @@ this manual run on real hardware before each release that touches Cast or playba
       per listener after the next sync and story 3 has none; Now Playing shows story 3 at the
       speaker's place. **Story 1 with no listen, or any story with two, blocks the build.**
    Record the result. A failure here blocks the build.
+8b. **Wake shows the speaker's real state (#149). Required before every TestFlight build.** Cast and
+   play a story. Lock the phone for **five minutes or more**. While it is locked, use the speaker's
+   own controls (or another phone) to pause it for a moment and play it again, or leave it playing.
+   Wake the phone and open Magic Woods.
+   - Within a second or two the mini player, Now Playing, the lock screen and CarPlay all show
+     what the speaker is doing: **Pause while it plays, Play while it is paused**. Never Play over
+     a speaker that plays. Nothing reloads on the speaker and the place doesn't jump back.
+   - Tap Pause: the speaker pauses. Tap Play: it plays again.
+   - Repeat with the speaker paused from its own controls during the lock: the phone shows Play.
+   - In Console (subsystem `MagicWoods`, category `cast`), "session suspended" / "session ended"
+     lines say whether the SDK resumed the session (the status is then read again as it resumes) or
+     gave it up (then Now Playing says "Lost connection to <device>." and 8a applies).
 8a. **Skip after a long lock (#101). Required before every TestFlight build.** Cast, play a story
    and lock the phone for **10 minutes or more** (long enough for iOS to suspend the app and
    drop its connection to the speaker). Wake the phone, open Magic Woods and, without waiting,
