@@ -43,6 +43,12 @@ import Testing
     await rig.playLocally(at: 300)
     await rig.send(.started(deviceName: "Living Room", deviceID: living))
     await rig.report(.playing(410))
+    // Our application runs there as far as discovery can tell (seen after any loss below, with
+    // the status text recorded while connected): a command may join it. Commands never join a
+    // speaker that isn't known to be ours (`CastRejoinTests`).
+    rig.model.recordSpeakerStatusText("Casting")
+    rig.sighting = SpeakerSighting(
+      at: Date().addingTimeInterval(3600), isIdle: false, isBusy: true, statusText: "Casting")
     return rig
   }
 
@@ -112,6 +118,23 @@ import Testing
     #expect(rig.remote.queues.last?.first?.episodeId == e02)
     #expect(!rig.h.player.isPlaying)
     #expect(rig.h.player.loads.count == 2)  // the story and its return here: never e02
+  }
+
+  /// #101 with a speaker whose status can't be read: Next from the lock screen plays on the phone
+  /// and starts no session (it is not the answer to "this replaces what's playing there").
+  @Test func nextAfterALostSessionOnASpeakerNotKnownToBeOursPlaysHereWithTheOffer() async throws {
+    let rig = try await casting()
+    rig.sighting = SpeakerSighting(
+      at: Date().addingTimeInterval(3600), isIdle: false, isBusy: true, statusText: nil)
+    await lose(rig)
+
+    await rig.h.engine.next()
+    #expect(rig.sessionStarts.isEmpty)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.player.isPlaying)
+    #expect(rig.model.reconnectOffer == "Living Room")
+    #expect(rig.model.notice == lostNotice)
   }
 
   @Test func everyKindOfStartIsHeldAndFollowsTheSpeaker() async throws {

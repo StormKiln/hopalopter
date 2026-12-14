@@ -129,9 +129,12 @@ this manual run on real hardware before each release that touches Cast or playba
      the second one more, each from 0:00, and the phone stays quiet the whole time. (If it went
      on by itself during the lock, Next goes on from there.) Now Playing says "Playing on <device>" (or "Reconnecting to <device>…" for a
      moment first) and the Cast tile is filled in. A story that starts on the phone while the
-     speaker plays on **blocks the build**.
+     speaker plays on **blocks the build**. This holds when discovery has seen our application
+     on the speaker again (the status text recorded while casting). If it can't tell (no
+     answer within 8 s, or a status it can't read), Next plays on the phone, no session is
+     started, and "Reconnect to <device>" is offered (see 8c): note which of the two you got.
    - The first Next may take a few seconds (it waits up to 8 s for the session to come back or
-     be joined again): the Play button shows a spinner and Now Playing says "Reconnecting to
+     be joined again, or for discovery to answer): the Play button shows a spinner and Now Playing says "Reconnecting to
      <device>…" meanwhile. Pressing Next several times skips once. Pause cancels the wait.
      Nothing else in the app freezes.
    - The speaker follows to where it is, not to where the phone was: if it went on to story 3
@@ -233,8 +236,10 @@ this manual run on real hardware before each release that touches Cast or playba
          lost speaker"). If the status can't be read (no text, or discovery hasn't re-seen the
          speaker), the phone shows "Lost connection to <device>." with **Reconnect to
          <device>**; the tap asks "Cast the story to <device>? This replaces what's playing
-         there." and only then starts a session. **A speaker whose YouTube or Spotify
-         playback is stopped or replaced without that question blocks the build.**
+         there." and only then starts a session. Play, Next and the lock screen's controls
+         **never start a session** on a speaker that isn't known to be ours: they play on the
+         phone. **A speaker whose YouTube or Spotify playback is stopped or replaced without
+         that question blocks the build.**
       c. With "Hey Google, stop" during the lock: "<device> stopped. The story is paused here."
          and no Reconnect button.
       d. With the speaker's power cut and back on: "Couldn't reach <device>. It may still be

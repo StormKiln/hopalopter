@@ -278,6 +278,44 @@ import Testing
     #expect(!rig.receiverStopped)
   }
 
+  /// A status we can't read is not a verdict that ours runs there: a command that starts playback
+  /// (Play, Next, the lock screen's) plays on the phone and never starts a session; only the
+  /// confirmed tap on the offer joins.
+  @Test(arguments: [(nil, true), ("Casting", false)])
+  func aCommandNeverJoinsASpeakerWeCantRead(text: String?, busy: Bool) async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    seen(rig, busy: busy, text: text)
+    wake(rig)
+    await settle(rig)
+    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    await settle(rig)
+    #expect(rig.sessionStarts.isEmpty, "Play is not the confirmed question")
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.model.reconnectOffer == "Living Room")
+    #expect(!rig.receiverStopped)
+
+    await rig.send(.reconnectRequested)  // the confirmed tap is the consent
+    await waitForJoin(rig)
+    #expect(rig.sessionStarts == [living])
+  }
+
+  /// Discovery hasn't answered when the command comes (a lock-screen Next): it waits for the
+  /// hold, then plays here with the offer, still without a session.
+  @Test func aCommandBeforeAnySightingWaitsThenPlaysHereWithoutAJoin() async throws {
+    let rig = try await casting(commandHold: .milliseconds(150))
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    await settle(rig)
+    #expect(rig.sessionStarts.isEmpty)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.model.reconnectOffer == "Living Room")
+  }
+
   /// Idle is the same: nothing of ours runs there, so Play plays on the phone.
   @Test func playAfterAnIdleSpeakerPlaysHereWithoutAJoin() async throws {
     let rig = try await casting()

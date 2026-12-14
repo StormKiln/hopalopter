@@ -132,12 +132,15 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
 ///   offered, and a command that starts playback plays here. Only when the status can't be read
 ///   (no text, not seen since the wake) the story is here, paused, `notice` says the connection
 ///   was lost and `reconnectOffer` is a join the user may ask for (the UI asks "Cast the story
-///   to X? This replaces what's playing there." first). A command that starts playback while the
-///   status is unknown joins the speaker again (`Hooks.startSession`, retried while discovery
-///   finds it again, within the hold) and takes the session over like a resume: the speaker's own
-///   queue is followed (adopted; if it isn't ours the story stays here, paused, with a notice),
-///   never overwritten with the story this device held. If it can't be joined, the command plays
-///   here and the notice says the speaker may still be playing. Choosing a speaker, a stop, or the window passing (counted while the app is in
+///   to X? This replaces what's playing there." first): only that confirmed tap joins on the
+///   user's word. A command that starts playback (Play, Next, the lock screen's) joins the
+///   speaker again only when discovery has seen that our application runs there (the same
+///   `.join` verdict; `Hooks.startSession`, retried while discovery finds it again, within the
+///   hold) and takes the session over like a resume: the speaker's own queue is followed
+///   (adopted; if it isn't ours the story stays here, paused, with a notice), never overwritten
+///   with the story this device held. Before discovery has answered it waits within the hold;
+///   otherwise (idle, another application, unreadable, no answer) the command plays here, and
+///   the notice and offer say what happened. Choosing a speaker, a stop, or the window passing (counted while the app is in
 ///   front) forgets the loss. A session the app asked for on its own is a join until the SDK
 ///   says it started or failed, however long that takes: it never loads the story on the speaker,
 ///   and a Stop casting while it is joined ends the session as soon as it starts.
@@ -728,6 +731,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
           return
         case .unknown:
           log.error("lost speaker's status can't be read: not joining it, offering to reconnect")
+          lostSpeaker = nil
           offerReconnect(lost)
           return
         case .wait: break
@@ -973,10 +977,17 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     let deadline = clock.now + commandHold
     while giveUpEpoch == epoch {
       var retryAt: Duration?
-      // Discovery has seen since the loss that nothing of ours runs there: Play is no consent to
-      // replace what does, so the command plays here (a speaker we can't tell about is joined,
-      // as a command always has: Play is the user's word that the story goes there).
-      if canRejoin, let lost = lostSpeaker, let id = lost.id {
+      // A command that starts playback joins the lost speaker only when discovery has seen that
+      // our application runs there (`.join`). It is never the user's answer to "this replaces
+      // what's playing": for idle, another application, or a status we can't read it plays here
+      // (the offer, when there is one, is the confirmed way to join). Before discovery has
+      // answered it waits, within the hold.
+      if canRejoin, let lost = lostSpeaker {
+        guard let id = lost.id else {
+          lostSpeaker = nil  // no id to join it by
+          noteUnreachable(lost)
+          continue
+        }
         switch wakeVerdict(id) {
         case .idle:
           lostSpeaker = nil
@@ -984,20 +995,19 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
         case .notOurs:
           lostSpeaker = nil
           noteElsewhere(lost.name)
-        case .join, .unknown, .wait: break
-        }
-      }
-      if canRejoin, let lost = lostSpeaker {
-        // A command that starts playback is consent to join the speaker again.
-        cancelWakeRejoin()
-        if let id = lost.id, hooks.startSession(id) {
+        case .unknown:
           lostSpeaker = nil
-          joinStarted(id)
-        } else if lost.id != nil {
-          retryAt = rejoinRetry  // not found (yet): discovery may find it again
-        } else {
-          lostSpeaker = nil  // no id to join it by
-          noteUnreachable(lost)
+          offerReconnect(lost)
+        case .wait:
+          retryAt = rejoinRetry  // discovery may still see it
+        case .join:
+          cancelWakeRejoin()
+          if hooks.startSession(id) {
+            lostSpeaker = nil
+            joinStarted(id)
+          } else {
+            retryAt = rejoinRetry  // not found (yet): discovery may find it again
+          }
         }
       }
       guard isSettling || retryAt != nil else { break }
