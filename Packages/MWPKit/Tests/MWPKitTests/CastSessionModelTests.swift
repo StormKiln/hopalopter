@@ -41,6 +41,7 @@ import Testing
     var stopCastingCalls = 0
     var disconnectCalls = 0
     var rescans = 0
+    var rescanDones = 0
     /// Devices a session was started with (moving to another speaker).
     var sessionStarts: [String] = []
     /// What starting a session returns (false: the SDK refused).
@@ -105,6 +106,7 @@ import Testing
       }
       hooks.speakerLeft = { [weak self] in self?.speakerLefts += 1 }
       hooks.rescanSpeakers = { [weak self] in self?.rescans += 1 }
+      hooks.rescanFinished = { [weak self] in self?.rescanDones += 1 }
       hooks.speakerSighting = { [weak self] _ in self?.sighting }
       hooks.refreshReceiver = { [weak self] in self?.refreshes += 1 }
       hooks.receiverMedia = { [weak self] in self?.remote.snapshot }

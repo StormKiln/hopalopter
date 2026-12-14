@@ -399,6 +399,7 @@ import os
     }
     hooks.speakerLeft = { [weak self] in self?.castController?.speakerLeft() }
     hooks.rescanSpeakers = { [weak self] in self?.castController?.rescanSpeakers() }
+    hooks.rescanFinished = { [weak self] in self?.castController?.rescanFinished() }
     hooks.refreshReceiver = { [weak self] in self?.castController?.refreshReceiver() }
     hooks.receiverMedia = { [weak self] in self?.castController?.receiverMedia() }
     hooks.deactivateLocalAudio = { [audio] in await audio.session.deactivateIfIdle() }

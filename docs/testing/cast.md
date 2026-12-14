@@ -229,13 +229,13 @@ this manual run on real hardware before each release that touches Cast or playba
          was the only sender, note it).
       b. During the lock, **start YouTube or Spotify on the speaker** (it runs another
          application now), wake the phone: the app must **not** start a session or launch our
-         receiver over it. When discovery has seen the speaker again and its status text is not
-         the one recorded while we cast, the phone shows "<device> is playing something else.
-         The story is paused here." with **no Reconnect button**, and tapping Play plays the
-         story **on the phone** (no session is started, check the Console: no "joining the
-         lost speaker"). If the status can't be read (no text, or discovery hasn't re-seen the
-         speaker), the phone shows "Lost connection to <device>." with **Reconnect to
-         <device>**; the tap asks "Cast the story to <device>? This replaces what's playing
+         receiver over it. Until the speaker's status text is known to be stable (see "Status
+         text" below) a text that differs from the one recorded while we cast is **not** taken
+         as proof it is another application's, so whatever discovery says (re-seen with another
+         text, no text, or not re-seen), the phone shows "Lost connection to <device>." with
+         **Reconnect to <device>**, and tapping Play or Next plays the story **on the phone**
+         (no session is started, check the Console: no "joining the lost speaker"). The offer's
+         tap asks "Cast the story to <device>? This replaces what's playing
          there." and only then starts a session. Play, Next and the lock screen's controls
          **never start a session** on a speaker that isn't known to be ours: they play on the
          phone. **A speaker whose YouTube or Spotify playback is stopped or replaced without
@@ -261,15 +261,34 @@ this manual run on real hardware before each release that touches Cast or playba
       <why>", "not joining it, offering to reconnect", "resumed: following the speaker's own
       queue" or "speaker not followed: <reason>; ending its session: true/false". Record them with
       the result: they tell which way the SDK went after the lock.
+   8b. **Status text.** Cast, and change story three times (Next from the phone, then from the
+      lock screen, then let one end on its own). After each change record the speaker's status
+      text from the `cast` Console lines ("status text known", and the text in a debugger
+      watch of `GCKDevice.statusText`; never write a name down). If it changes with the story,
+      the automatic join never fires (every wake is an offer); if it stays the same, note
+      that, and what it reads when YouTube or Spotify runs there. The rule "a different text is
+      not another application" can only be made firmer from this.
+   8c. **L1: a command from the background.** With the app in the background (the phone
+      locked), after a loss, press Play or Next on the lock screen or CarPlay: the story plays
+      **on the phone** after about 8 s unless discovery re-sees the speaker with the recorded
+      text in that time (discovery may not run in the background). Note which happened; it is
+      by design, not a failure.
    9. **Stop while rejoining.** Wake after a loss and tap Stop casting while "Reconnecting"
       shows. When it lands on our queue the speaker stops; when it lands on someone else's
       media it is left without stopping that media (Console: "leaving it without stopping").
+   9b. **A confirmed Reconnect onto an empty speaker.** Wake after a loss, cast nothing else, but
+      let the speaker go idle (stop it from its own controls), tap "Reconnect to <device>" and
+      answer Cast: the story is **loaded on the speaker** at the place it was here, paused as it
+      was. Repeat with the speaker still playing our queue (it is followed, nothing loaded) and
+      with another sender's story playing (it is left alone).
    10. **Relaunch onto someone else's story.** Cast, force-quit, then play the same story from
       another phone to the speaker and reopen: the app must not take it over or load over it
       (Console: "the speaker plays media that isn't the queue this app sent"). A relaunch onto
       our own queue adopts it as before (its tag is kept with the resume marker when the app goes
       to the background or the session connects; a queue loaded while backgrounded after that
-      is not adopted: note it if it ever happens).
+      is not adopted: note it if it ever happens). A speaker still holding a queue from an older
+      build (no tag) is not adopted at the first relaunch after this update, once; the next
+      story the user plays carries a tag.
    11. **No prompt at launch.** On a fresh install, the Local Network prompt appears only when
       the Cast button is first used, not at launch.
    **Unknown without a device (each failure blocks the build, or turns the automatic join

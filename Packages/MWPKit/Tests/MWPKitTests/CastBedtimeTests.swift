@@ -380,9 +380,9 @@ import Testing
     #expect(rig.remote.queues.isEmpty)
   }
 
-  /// Another sender's queue of the same stories isn't ours to take over: ours goes on the
-  /// speaker, and it still carries the run's stop.
-  @Test func relaunchingOntoAnotherSendersQueueLoadsOursWithTheRunsStop() async throws {
+  /// Another sender's queue of the same stories isn't ours to take over, or to load over: it is
+  /// left alone, and the run is over.
+  @Test func relaunchingOntoAnotherSendersQueueLeavesItAlone() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()
     _ = try await firstLaunch(2, store: store, clock: clock)
@@ -398,9 +398,8 @@ import Testing
     #expect(rig.h.engine.sleepTimer.mode == .off)
   }
 
-  /// A queue with no tag we know (another sender's, or one that lost it) that holds the run's
-  /// stories is replaced by ours, built from the restored count, so it still has the stop.
-  @Test func relaunchingOntoAQueueWithNoTagStillSendsTheStop() async throws {
+  /// A queue with no tag we know (another sender's, or an older build's) is left alone too.
+  @Test func relaunchingOntoAQueueWithNoTagLeavesItAlone() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()
     _ = try await firstLaunch(2, store: store, clock: clock)

@@ -294,6 +294,9 @@ extension CastController {
   /// Has discovery look again, so a sighting after this is a fresh one.
   func rescanSpeakers() { sightings.rescan() }
 
+  /// The lost speaker's verdict is settled: the active scan is over.
+  func rescanFinished() { sightings.rescanFinished() }
+
   /// Asks the receiver for its status, and treats the one it reports next as the session's first.
   func refreshReceiver() {
     bridge.expectReceiverMedia()

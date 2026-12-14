@@ -283,6 +283,8 @@ public struct RemoteItem: Sendable, Equatable {
   /// The tag of the queue last sent to (or taken over from) the receiver.
   public var queueNonce: String? { nonce }
 
+  public var onQueueSent: (@MainActor (String) -> Void)?
+
   /// Takes over the queue already on the receiver without loading it (the app was relaunched
   /// and the receiver's queue is ours, by its nonce). `queue[0]` is the item it is on, at
   /// `startAt`, playing or not as reported. Adopts it in the same call (`adopt`), so no status
@@ -451,6 +453,7 @@ public struct RemoteItem: Sendable, Equatable {
     self.nonce = nonce
     remote.loadQueue(
       items: queue, startAt: lastPosition, autoplay: autoplay, itemToken: itemToken, nonce: nonce)
+    onQueueSent?(nonce)
     if autoplay { startPolling() }
   }
 

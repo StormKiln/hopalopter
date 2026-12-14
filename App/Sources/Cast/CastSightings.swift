@@ -14,6 +14,8 @@ import MWPKit
 /// The SDK delivers listener callbacks on the main thread, so `assumeIsolated` holds.
 @MainActor final class CastSightings: NSObject {
   private var latest: [String: SpeakerSighting] = [:]
+  /// `passiveScan` as it was before `rescan` made it active.
+  private var passiveBefore: Bool?
   /// The speaker the connected session is with (the app's id for it), if any.
   var connectedDeviceID: (@MainActor () -> String?)?
   /// The connected speaker's status text changed (or was seen).
@@ -44,8 +46,16 @@ import MWPKit
   func rescan() {
     guard GCKCastContext.isSharedInstanceInitialized() else { return }
     let discovery = GCKCastContext.sharedInstance().discoveryManager
+    if passiveBefore == nil { passiveBefore = discovery.passiveScan }
     discovery.passiveScan = false
     ensureDiscovery()
+  }
+
+  /// The verdict on the lost speaker is settled: the scan goes back to what it was.
+  func rescanFinished() {
+    guard let passive = passiveBefore, GCKCastContext.isSharedInstanceInitialized() else { return }
+    passiveBefore = nil
+    GCKCastContext.sharedInstance().discoveryManager.passiveScan = passive
   }
 
   private func seen(_ device: GCKDevice) {

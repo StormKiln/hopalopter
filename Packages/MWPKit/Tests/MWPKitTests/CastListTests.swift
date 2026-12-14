@@ -405,9 +405,9 @@ import Testing
     #expect(store.run?.endOfStory == nil)
   }
 
-  /// Another sender's queue (or one with no tag) on the story End of story was set on: the stop
-  /// is ours, so our list queue is sent in its place with the stop in it, as for After N stories.
-  @Test func relaunchingOntoAnotherSendersQueueLoadsTheListWithTheEndOfStoryStop() async throws {
+  /// Another sender's queue (or one with no tag) on the story End of story was set on: it is not
+  /// ours (not the tag this app sent), so nothing is adopted or loaded over it, and the run is over.
+  @Test func relaunchingOntoAnotherSendersQueueLeavesItAlone() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()
     _ = try await endOfStoryFirstLaunch(store: store, clock: clock)
@@ -421,7 +421,7 @@ import Testing
     #expect(rig.h.engine.sleepTimer.mode == .off)
   }
 
-  @Test func relaunchingOntoAQueueWithNoTagLoadsTheListWithTheEndOfStoryStop() async throws {
+  @Test func relaunchingOntoAQueueWithNoTagLeavesItAlone() async throws {
     let store = FakeBedtimeStore()
     let clock = HandClock()
     _ = try await endOfStoryFirstLaunch(store: store, clock: clock)
