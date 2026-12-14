@@ -102,6 +102,11 @@ struct NowPlayingView: View {
               .fixedSize(horizontal: false, vertical: true)
               .padding(.top, 6)
               .accessibilityIdentifier("nowplaying.castNotice")
+            if let speaker = app.cast.reconnectOffer {
+              // A tap is the user's own word, as the Cast button is: the app may join the speaker
+              // again (it never does on its own when something else may be running there).
+              ReconnectButton(speaker: speaker)
+            }
           }
           // The story's own words, under its title; a new story starts folded again.
           if let description = np.storyDescription {
@@ -468,6 +473,31 @@ private struct ExtrasRow: View {
   }
 }
 
+/// Under the notice about a speaker that was lost (or didn't answer): joins it again and follows
+/// what it plays, without loading anything on it.
+private struct ReconnectButton: View {
+  @Environment(AppContainer.self) private var app
+  @Environment(\.palette) private var palette
+  let speaker: String
+
+  var body: some View {
+    Button {
+      app.cast.send(.reconnectRequested)
+    } label: {
+      Label("Reconnect to \(speaker)", systemImage: "arrow.triangle.2.circlepath")
+        .font(.sans(13, .semibold, .footnote))
+        .foregroundStyle(palette.ink)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
+        .background(Capsule().fill(palette.surface).padding(.vertical, 6))
+        .contentShape(Capsule())
+    }
+    .buttonStyle(SquishButtonStyle())
+    .accessibilityHint("Follows what the speaker is playing. Nothing is sent to it.")
+    .accessibilityIdentifier("nowplaying.castReconnect")
+  }
+}
+
 /// Under "Playing on …": stops the speaker from the phone (the story stays here, paused).
 private struct StopCastingButton: View {
   @Environment(AppContainer.self) private var app
@@ -477,7 +507,7 @@ private struct StopCastingButton: View {
     Button {
       app.cast.send(.stopRequested)
     } label: {
-      Label("Stop casting", systemImage: "stop.fill")
+      Label(app.cast.isDetached ? "Disconnect" : "Stop casting", systemImage: "stop.fill")
         .font(.sans(13, .semibold, .footnote))
         .foregroundStyle(palette.ink)
         .padding(.horizontal, 14)
@@ -486,7 +516,10 @@ private struct StopCastingButton: View {
         .contentShape(Capsule())
     }
     .buttonStyle(SquishButtonStyle())
-    .accessibilityHint("Stops the speaker. The story stays here, paused.")
+    .accessibilityHint(
+      app.cast.isDetached
+        ? "Leaves the speaker. The story stays here, paused."
+        : "Stops the speaker. The story stays here, paused.")
     .accessibilityIdentifier("nowplaying.stopCasting")
   }
 }

@@ -145,10 +145,11 @@ this manual run on real hardware before each release that touches Cast or playba
      "session suspended, reason N", "session ended with an error: domain … code N" and
      "session ended: … lost true/false". They say which path the SDK took.
    - Repeat with the speaker's power cut during the lock, and switch it back on after waking:
-     the app says "Couldn't reach <device>. It may still be playing." (the app now joins a lost
-     speaker again by itself when it comes to the front, see 8c; "Lost connection to <device>."
-     shows until it has), the next story then plays on the phone, and the Cast tile is
-     not filled in. Note which of the two outcomes you got and how long the wake took.
+     the app says "Couldn't reach <device>. It may still be playing." or, with a "Reconnect to
+     <device>" button, "Lost connection to <device>." (the app joins a lost speaker again by
+     itself only when it is sure what runs there is ours, see 8c), the next story then plays on
+     the phone, and the Cast tile is not filled in. Note which outcome you got and how long the
+     wake took.
    - Repeat once with the app force-quit during the lock: after relaunch, tap a story at once.
      It must not play on the phone and then jump: it waits for the resumed session, then plays
      on the speaker, also within the first few seconds of the launch, before "Reconnecting" ever
@@ -157,12 +158,14 @@ this manual run on real hardware before each release that touches Cast or playba
      the speaker had already stopped at its stop).
    - A night's lock: lock the phone for more than 10 minutes with the speaker playing and wake
      it: the time away makes no difference (8c). The app shows the speaker still casting where it
-     is; only a speaker that stopped, or runs someone else's media, ends with the story here,
-     paused, and a notice.
+     is; a speaker that stopped, or runs someone else's media, has the story here, paused, and a
+     notice, and the speaker is not touched.
    - Not a loss: while casting, stop the speaker from another phone or the Google Home app, or
      cast something else to it, then unlock: Now Playing says "<device> stopped. The story is paused
-     here." Tap Next: the story plays on the phone and nothing is cast to the speaker. A night
-     later (the speaker idle), the same.
+     here." (or "<device> is playing something else. The story is paused here." while someone
+     else's media plays there, and the other phone's media keeps playing). Tap Next: the story
+     plays on the phone and nothing is cast to the speaker. A night later (the speaker idle),
+     "<device> stopped."
 8b. **Device A/B: `suspendSessionsWhenBackgrounded` (not changed by #101).** The app sets it to
    NO (`CastController.setUpContext`), which the SDK documents as right only for an app that
    can hold network connections in the background. This app can't while casting (its audio
@@ -205,21 +208,55 @@ this manual run on real hardware before each release that touches Cast or playba
       during the lock, wake the phone: the phone shows **Play**, at the speaker's place; Play plays
       it there with no new load. Repeat with the speaker paused before the lock and played from its
       own controls during it: the phone shows Pause.
-   5. **Speaker no longer ours.** During the lock, cast something else to the speaker from another
-      phone (or YouTube), then wake the phone: the story is here, paused, the Cast line is gone,
-      and Now Playing says "<device> stopped. The story is paused here." The other phone's media
-      is not paused, replaced or loaded over. Repeat with "Hey Google, stop" during the lock, and
-      with the speaker's power cut and back on (the app may say "Couldn't reach <device>. It may
-      still be playing." if it can't find it again within a few seconds). Never silent: a notice
-      always says why.
-   6. In Console (subsystems `MagicWoods` and `MWPKit`, category `cast`) note which path ran:
-      "session suspended" / "session ended: … lost true/false", "joining the lost speaker again"
-      and its result, "resumed: following the speaker's own queue" or "speaker not followed:
-      <reason>". Record them with the result: they tell which way the SDK went after the lock.
-   **Unknown without a device:** whether starting a session with a speaker whose receiver
-   application is still running joins it without relaunching (`relaunchIfRunning` is off), and
-   whether a speaker running someone else's application is replaced by our join before the app
-   finds out it isn't ours (case 5). A failure of either blocks the build.
+   5. **Speaker no longer ours: it must not be touched.** The Cast SDK stops the receiver when
+      the phone is its **only** sender and its session ends (`GCKSessionManager.h`), so the app
+      never ends a session whose media isn't ours and never starts one on its own over another
+      application. Run each with the speaker playing our story before the lock:
+      a. During the lock, cast something else to the speaker from another phone, then wake the
+         phone: the story is here, paused, Now Playing says "<device> is playing something else.
+         The story is paused here." (or "<device> stopped. The story is paused here." when the
+         speaker was stopped). The other phone's media keeps playing: it is not paused,
+         stopped, replaced or loaded over, and the Cast line says "Connected to <device>" with
+         **Disconnect** (a tap leaves the session; the other media may still stop if this phone
+         was the only sender, note it).
+      b. During the lock, **start YouTube or Spotify on the speaker** (it runs another
+         application now), wake the phone: the app must **not** start a session or launch our
+         receiver over it: the phone shows "Lost connection to <device>." with a **Reconnect to
+         <device>** button, the story paused here, and YouTube or Spotify keeps playing
+         untouched. Tapping Reconnect (our application is not there any more) joins and shows
+         what the speaker plays: not ours, so "<device> is playing something else." and still
+         nothing sent to it. **A speaker whose YouTube or Spotify playback is stopped or
+         replaced by this app blocks the build.**
+      c. With "Hey Google, stop" during the lock: "<device> stopped. The story is paused here."
+         and no Reconnect button.
+      d. With the speaker's power cut and back on: "Couldn't reach <device>. It may still be
+         playing." with the Reconnect button if it can't be found again within a few seconds.
+      Never silent: a notice always says why.
+   6. **Joined on its own only when it is ours.** Lock for 20 minutes with our story playing and
+      nothing else touching the speaker: on waking the app may join it again by itself (Console:
+      "joining the lost speaker: discovery sees our application on it") and shows "Playing on
+      <device>". If the Console instead says "not joining it, offering to reconnect", the
+      "Reconnect to <device>" button is shown and a tap does the same join. Note which happened,
+      and whether the speaker's status text (not logged) was the same as before the lock.
+   7. **Reconnect after a slow status.** Wake with the phone's Wi-Fi coming back slowly: the
+      phone may say "Reconnecting to <device>…" for up to about 15 seconds. If the speaker never
+      answers, the story is here, paused, "Couldn't hear from <device>. The story is paused
+      here." with Reconnect, and the speaker is not paused, loaded or ended. Tap Reconnect: the
+      phone follows the speaker again.
+   8. In Console (subsystems `MagicWoods` and `MWPKit`, category `cast`) note which path ran:
+      "session suspended" / "session ended: … lost true/false", "joining the lost speaker:
+      <why>", "not joining it, offering to reconnect", "resumed: following the speaker's own
+      queue" or "speaker not followed: <reason>; ending its session: true/false". Record them with
+      the result: they tell which way the SDK went after the lock.
+   **Unknown without a device (each failure blocks the build, or turns the automatic join
+   off):** whether discovery reports the speaker again after a wake (`didInsertDevice` /
+   `didUpdateDevice`, after the app's rescan) so an automatic join ever happens; whether the
+   speaker's status text while our application runs is stable across story changes (it decides
+   how often the join is automatic rather than a tap); whether starting a session with a speaker
+   whose receiver application is still running joins it without relaunching
+   (`relaunchIfRunning` is off); whether a session left connected on a speaker whose media isn't
+   ours stays healthy; and what the receiver does when this phone is the only sender and the
+   user taps Disconnect.
 9. **Relaunch while casting.** Cast with a listener selected, then force-quit the app while a
    story plays on the speaker, and reopen it. The SDK resumes the session. Within a few
    seconds Now Playing shows "Playing on …" with the story the speaker is on (not an empty
@@ -237,8 +274,8 @@ this manual run on real hardware before each release that touches Cast or playba
    **Foreign sender.** While the phone is suspended or the app is closed, cast a different
    story from a second phone (or another app) to the same speaker, then bring the first app
    back. It must not take over the second sender's story: it doesn't adopt it, credits no
-   listens for it, and puts its own story back on the speaker (or shows the session as
-   ended); it never follows the foreign queue.
+   listens for it, and leaves it playing: the story is here, paused, with a notice; it never
+   follows the foreign queue and never loads over it.
    **Relaunch mid-run.** Cast with **After 2 stories**, let the speaker go on to story 2 (the tile
    reads "Story 2 of 2"), force-quit the app and reopen it. Now Playing shows "Playing on …" with
    story 2 playing at the speaker's place and the tile "Story 2 of 2" (the timer was Off until

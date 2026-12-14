@@ -30,11 +30,17 @@ public struct ReceiverMedia: Sendable, Equatable {
   public var status: RemoteStatus?
   /// Which queue item is current, when the receiver says.
   public var item: RemoteItem?
+  /// The receiver application runs with nothing loaded (idle, no media at all): ending the
+  /// session then stops nothing that plays.
+  public var hasNoMedia: Bool
 
-  public init(url: URL?, status: RemoteStatus?, item: RemoteItem? = nil) {
+  public init(
+    url: URL?, status: RemoteStatus?, item: RemoteItem? = nil, hasNoMedia: Bool = false
+  ) {
     self.url = url
     self.status = status
     self.item = item
+    self.hasNoMedia = hasNoMedia
   }
 }
 
@@ -60,8 +66,13 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
 ///   receiver is asked for its status again (`CastAudioPlayer.resync`), since the one adopted may
 ///   be the SDK's from before the connection dropped. Nothing is ever loaded over what the speaker
 ///   has. If it is not our queue (another sender's, or nothing, or no status within
-///   `receiverWait`), the story comes back to this device paused, the session is ended without
-///   stopping the speaker, and `notice` says so (#149).
+///   `receiverWait`), the story comes back to this device paused and `notice` says so (#149). The
+///   speaker is never touched: it is not told to pause, nothing is loaded on it, and the session
+///   is not ended, because the SDK stops the receiver when the last sender ends its session
+///   (`GCKSessionManager.h`), whatever plays there. The session stays connected (`isDetached`,
+///   "Connected to ..."; Stop casting is the user's own word) and `reconnectOffer` lets the user
+///   ask the app to follow the speaker again. Only a receiver with nothing loaded at all (or one
+///   that finished) has its session ended: nothing plays there.
 /// - Started with nothing loaded here (the app relaunched and the SDK resumed the session): a
 ///   story the speaker is playing is adopted for the current listeners (`Hooks.listeners`), at
 ///   the speaker's place and state, rather than leaving the engine empty.
@@ -98,20 +109,27 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
 ///   suspended; never when the receiver application is gone, which is someone else casting or
 ///   the speaker told to stop, and then `notice` says the speaker stopped). However long the app
 ///   was away. The story comes back here paused as above, but the speaker was not stopped (the
-///   connection is gone) and may still be playing our queue. With the app in front (when it
-///   comes to the front, or at once if it already is) the speaker is joined again without
-///   loading anything (`Hooks.startSession`; the SDK joins the receiver application if it is
-///   still running, `GCKLaunchOptions.relaunchIfRunning` is off) and its queue is followed as
-///   after a resume, so the app shows what the speaker does now (#149). A speaker the SDK last
-///   saw idle is not joined (that would start the receiver application): `notice` says it
-///   stopped. If it can't be joined, `notice` says so. The chip says so as well (`notice`) for
-///   `lostWindow` (counted while the app is in front). A command that starts playback in that
-///   window, if the app has not already joined it, first joins the
-///   speaker again (`Hooks.startSession`, retried while discovery finds it again, within the
+///   connection is gone) and may still be playing our queue. Starting a session launches the
+///   receiver application when something else (YouTube, Spotify) runs on the speaker now
+///   (`GCKLaunchOptions.relaunchIfRunning` only protects our own application), so the app joins
+///   a lost speaker again on its own only when it is sure what runs there is ours: the app is in
+///   front, discovery has seen the speaker again since (`Hooks.speakerSighting`, newer than the
+///   wake), it is busy, and its status text is the one recorded while our session was connected
+///   (`recordSpeakerStatusText`). Then it is joined without loading anything
+///   (`Hooks.startSession`; the SDK joins our receiver application) and its queue is followed as
+///   after a resume, so the app shows what the speaker does now (#149). In every other case
+///   (idle: `notice` says it stopped; not seen since the wake; busy with something else or
+///   unreadable) nothing is started: the story is here, paused, `notice` says the connection was
+///   lost and `reconnectOffer` is the one-tap way to join it (a tap is consent, as the Cast
+///   button is). A command that starts playback in that window is consent too: it first joins
+///   the speaker again (`Hooks.startSession`, retried while discovery finds it again, within the
 ///   hold) and takes the session over like a resume: the speaker's own queue is followed
 ///   (adopted; if it isn't ours the story stays here, paused, with a notice), never overwritten
 ///   with the story this device held. If it can't be joined, the command plays here and the notice says the speaker may still
-///   be playing. Choosing a speaker, a stop, or the window passing forgets the loss.
+///   be playing. Choosing a speaker, a stop, or the window passing (counted while the app is in
+///   front) forgets the loss. A session the app asked for on its own is a join until the SDK
+///   says it started or failed, however long that takes: it never loads the story on the speaker,
+///   and a Stop casting while it is joined ends the session as soon as it starts.
 /// - A session may be resumed at launch: a time is kept (`CastResumeMarking`) while a session
 ///   is live or suspended, so a command in the first `launchHold` after a launch waits for the
 ///   SDK's resume to start, with a marker newer than `resumeWindow` or a saved bedtime/list run
@@ -170,6 +188,9 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     /// Joining a lost speaker again (when the app came to the front) did not settle in
     /// `commandHold` (internal).
     case rejoinGaveUp
+    /// The user tapped "Reconnect" (`reconnectOffer`): follow the speaker again, which is
+    /// consent to join it.
+    case reconnectRequested
   }
 
   /// What the model asks of the app.
@@ -187,10 +208,20 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     public var stopCasting: @MainActor () -> Void = {}
     /// Starts a session with the speaker `deviceID`; false if it can't be started.
     public var startSession: @MainActor (_ deviceID: String) -> Bool = { _ in false }
-    /// Whether the SDK last saw the speaker `deviceID` idle (no receiver application running):
-    /// there is nothing there to join, and starting a session would launch the receiver. False
-    /// when unknown or not discovered.
-    public var speakerIsIdle: @MainActor (_ deviceID: String) -> Bool = { _ in false }
+    /// Leaves the Cast session without asking the receiver to stop (the user's Stop casting while
+    /// the session's media is not ours: `endSessionAndStopCasting:NO`). The SDK still stops the
+    /// receiver when this phone is its only sender.
+    public var disconnect: @MainActor () -> Void = {}
+    /// Has discovery look for the speakers again (the app came to the front with a speaker
+    /// lost), so `speakerSighting` is current.
+    public var rescanSpeakers: @MainActor () -> Void = {}
+    /// What discovery last saw of the speaker `deviceID`; nil when it hasn't.
+    public var speakerSighting: @MainActor (_ deviceID: String) -> SpeakerSighting? = { _ in nil }
+    /// Asks the receiver for its status again, and treats what it reports next as the
+    /// session's first (a joined or resumed session's status may be on the way).
+    public var refreshReceiver: @MainActor () -> Void = {}
+    /// What the receiver has loaded now, as far as the SDK knows.
+    public var receiverMedia: @MainActor () -> ReceiverMedia? = { nil }
 
     public init() {}
   }
@@ -206,6 +237,8 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     if rejoining, let name = speaker?.name, deviceName == nil { return "Reconnecting to \(name)…" }
     switch state {
     case .connected(let name):
+      if awaitingReceiver { return "Reconnecting to \(name)…" }
+      if isDetached { return "Connected to \(name)" }
       let failed =
         engine.lastError == PlaybackEngine.castPlayFailedMessage
         || engine.lastError == PlaybackEngine.castNeedsInternetMessage
@@ -220,9 +253,15 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   public private(set) var notice: String?
   /// A command that starts playback is waiting for the session (Now Playing shows progress).
   public private(set) var isHoldingCommand = false
-  /// The speaker that was lost is being joined again: the SDK adapter treats the session that
-  /// starts next like a resumed one.
-  public private(set) var isRejoining = false
+  /// The speaker that was lost is being joined again (or was asked to be and hasn't answered
+  /// yet): the SDK adapter treats the session that starts next like a resumed one.
+  public var isRejoining: Bool { rejoining || joinPendingActive }
+  /// A session is connected but the story is here: its media is not ours (or the receiver didn't
+  /// answer), so nothing is sent to it. Stop casting still ends it.
+  public private(set) var isDetached = false
+  /// The name of the speaker the user can ask to follow again ("Reconnect to ..."); nil when
+  /// there is none.
+  public private(set) var reconnectOffer: String?
 
   @ObservationIgnored public var hooks = Hooks()
   @ObservationIgnored private let engine: PlaybackEngine
@@ -230,13 +269,14 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   @ObservationIgnored private let endpoint: any ContentEndpointProvider
   @ObservationIgnored private let catalog: CatalogStore
   @ObservationIgnored private var tail: Task<Void, Never>?
-  /// How long a resumed session waits for the receiver's first status before reloading.
+  /// How long a resumed session waits for the receiver's first status before leaving the speaker
+  /// alone (a wake brings the phone and its Wi-Fi back slowly).
   @ObservationIgnored private let receiverWait: Duration
   /// The session was resumed, so a story of ours may already be on the speaker.
   @ObservationIgnored private var resumedSession = false
   /// A resumed session whose receiver status hasn't arrived: nothing is reloaded or adopted
   /// until it does (the engine's place may be stale) or `receiverWait` passes.
-  @ObservationIgnored private var awaitingReceiver = false
+  private var awaitingReceiver = false
   @ObservationIgnored private var receiverWaitTask: Task<Void, Never>?
   /// The speaker the user is moving the story to, and whether it was playing when they asked:
   /// started once the current session has ended. `retried`: its start was refused once.
@@ -258,11 +298,30 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   @ObservationIgnored private var lostSpeaker: (name: String, id: String?)?
   @ObservationIgnored private var lostExpiry: Task<Void, Never>?
   @ObservationIgnored private let lostWindow: Duration
-  /// A session with `lostSpeaker` was asked for, and has neither started nor failed.
-  private var rejoining: Bool {
-    get { isRejoining }
-    set { isRejoining = newValue }
+  /// A session with `lostSpeaker` was asked for, and the app is still waiting for it (the chip
+  /// says "Reconnecting"). The wait is `commandHold`; a start that lands later is still a join
+  /// (`joinPending`).
+  private var rejoining = false
+  /// The app asked the SDK for a session on its own (not the user): whatever starts next, until
+  /// it starts or fails (or `joinWindow` passes), is that join, so nothing is ever loaded on
+  /// it. `id` is the speaker asked for.
+  @ObservationIgnored private var joinPending: (id: String?, until: Date)?
+  private var joinPendingActive: Bool {
+    guard let joinPending else { return false }
+    return now() < joinPending.until
   }
+  /// The user asked to stop casting while a join was under way: the session is ended as soon as
+  /// it starts, never adopted.
+  @ObservationIgnored private var stopAfterStart = false
+  /// What discovery must have seen of a lost speaker after: the wake, or the loss if later.
+  @ObservationIgnored private var wokeAt: Date?
+  @ObservationIgnored private var lostAt: Date?
+  /// The speaker's status text while our session was connected (what our application shows
+  /// there); a busy speaker with the same text is running ours.
+  @ObservationIgnored private var recordedStatusText: String?
+  /// Who "Reconnect" is for.
+  @ObservationIgnored private var reconnectTarget: (name: String, id: String?)?
+  @ObservationIgnored private var wakeGeneration = 0
   @ObservationIgnored private let rejoinRetry: Duration
   /// The session was suspended since it started (or its resume began): its end is a loss
   /// unless the receiver is gone.
@@ -271,6 +330,8 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   /// The app is in front. A lost speaker is joined again only then (however long the app was
   /// away), and a loss's window counts only then.
   @ObservationIgnored private var inFront = true
+  /// How long a join the app asked for stays a join.
+  @ObservationIgnored private static let joinWindow: TimeInterval = 120
   /// Joining the lost speaker again, started by the app coming to the front (or a loss found out
   /// while it is in front).
   @ObservationIgnored private var wakeRejoinTask: Task<Void, Never>?
@@ -298,7 +359,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   public init(
     engine: PlaybackEngine, castPlayer: any RemoteAudioPlayer,
     endpoint: any ContentEndpointProvider,
-    catalog: CatalogStore, receiverWait: Duration = .seconds(3),
+    catalog: CatalogStore, receiverWait: Duration = .seconds(15),
     moveRetryDelay: Duration = .milliseconds(250), commandHold: Duration = .seconds(8),
     rejoinRetry: Duration = .milliseconds(500), lostWindow: Duration = .seconds(300),
     launchHold: Duration = .seconds(5), resumeMarker: (any CastResumeMarking)? = nil,
@@ -354,7 +415,15 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   /// (#149), see `Event.foregrounded`.
   public func noteAppForegrounded() {
     inFront = true
+    wokeAt = now()
     send(.foregrounded)
+  }
+
+  /// What the speaker's status text is while our session runs on it (the SDK adapter calls this
+  /// when the session connects and whenever the speaker's status changes meanwhile; nil
+  /// forgets it).
+  public func recordSpeakerStatusText(_ text: String?) {
+    recordedStatusText = (text?.isEmpty == false) ? text : nil
   }
 
   /// Queues `event` behind the ones already sent. The returned task finishes once it's handled.
@@ -389,8 +458,12 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       await connected(name, receiver: receiver, resumed: resumed, deviceID: deviceID)
     case .startFailed:
       stopWaitingForReceiver()
-      if rejoining, let name = speaker?.name { noteUnreachable(name) }
+      let wasJoining = isRejoining
+      if wasJoining, let speaker { noteUnreachable(speaker) }
       rejoining = false
+      joinPending = nil
+      stopAfterStart = false
+      isDetached = false
       if pendingMove != nil { moveFailed() }
       // A resume that failed leaves the story on a speaker that can't be reached: the same as
       // the session being lost, if the session had been suspended.
@@ -405,6 +478,10 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     case .ended:
       stopWaitingForReceiver()
       resumedSession = false
+      if isDetached {
+        isDetached = false
+        withdrawOffer()
+      }
       let onSpeaker = engine.activePlayerKind == .remote
       let lost = onSpeaker && !endAskedFor && endLooksLikeALoss()
       logEnd(lost: lost)
@@ -451,16 +528,20 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     case .receiverWaitElapsed:
       guard awaitingReceiver else { return }
       stopWaitingForReceiver()
-      await giveUpSpeaker("it reported no status")
+      await leaveSpeaker(.silent, "it reported no status")
       await pauseIfAskedWhileRejoining()
     case .stopRequested:
       forgetMove()
       clearLoss()
+      cancelWakeRejoin()
+      // A join under way: whatever session starts is ended as soon as it does (never adopted).
+      if isRejoining { stopAfterStart = true }
       resumeMarker?.save(nil)
       switch state {
       case .connected, .suspended:
         endAskedFor = true
-        hooks.stopCasting()
+        // A session whose media isn't ours: the user leaves it, nothing is said to the receiver.
+        if isDetached { hooks.disconnect() } else { hooks.stopCasting() }
       case .idle, .connecting, .ending: break
       }
     case .moveRequested(let deviceID, let name):
@@ -479,18 +560,23 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     case .foregrounded:
       await foregrounded()
     case .rejoinGaveUp:
+      // The app stops waiting; a start that lands later is still a join (`joinPending`).
       if rejoining {
         rejoining = false
-        if let name = speaker?.name { noteUnreachable(name) }
+        if let speaker { noteUnreachable(speaker) }
       } else if let lost = lostSpeaker {
         lostSpeaker = nil
-        noteUnreachable(lost.name)
+        noteUnreachable(lost)
       }
+    case .reconnectRequested:
+      await reconnectRequested()
     }
   }
 
   /// The app is in front (`Event.foregrounded`).
   private func foregrounded() async {
+    // Whatever the app says about a speaker is on screen again: its time starts over (#149).
+    if notice != nil { expireLossLater() }
     switch state {
     case .connected:
       // A speaker session the SDK holds: what the receiver says now (it may have changed while
@@ -504,59 +590,158 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       // phone shows "Reconnecting".
       log.info("came to the front while the session is reconnecting")
     case .idle:
-      // A speaker lost while the app was away is joined again now, whatever the time away.
-      if lostSpeaker != nil { expireLossLater() }
+      // A speaker lost while the app was away is looked at now, whatever the time away.
       rejoinOnWake()
     case .connecting, .ending: break
     }
   }
 
-  /// Joins the lost speaker again, with the app in front, without loading anything (the session
-  /// that starts is taken over like a resume, `connected`). Retried while discovery finds it
-  /// again, within `commandHold`. A speaker last seen idle is not joined: nothing of ours runs
-  /// there, and starting a session would launch the receiver application.
+  /// What the app may do about a lost speaker on its own (`rejoinOnWake`).
+  private enum WakeVerdict {
+    /// Discovery has not seen the speaker since the wake: its status isn't known to be current.
+    case wait
+    /// Busy, with the status text recorded while our session was connected: ours runs there.
+    case join
+    /// Nothing runs there.
+    case idle
+    /// Busy with something else, or something we can't read: not ours to launch over.
+    case other
+  }
+
+  private func wakeVerdict(_ id: String) -> WakeVerdict {
+    let since = [wokeAt, lostAt].compactMap { $0 }.max() ?? .distantPast
+    guard let sighting = hooks.speakerSighting(id), sighting.at >= since else { return .wait }
+    if sighting.isIdle { return .idle }
+    if sighting.isBusy, let text = sighting.statusText, let recorded = recordedStatusText,
+      text == recorded
+    {
+      return .join
+    }
+    return .other
+  }
+
+  /// Looks at the lost speaker with the app in front, and joins it again on its own only when
+  /// that is safe (`wakeVerdict`); otherwise the story stays here with a notice and an offer to
+  /// reconnect. Never loads anything: the session that starts is taken over like a resume
+  /// (`connected`).
   private func rejoinOnWake() {
-    guard inFront, canRejoin, wakeRejoinTask == nil, let lost = lostSpeaker else { return }
-    guard let id = lost.id else {
-      log.error("lost speaker has no id to join it by")
-      lostSpeaker = nil
-      noteUnreachable(lost.name)
-      return
-    }
-    if hooks.speakerIsIdle(id) {
-      log.error("lost speaker is idle: nothing of ours is running there, not joining it")
-      lostSpeaker = nil
-      noteStopped(lost.name)
-      return
-    }
-    log.info("joining the lost speaker again")
+    guard inFront, canRejoin, wakeRejoinTask == nil, lostSpeaker != nil else { return }
+    startWakeRejoin(consented: false)
+  }
+
+  private func startWakeRejoin(consented: Bool) {
+    if !consented { hooks.rescanSpeakers() }
+    wakeGeneration += 1
+    let generation = wakeGeneration
     wakeRejoinTask = Task { [weak self] in
-      await self?.runWakeRejoin()
-      self?.wakeRejoinTask = nil
+      await self?.runWakeRejoin(consented: consented)
+      if self?.wakeGeneration == generation { self?.wakeRejoinTask = nil }
     }
   }
 
-  private func runWakeRejoin() async {
+  private func cancelWakeRejoin() {
+    wakeGeneration += 1
+    wakeRejoinTask?.cancel()
+    wakeRejoinTask = nil
+  }
+
+  /// `consented`: the user asked (Reconnect, or a command that starts playback): the speaker is
+  /// joined without looking at what runs there.
+  private func runWakeRejoin(consented: Bool) async {
+    guard let first = lostSpeaker else { return }
+    guard first.id != nil else {
+      log.error("lost speaker has no id to join it by")
+      lostSpeaker = nil
+      noteUnreachable(first)
+      return
+    }
     let clock = ContinuousClock()
     let deadline = clock.now + commandHold
+    /// The SDK was asked to join (it may have refused, or not found the speaker yet).
+    var asked = false
     while !Task.isCancelled {
       if canRejoin, let lost = lostSpeaker, let id = lost.id {
-        if hooks.startSession(id) {
+        var verdict = WakeVerdict.join
+        if !consented { verdict = wakeVerdict(id) }
+        switch verdict {
+        case .join:
+          asked = true
+          if hooks.startSession(id) {
+            log.info(
+              "joining the lost speaker: \(consented ? "the user asked" : "discovery sees our application on it", privacy: .public)"
+            )
+            joinStarted(id)
+            lostSpeaker = nil
+          }
+        case .idle:
+          log.error("lost speaker is idle: nothing of ours runs there, not joining it")
           lostSpeaker = nil
-          rejoining = true
-          rejoinEpoch = engine.holdEpoch
-          log.info("asked the SDK to join the lost speaker again")
+          noteStopped(lost.name)
+          return
+        case .other:
+          log.error(
+            "lost speaker is busy with something that isn't known to be ours: not joining it, offering to reconnect"
+          )
+          offerReconnect(lost)
+          return
+        case .wait: break
         }
       }
       // Settled: joined (the session's events took over) or given up on elsewhere.
       guard rejoining || lostSpeaker != nil else { return }
       guard clock.now < deadline else {
-        log.error("joining the lost speaker again didn't settle in time")
-        await send(.rejoinGaveUp).value
+        if rejoining || asked {
+          log.error("joining the lost speaker again didn't settle in time")
+          await send(.rejoinGaveUp).value
+        } else {
+          log.error(
+            "discovery has not seen the lost speaker again: not joining it, offering to reconnect"
+          )
+          if let lost = lostSpeaker { offerReconnect(lost) }
+        }
         return
       }
       try? await Task.sleep(for: rejoinRetry)
     }
+  }
+
+  /// The app asked the SDK for a session with `id` on its own account (not the user's choice of
+  /// a speaker): until it starts or fails, whatever session starts is a join.
+  private func joinStarted(_ id: String?) {
+    rejoining = true
+    joinPending = (id, now().addingTimeInterval(Self.joinWindow))
+    rejoinEpoch = engine.holdEpoch
+    withdrawOffer()
+  }
+
+  /// The user tapped "Reconnect".
+  private func reconnectRequested() async {
+    guard let target = reconnectTarget ?? lostSpeaker else { return }
+    switch state {
+    case .connected where isDetached:
+      await followDetachedSpeaker()
+    case .idle where !rejoining:
+      log.info("the user asked to reconnect to the lost speaker")
+      lostSpeaker = target
+      cancelWakeRejoin()
+      startWakeRejoin(consented: true)
+    default: break
+    }
+  }
+
+  /// A connected session whose media was not ours (or silent) is followed again: its status is
+  /// asked for, and what it reports is followed if it is our queue (never loaded over).
+  private func followDetachedSpeaker() async {
+    guard case .connected = state, engine.isLoaded else { return }
+    log.info("following the speaker's session again at the user's request")
+    isDetached = false
+    withdrawOffer()
+    notice = nil
+    lostExpiry?.cancel()
+    await engine.reattachRemote(castPlayer)
+    await hooks.deactivateLocalAudio()
+    hooks.refreshReceiver()
+    await resumeOnSpeaker(hooks.receiverMedia())
   }
 
   /// Starts the session for the pending move. The SDK may still refuse just after the old
@@ -608,23 +793,41 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       }
     }
     // A session someone chose (or the SDK resumed) is not the one we lost: forget that one, so
-    // a later command can't join a speaker the user has moved away from.
-    if !rejoining { clearLoss() }
+    // a later command can't join a speaker the user has moved away from. A join the app asked
+    // for, or the SDK resuming the session whose media was not ours, keeps what it says.
+    if !isRejoining && !isDetached { clearLoss() }
     suspendGivenUp = false
-    notice = nil
+    if !isDetached { notice = nil }
     state = .connecting
   }
 
   private func connected(
     _ name: String, receiver: ReceiverMedia?, resumed: Bool, deviceID: String?
   ) async {
+    // A start the app asked for itself (or of a session it left connected to a speaker that
+    // wasn't ours to touch) is a join: never a handover. A speaker the user chose meanwhile is
+    // not that join.
+    let joinFor = joinPendingActive ? joinPending?.id : nil
+    let sameSpeaker = joinFor == nil || deviceID == nil || joinFor == deviceID
+    let rejoined = ((rejoining || joinPendingActive) && sameSpeaker) || isDetached
+    let wasDetached = isDetached
     speaker = (name, deviceID)
-    let rejoined = rejoining
     log.info(
-      "session connected: resumed \(resumed, privacy: .public), rejoined \(rejoined, privacy: .public), receiver status known \(receiver?.status != nil, privacy: .public)"
+      "session connected: resumed \(resumed, privacy: .public), rejoined \(rejoined, privacy: .public), detached before \(wasDetached, privacy: .public), receiver status known \(receiver?.status != nil, privacy: .public)"
     )
     clearLoss()
     rejoining = false
+    joinPending = nil
+    isDetached = false
+    if stopAfterStart {
+      // The user said stop while this join was under way: end it, never adopt it.
+      stopAfterStart = false
+      log.info("a join the user cancelled started: ending it")
+      state = .connected(deviceName: name)
+      endAskedFor = true
+      hooks.stopCasting()
+      return
+    }
     suspendedSinceStart = false
     suspendGivenUp = false
     lastSuspendReason = nil
@@ -681,7 +884,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   private var isSettling: Bool {
     if rejoining || awaitingReceiver || launchWaiting { return true }
     switch state {
-    case .suspended: return !suspendGivenUp
+    case .suspended: return !suspendGivenUp && !isDetached
     case .connecting, .ending: return true
     case .connected, .idle: return false
     }
@@ -710,15 +913,16 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     while giveUpEpoch == epoch {
       var retryAt: Duration?
       if canRejoin, let lost = lostSpeaker {
+        // A command that starts playback is consent to join the speaker again.
+        cancelWakeRejoin()
         if let id = lost.id, hooks.startSession(id) {
           lostSpeaker = nil
-          rejoining = true
-          rejoinEpoch = engine.holdEpoch
+          joinStarted(id)
         } else if lost.id != nil {
           retryAt = rejoinRetry  // not found (yet): discovery may find it again
         } else {
           lostSpeaker = nil  // no id to join it by
-          noteUnreachable(lost.name)
+          noteUnreachable(lost)
         }
       }
       guard isSettling || retryAt != nil else { break }
@@ -763,10 +967,15 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   private func commandGaveUp() async {
     if rejoining {
       rejoining = false
-      if let name = speaker?.name { noteUnreachable(name) }
+      if let speaker { noteUnreachable(speaker) }
     } else if let lost = lostSpeaker {
       lostSpeaker = nil
-      noteUnreachable(lost.name)
+      noteUnreachable(lost)
+    } else if awaitingReceiver {
+      // The receiver still hasn't said what it plays: the command can't wait for it any longer,
+      // and nothing is sent to a speaker whose state is unknown.
+      stopWaitingForReceiver()
+      await leaveSpeaker(.silent, "it reported no status before a command gave up")
     } else if case .suspended(let name) = state, engine.activePlayerKind == .remote,
       lastSuspendReason?.isNetwork == true
     {
@@ -779,7 +988,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       log.error("session still suspended after the hold: treating the speaker as unreachable")
       await moveBackHere()
       suspendGivenUp = true
-      noteUnreachable(name)
+      if let speaker { noteUnreachable(speaker) } else { notice = Self.unreachableNotice(name) }
     }
   }
 
@@ -818,20 +1027,47 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   private func noteLost() {
     guard let speaker else { return }
     lostSpeaker = speaker
+    lostAt = now()
     notice = "Lost connection to \(speaker.name)."
     expireLossLater()
   }
 
-  /// The speaker is no longer playing our story (it was let go, stopped, or runs something
-  /// else): the story is here, paused, and the app says so.
+  /// The speaker is no longer playing our story (it was let go or stopped): the story is here,
+  /// paused, and the app says so. Nothing to reconnect to.
   private func noteStopped(_ name: String) {
     notice = "\(name) stopped. The story is paused here."
+    withdrawOffer()
     expireLossLater()
   }
 
-  private func noteUnreachable(_ name: String) {
-    notice = "Couldn\u{2019}t reach \(name). It may still be playing."
+  /// The speaker finished what it played (idle, finished): nothing plays there.
+  private func noteFinished(_ name: String) {
+    notice = "\(name) finished. The story is paused here."
+    withdrawOffer()
     expireLossLater()
+  }
+
+  private func noteUnreachable(_ target: (name: String, id: String?)) {
+    notice = Self.unreachableNotice(target.name)
+    offerReconnect(target)
+    expireLossLater()
+  }
+
+  static func unreachableNotice(_ name: String) -> String {
+    "Couldn\u{2019}t reach \(name). It may still be playing."
+  }
+
+  /// The user can ask the app to join this speaker again (`Event.reconnectRequested`).
+  private func offerReconnect(_ target: (name: String, id: String?)) {
+    guard target.id != nil else { return }
+    reconnectTarget = target
+    reconnectOffer = target.name
+    expireLossLater()
+  }
+
+  private func withdrawOffer() {
+    reconnectTarget = nil
+    reconnectOffer = nil
   }
 
   private func expireLossLater() {
@@ -839,16 +1075,18 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     lostExpiry = Task { [weak self, lostWindow] in
       try? await Task.sleep(for: lostWindow)
       guard !Task.isCancelled else { return }
-      // Not while the app is away: nobody could act on it, and the wake joins the speaker again.
+      // Not while the app is away: nobody could act on it, and the wake looks at the speaker
+      // again (and starts the window over).
       guard self?.inFront == true else { return }
       self?.clearLoss()
     }
   }
 
-  /// Forgets a loss: the speaker is not joined again and the notice goes.
+  /// Forgets a loss: the speaker is not joined again, nothing is offered and the notice goes.
   private func clearLoss() {
     lostSpeaker = nil
     notice = nil
+    withdrawOffer()
     lostExpiry?.cancel()
     lostExpiry = nil
   }
@@ -894,11 +1132,16 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   }
 
   /// Adopts the receiver's item when it is the current story or a later one of the queue we
-  /// loaded; anything else is not ours (`giveUpSpeaker`): nothing is ever loaded over what a
-  /// speaker has. With no receiver status yet it waits for one (the app adopts when it comes, or
-  /// gives up after `receiverWait`): the engine's place is stale.
+  /// loaded; anything else is not ours (`leaveSpeaker`): nothing is ever loaded over what a
+  /// speaker has, and nothing is sent to it. With no receiver status yet it waits for one (the
+  /// app adopts when it comes, or leaves the speaker alone after `receiverWait`): the engine's
+  /// place is stale.
   private func resumeOnSpeaker(_ receiver: ReceiverMedia?) async {
     guard engine.isLoaded, let current = engine.current else { return }
+    if receiver?.hasNoMedia == true {
+      await leaveSpeaker(.stopped, "its receiver has nothing loaded")
+      return
+    }
     guard receiver?.status != nil else {
       log.info("resumed: no receiver status yet, waiting for it")
       awaitingReceiver = true
@@ -923,14 +1166,21 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     // Only our own queue is followed: another sender's (even of the same stories) isn't ours.
     guard let receiver, let status = receiver.status else { return }
     guard castPlayer.owns(receiver.item) else {
-      await giveUpSpeaker("it is not playing our queue")
+      switch status {
+      case .ended: await leaveSpeaker(.finished, "it finished something that isn't ours")
+      case .failed: await leaveSpeaker(.stopped, "it has nothing playing")
+      case .playing, .paused, .buffering, .itemFinished:
+        await leaveSpeaker(.elsewhere, "it is not playing our queue")
+      }
       return
     }
     guard let target = episode(for: receiver), let index = catalog.index,
       RemoteQueue.episodes(startingAt: current, index: index, list: engine.playList).contains(
         where: { $0.id == target.id })
     else {
-      await giveUpSpeaker("it is on an item outside our queue")
+      // Our own queue, on an item the phone no longer has in its list: ours to reload.
+      log.info("resumed: our queue is on an item outside the list, reloading the story")
+      await reloadOnSpeaker()
       return
     }
     log.info("resumed: following the speaker's own queue")
@@ -941,20 +1191,67 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     castPlayer.resync()
   }
 
-  /// The speaker is not playing our queue (another sender's, stopped, or silent): the story
-  /// comes back here paused, the session is ended without stopping the speaker, and the app
-  /// says so. The speaker is not told anything, and nothing is loaded on it.
-  private func giveUpSpeaker(_ reason: String) async {
-    log.error("speaker not followed: \(reason, privacy: .public); the story comes back here")
-    let name = speaker?.name
+  /// Why the speaker is not followed.
+  private enum SpeakerOutcome {
+    /// Nothing is loaded, or what plays there stopped.
+    case stopped
+    /// It finished what it played.
+    case finished
+    /// Another sender's media plays there.
+    case elsewhere
+    /// It said nothing within `receiverWait`.
+    case silent
+
+    /// Only a receiver with nothing playing has its session ended.
+    var endsSession: Bool { self == .stopped || self == .finished }
+  }
+
+  /// The speaker is not playing our queue: the story comes back here paused and the app says
+  /// so. The speaker is never told anything and nothing is loaded on it. The SDK session is
+  /// ended only when nothing plays on the receiver (`.stopped`, `.finished`): the SDK stops the
+  /// receiver when this phone is its last sender (`GCKSessionManager.h`), so a session whose
+  /// media isn't ours (or whose state we can't read) stays connected (`isDetached`: "Connected
+  /// to ..."), until the user stops casting or taps Reconnect.
+  private func leaveSpeaker(_ outcome: SpeakerOutcome, _ reason: String) async {
+    log.error(
+      "speaker not followed: \(reason, privacy: .public); ending its session: \(outcome.endsSession, privacy: .public); the story comes back here"
+    )
+    let target = speaker
     castPlayer.freeze()
     resumedSession = false
-    // The SDK's end of the session we end here is neither a loss nor a speaker let go.
-    endAskedFor = true
+    if outcome.endsSession {
+      // The SDK's end of the session we end here is neither a loss nor a speaker let go.
+      endAskedFor = true
+    }
     await moveBackHere(speakerLost: true)
-    if let name { noteStopped(name) }
-    state = .ending
-    hooks.endSession()
+    switch outcome {
+    case .stopped:
+      if let name = target?.name { noteStopped(name) }
+    case .finished:
+      if let name = target?.name { noteFinished(name) }
+    case .elsewhere:
+      if let name = target?.name {
+        notice = "\(name) is playing something else. The story is paused here."
+        expireLossLater()
+      }
+      detach(target)
+    case .silent:
+      if let name = target?.name {
+        notice = "Couldn\u{2019}t hear from \(name). The story is paused here."
+        expireLossLater()
+      }
+      detach(target)
+    }
+    if outcome.endsSession {
+      state = .ending
+      hooks.endSession()
+    }
+  }
+
+  /// The session stays open and untouched; the story is here.
+  private func detach(_ target: (name: String, id: String?)?) {
+    isDetached = true
+    if let target { offerReconnect(target) }
   }
 
   /// The catalog story a receiver item is: by the episode id it carries, else by its URL path

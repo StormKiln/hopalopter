@@ -4,29 +4,41 @@ import Testing
 @testable import MWPKit
 
 /// #149: waking the phone after a long lock shows that the speaker is still casting and where it
-/// is, like any media app does. A speaker the SDK gave up (the connection broke while the app was
-/// away, however long) is joined again when the app is in front, with nothing loaded, and followed
-/// only while it still plays our queue. Otherwise the story is here, paused, and the app says why:
-/// never silent, never Play over a speaker that still plays our story, never a load over (or a
-/// pause of) another sender's media.
+/// is, like any media app does, but only when that is safe for whoever else uses the speaker:
+/// - the SDK's own resume is always followed;
+/// - a speaker the SDK gave up is joined again by the app on its own only when discovery has seen
+///   it again since the wake, it is busy, and its status text is the one recorded while our session
+///   was connected (our application is what runs there). Anything else (not seen yet, idle, busy
+///   with something else, unknown) is not joined: the story is here, paused, with a notice and a
+///   Reconnect offer, and a tap on it (or Play) is the consent to join;
+/// - joining never loads anything; only our own queue (its nonce) is followed;
+/// - a session whose media is not ours is never ended (the SDK stops the receiver when the last
+///   sender ends: `GCKSessionManager.h`); it is left alone, and nothing is paused, loaded or
+///   adopted on it.
 @Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct CastRejoinTests {
   typealias Rig = CastSessionModelTests.Rig
   let e01 = "legends-s1-e01"
   let living = "living-room-id"
+  let recorded = "Casting"
   let lostNotice = "Lost connection to Living Room."
   let stoppedNotice = "Living Room stopped. The story is paused here."
+  let finishedNotice = "Living Room finished. The story is paused here."
+  let elsewhereNotice = "Living Room is playing something else. The story is paused here."
+  let silentNotice = "Couldn\u{2019}t hear from Living Room. The story is paused here."
   let unreachableNotice = "Couldn\u{2019}t reach Living Room. It may still be playing."
 
-  /// Casting e01, playing at 410.
+  /// Casting e01, playing at 410; the speaker's status text while connected is `recorded`.
   func casting(
     commandHold: Duration = .seconds(60), lostWindow: Duration = .seconds(300),
-    now: @escaping @MainActor () -> Date = { Date() }
+    receiverWait: Duration = .seconds(60), now: @escaping @MainActor () -> Date = { Date() }
   ) async throws -> Rig {
     let rig = try await Rig(
-      commandHold: commandHold, rejoinRetry: .milliseconds(10), lostWindow: lostWindow, now: now)
+      receiverWait: receiverWait, commandHold: commandHold, rejoinRetry: .milliseconds(10),
+      lostWindow: lostWindow, now: now)
     await rig.playLocally(at: 300)
     await rig.send(.started(deviceName: "Living Room", deviceID: living))
     await rig.report(.playing(410), item: rig.own(e01, 1))
+    rig.model.recordSpeakerStatusText(recorded)
     return rig
   }
 
@@ -50,29 +62,44 @@ import Testing
     #expect(condition(), "\(what)")
   }
 
+  /// Discovery saw the speaker `after` this wake (a minute on, so it is after it).
+  func seen(
+    _ rig: Rig, idle: Bool = false, busy: Bool = true, text: String? = "Casting",
+    secondsAfterWake: Double = 60
+  ) {
+    rig.sighting = SpeakerSighting(
+      at: Date().addingTimeInterval(secondsAfterWake), isIdle: idle, isBusy: busy,
+      statusText: text)
+  }
+
+  /// The speaker as our application leaves it: busy, with the status text we recorded.
+  func seenAsOurs(_ rig: Rig) { seen(rig, text: recorded) }
+
   /// The SDK joined the speaker again; its (new) client holds `receiver`.
-  func joined(_ rig: Rig, _ receiver: ReceiverMedia?) async {
+  func joined(_ rig: Rig, _ receiver: ReceiverMedia?, resumed: Bool = true) async {
     await rig.send(.starting)
     await rig.send(
-      .started(deviceName: "Living Room", receiver: receiver, resumed: true, deviceID: living))
+      .started(deviceName: "Living Room", receiver: receiver, resumed: resumed, deviceID: living))
     await settle(rig)
   }
 
-  /// The speaker plays on, in our queue, at `position` (what its client holds after the join).
   func speakerPlaying(_ rig: Rig, at position: Double) -> ReceiverMedia {
     rig.remote.cache(.playing(position), item: rig.own(e01, 1))
     return rig.remote.snapshot
   }
 
-  /// Wakes the app and waits for it to ask the SDK to join the speaker.
-  func wake(_ rig: Rig, starts: Int = 1) async {
-    rig.model.noteAppForegrounded()
-    await waitUntil("the speaker is joined again") { rig.sessionStarts.count >= starts }
+  /// Another sender's media of the same story on the speaker.
+  var theirs: RemoteItem { RemoteItem(episodeId: e01, itemId: 1, nonce: "another-senders-queue") }
+
+  func wake(_ rig: Rig) { rig.model.noteAppForegrounded() }
+
+  func waitForJoin(_ rig: Rig) async {
+    await waitUntil("the speaker is joined again") { rig.sessionStarts.count >= 1 }
   }
 
-  // MARK: Still ours
+  // MARK: Joined on its own: what we recorded is what runs there
 
-  @Test func aLostSpeakerStillPlayingOurQueueIsJoinedAgainAndShownPlaying() async throws {
+  @Test func aLostSpeakerThatLooksLikeOursIsJoinedAgainAndShownPlaying() async throws {
     let rig = try await casting()
     rig.model.noteAppBackgrounded()
     await lose(rig)
@@ -80,22 +107,23 @@ import Testing
     #expect(rig.sessionStarts.isEmpty)  // not while the app is away
     let loads = rig.remote.loads.count
 
-    await wake(rig)
+    seenAsOurs(rig)
+    wake(rig)
+    await waitForJoin(rig)
     #expect(rig.sessionStarts == [living])
     #expect(rig.model.statusLine == "Reconnecting to Living Room…")
-    #expect(!rig.h.engine.isPlaying)  // nothing is shown as playing until the speaker says so
+    #expect(!rig.h.engine.isPlaying)
 
     await joined(rig, speakerPlaying(rig, at: 900))
 
-    #expect(rig.model.state == .connected(deviceName: "Living Room"))
     #expect(rig.model.statusLine == "Playing on Living Room")
     #expect(rig.model.notice == nil)
+    #expect(rig.model.reconnectOffer == nil)
     #expect(rig.h.engine.activePlayerKind == .remote)
     #expect(rig.h.engine.isPlaying)
     #expect(rig.h.engine.position == 900)
     #expect(rig.remote.loads.count == loads)  // nothing loaded on the speaker
 
-    // Pause and Play control the speaker.
     let pauses = rig.remote.pauseCount
     await rig.h.engine.togglePlayPause()
     #expect(!rig.h.engine.isPlaying)
@@ -111,12 +139,13 @@ import Testing
     let rig = try await casting()
     rig.model.noteAppBackgrounded()
     await lose(rig)
-    await wake(rig)
+    seenAsOurs(rig)
+    wake(rig)
+    await waitForJoin(rig)
     rig.remote.cache(.paused(777), item: rig.own(e01, 1))
     await joined(rig, rig.remote.snapshot)
 
     #expect(rig.model.statusLine == "Playing on Living Room")
-    #expect(rig.h.engine.activePlayerKind == .remote)
     #expect(!rig.h.engine.isPlaying)
     #expect(rig.h.engine.position == 777)
     let plays = rig.remote.playCount
@@ -125,21 +154,23 @@ import Testing
     #expect(rig.remote.playCount == plays + 1)
   }
 
-  /// The new client has no status yet: the speaker's answer is what is shown.
   @Test func theSpeakersFirstAnswerAfterTheJoinIsWhatIsShown() async throws {
     let rig = try await casting()
     rig.model.noteAppBackgrounded()
     await lose(rig)
-    await wake(rig)
+    seenAsOurs(rig)
+    wake(rig)
+    await waitForJoin(rig)
     rig.remote.forgetStatus()
     await joined(rig, rig.remote.snapshot)
-    #expect(rig.model.statusLine == "Playing on Living Room")
+    #expect(rig.model.statusLine == "Reconnecting to Living Room…")  // waiting for it
     #expect(!rig.h.engine.isPlaying)
 
     rig.remote.cache(.playing(905), item: rig.own(e01, 1))
     await rig.send(
       .receiverReported(ReceiverMedia(url: nil, status: .playing(905), item: rig.own(e01, 1))))
     await settle(rig)
+    #expect(rig.model.statusLine == "Playing on Living Room")
     #expect(rig.h.engine.isPlaying)
     #expect(rig.h.engine.position == 905)
   }
@@ -151,19 +182,21 @@ import Testing
     clock.date += 25 * 60
     await lose(rig)  // found out at the wake, 25 minutes on
     clock.date += 5
-    await wake(rig)
+    rig.sighting = SpeakerSighting(
+      at: clock.date + 10, isIdle: false, isBusy: true, statusText: recorded)
+    wake(rig)
+    await waitForJoin(rig)
     await joined(rig, speakerPlaying(rig, at: 1500))
     #expect(rig.h.engine.activePlayerKind == .remote)
     #expect(rig.h.engine.isPlaying)
     #expect(rig.h.engine.position == 1500)
   }
 
-  /// With the app already in front when the loss is found out (the wake came first), the speaker
-  /// is joined at once.
   @Test func aLossFoundWhileTheAppIsInFrontJoinsTheSpeakerAtOnce() async throws {
     let rig = try await casting()
     rig.model.noteAppBackgrounded()
-    rig.model.noteAppForegrounded()  // the wake
+    wake(rig)
+    seenAsOurs(rig)
     await lose(rig)  // the SDK finds the connection dead a moment later
     await waitUntil("the speaker is joined again") { rig.sessionStarts == [living] }
     await joined(rig, speakerPlaying(rig, at: 600))
@@ -171,102 +204,348 @@ import Testing
     #expect(rig.model.notice == nil)
   }
 
-  /// A loss's window counts while the app is in front: a loss found while away is still joined
-  /// at the wake however late.
-  @Test func aLossFoundWhileAwayIsRememberedUntilTheAppIsInFront() async throws {
-    let rig = try await casting(lostWindow: .milliseconds(40))
+  /// A loss's window counts while the app is in front: a loss found while away is still there at
+  /// the wake however late, and its notice expires from the wake on (re-armed on every wake).
+  @Test func aLossFoundWhileAwayIsRememberedAndItsNoticeExpiresFromTheWake() async throws {
+    let rig = try await casting(lostWindow: .milliseconds(60))
     rig.model.noteAppBackgrounded()
     await lose(rig)
-    try? await Task.sleep(for: .milliseconds(200))
-    #expect(rig.model.notice == lostNotice)
+    try? await Task.sleep(for: .milliseconds(250))
+    #expect(rig.model.notice == lostNotice, "not while the app is away")
 
-    await wake(rig)
-    await joined(rig, speakerPlaying(rig, at: 700))
-    #expect(rig.h.engine.isPlaying)
+    seen(rig, text: "Something else")  // not joined: the notice only expires
+    wake(rig)
+    await waitUntil("the notice expires after the wake") { rig.model.notice == nil }
+    #expect(rig.model.reconnectOffer == nil)
+    #expect(rig.sessionStarts.isEmpty)
   }
 
-  // MARK: No longer ours: the story is here, paused, and the app says so
+  // MARK: Not joined on its own: the story is here, paused, and a tap is the consent
 
-  /// What the phone does when the speaker can't be followed: paused here, the speaker left alone,
-  /// the session ended without stopping it, and a notice.
-  func expectBackHerePaused(_ rig: Rig, pauses: Int, loads: Int, notice: String? = nil) async {
+  /// Not seen since the wake (discovery has not re-scanned it, or what it holds is older): its
+  /// status is not known to be current.
+  @Test(arguments: [nil, -60.0])
+  func aSpeakerNotSeenSinceTheWakeIsNotJoined(secondsAfterWake: Double?) async throws {
+    let rig = try await casting(commandHold: .milliseconds(150))
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    if let secondsAfterWake {
+      seen(rig, text: recorded, secondsAfterWake: secondsAfterWake)
+    }
+    wake(rig)
+    try? await Task.sleep(for: .milliseconds(400))
+    #expect(rig.sessionStarts.isEmpty)
+    #expect(rig.model.notice == lostNotice)
+    #expect(rig.model.reconnectOffer == "Living Room")
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(!rig.h.engine.isPlaying)
+  }
+
+  @Test func aSpeakerSeenLateEnoughIsJoinedWhenItAppears() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    wake(rig)
+    try? await Task.sleep(for: .milliseconds(60))
+    #expect(rig.sessionStarts.isEmpty)  // waiting for discovery
+    seenAsOurs(rig)
+    await waitForJoin(rig)
+    #expect(rig.sessionStarts == [living])
+  }
+
+  /// Busy with something that is not what we recorded (YouTube, Spotify, or our own application
+  /// showing something else), or with a status we can't read: never joined on its own.
+  @Test(arguments: [("YouTube", true), (nil, true), ("Casting", false)])
+  func aSpeakerBusyWithAnotherApplicationIsNotTouched(text: String?, busy: Bool) async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    seen(rig, busy: busy, text: text)
+    wake(rig)
+    await settle(rig)
+    try? await Task.sleep(for: .milliseconds(80))
+    #expect(rig.sessionStarts.isEmpty, "joining would launch our receiver over theirs")
+    #expect(rig.model.notice == lostNotice)
+    #expect(rig.model.reconnectOffer == "Living Room")
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(!rig.receiverStopped)
+  }
+
+  /// Idle: nothing runs there, so nothing is joined (starting a session would launch the receiver
+  /// application, a splash on a TV), and there is nothing to reconnect to.
+  @Test func anIdleSpeakerIsNotJoinedAndNothingIsOffered() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    seen(rig, idle: true, busy: false, text: nil)
+    wake(rig)
+    await settle(rig)
+    #expect(rig.sessionStarts.isEmpty)
+    #expect(rig.model.notice == stoppedNotice)
+    #expect(rig.model.reconnectOffer == nil)
+    #expect(rig.h.engine.activePlayerKind == .local)
+  }
+
+  /// A tap on Reconnect is consent, as the Cast button is: the speaker is joined without
+  /// loading anything and our queue followed.
+  @Test func tappingReconnectJoinsAndFollowsOurQueue() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    seen(rig, text: "YouTube")
+    wake(rig)
+    await settle(rig)
+    #expect(rig.sessionStarts.isEmpty)
+    let loads = rig.remote.loads.count
+
+    await rig.send(.reconnectRequested)
+    await waitForJoin(rig)
+    #expect(rig.sessionStarts == [living])
+    await joined(rig, speakerPlaying(rig, at: 1200))
+
+    #expect(rig.model.statusLine == "Playing on Living Room")
+    #expect(rig.model.reconnectOffer == nil)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.position == 1200)
+    #expect(rig.remote.loads.count == loads)
+  }
+
+  /// The tap finds someone else's media there: left connected and untouched, never ended.
+  @Test func tappingReconnectOntoAnotherSendersMediaLeavesItAloneAndConnected() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    wake(rig)
+    await settle(rig)
+    let pauses = rig.remote.pauseCount
+    let loads = rig.remote.loads.count
+
+    await rig.send(.reconnectRequested)
+    await waitForJoin(rig)
+    rig.remote.cache(.playing(50), item: theirs)
+    await joined(rig, rig.remote.snapshot)
+    expectLeftAlone(rig, pauses: pauses, loads: loads, notice: elsewhereNotice)
+  }
+
+  // MARK: A session whose media is not ours is never ended, nothing is sent to it
+
+  /// The phone has the story paused; the session is left open and untouched (ending it would
+  /// stop the receiver when this phone is the last sender, whatever it plays).
+  func expectLeftAlone(_ rig: Rig, pauses: Int, loads: Int, notice: String) {
     #expect(rig.h.engine.activePlayerKind == .local)
     #expect(!rig.h.engine.isPlaying)
     #expect(rig.h.engine.current?.id == e01)
     #expect(rig.h.engine.isLoaded)
-    #expect(rig.model.notice == (notice ?? stoppedNotice))
-    #expect(rig.endSessionCalls == 1)
+    #expect(rig.model.notice == notice)
+    #expect(rig.endSessionCalls == 0, "a session that isn't ours to stop is not ended")
     #expect(rig.stopCastingCalls == 0)
+    #expect(!rig.receiverStopped, "the receiver keeps playing")
     #expect(rig.remote.pauseCount == pauses, "the speaker is not told to pause")
     #expect(rig.remote.loads.count == loads, "nothing is loaded on the speaker")
+    #expect(rig.remote.adoptions.isEmpty, "their media is not adopted")
+    #expect(rig.model.isDetached)
+    #expect(rig.model.statusLine == "Connected to Living Room")
     #expect(!rig.h.player.isPlaying)
-    // The SDK reports the end we asked for: neither a loss nor a second notice.
-    await rig.send(.ending)
-    await rig.send(.ended)
-    #expect(rig.model.state == .idle)
-    #expect(rig.model.notice == (notice ?? stoppedNotice))
-    #expect(rig.sessionStarts.count == 1)
   }
 
-  @Test func aSpeakerPlayingAnotherSendersMediaIsLeftAloneAndTheStoryIsHerePaused() async throws {
+  @Test func aJoinedSpeakerPlayingAnotherSendersMediaIsLeftAloneAndConnected() async throws {
     let rig = try await casting()
+    rig.otherSenders = 0  // the worst case: this phone is the only sender
     rig.model.noteAppBackgrounded()
     await lose(rig)
-    await wake(rig)
+    seenAsOurs(rig)
+    wake(rig)
+    await waitForJoin(rig)
     let pauses = rig.remote.pauseCount
     let loads = rig.remote.loads.count
-    // The same story, loaded by someone else (another nonce).
-    let theirs = RemoteItem(episodeId: e01, itemId: 1, nonce: "another-senders-queue")
-    await joined(
-      rig, ReceiverMedia(url: nil, status: .playing(50), item: theirs))
+    rig.remote.cache(.playing(50), item: theirs)
+    await joined(rig, rig.remote.snapshot)
+    expectLeftAlone(rig, pauses: pauses, loads: loads, notice: elsewhereNotice)
 
-    await expectBackHerePaused(rig, pauses: pauses, loads: loads)
-    #expect(rig.remote.adoptions.isEmpty, "their media is not adopted")
-    #expect(rig.model.statusLine == nil)
+    // Later session events never load on it either: it was not started by the user.
+    await rig.send(.suspended)
+    await rig.send(.starting)
+    await rig.send(
+      .started(
+        deviceName: "Living Room", receiver: rig.remote.snapshot, resumed: true, deviceID: living))
+    await settle(rig)
+    #expect(rig.remote.loads.count == loads)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(!rig.receiverStopped)
+
+    // Stop casting is the user's own word; it leaves the session, and asks nothing of the
+    // receiver (the SDK may still stop it when this phone is its only sender).
+    await rig.send(.stopRequested)
+    #expect(rig.disconnectCalls == 1)
+    #expect(rig.stopCastingCalls == 0)
   }
 
-  @Test func aSpeakerWithNothingToSayIsGivenUpAfterTheWait() async throws {
+  /// Our application with nothing loaded: nothing plays, so ending the session stops nothing.
+  @Test func anIdleReceiverWithNothingLoadedEndsTheSessionAndSaysSo() async throws {
     let rig = try await casting()
     rig.model.noteAppBackgrounded()
     await lose(rig)
-    await wake(rig)
+    seenAsOurs(rig)
+    wake(rig)
+    await waitForJoin(rig)
     let pauses = rig.remote.pauseCount
     let loads = rig.remote.loads.count
     rig.remote.forgetStatus()
+    rig.remote.receiverHasNoMedia = true
     await joined(rig, rig.remote.snapshot)
-    #expect(rig.model.state == .connected(deviceName: "Living Room"))  // still waiting for it
-    await rig.send(.receiverWaitElapsed)
-    await settle(rig)
 
-    await expectBackHerePaused(rig, pauses: pauses, loads: loads)
+    #expect(rig.endSessionCalls == 1)
+    #expect(rig.model.notice == stoppedNotice)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.remote.pauseCount == pauses)
+    #expect(rig.remote.loads.count == loads)
+    await rig.send(.ending)
+    await rig.send(.ended)
+    #expect(rig.model.state == .idle)
+    #expect(rig.model.notice == stoppedNotice)
+    #expect(rig.sessionStarts.count == 1)
   }
 
-  /// The receiver reports the end of something that isn't carried by our queue (it went idle
-  /// after another app's media, or reset): not ours either.
-  @Test func anIdleReceiverThatFinishedSomethingElseIsNotOurs() async throws {
+  /// Idle FINISHED of something not ours: finished, nothing playing, so the session ends.
+  @Test func aFinishedIdleReceiverIsSaidToHaveFinished() async throws {
     let rig = try await casting()
     rig.model.noteAppBackgrounded()
     await lose(rig)
-    await wake(rig)
+    seenAsOurs(rig)
+    wake(rig)
+    await waitForJoin(rig)
+    let loads = rig.remote.loads.count
+    await joined(rig, ReceiverMedia(url: nil, status: .ended, item: RemoteItem(episodeId: nil)))
+    #expect(rig.model.notice == finishedNotice)
+    #expect(rig.endSessionCalls == 1)
+    #expect(rig.remote.loads.count == loads)
+    #expect(rig.h.engine.activePlayerKind == .local)
+  }
+
+  // MARK: A slow status after a resume
+
+  /// The receiver is slow to answer after the SDK resumed the session (Wi-Fi coming back): the
+  /// phone keeps saying "Reconnecting", then leaves the session and the speaker alone with a
+  /// notice and a Reconnect offer; a tap asks again, and the answer is followed.
+  @Test func aSlowStatusNeverEndsTheSessionAndAReconnectTapAsksAgain() async throws {
+    let rig = try await casting()
+    await rig.send(.suspended)
+    rig.remote.forgetStatus()
+    await rig.send(.starting)
+    await rig.send(
+      .started(
+        deviceName: "Living Room", receiver: rig.remote.snapshot, resumed: true, deviceID: living))
+    #expect(rig.model.statusLine == "Reconnecting to Living Room…")
+    #expect(rig.h.engine.activePlayerKind == .remote)
     let pauses = rig.remote.pauseCount
     let loads = rig.remote.loads.count
-    await joined(
-      rig, ReceiverMedia(url: nil, status: .ended, item: RemoteItem(episodeId: nil)))
-    await expectBackHerePaused(rig, pauses: pauses, loads: loads)
+
+    await rig.send(.receiverWaitElapsed)
+    #expect(rig.model.notice == silentNotice)
+    #expect(rig.model.reconnectOffer == "Living Room")
+    #expect(rig.endSessionCalls == 0)
+    #expect(!rig.receiverStopped)
+    #expect(rig.remote.pauseCount == pauses)
+    #expect(rig.remote.loads.count == loads)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(rig.model.isDetached)
+
+    let refreshes = rig.refreshes
+    await rig.send(.reconnectRequested)
+    #expect(rig.refreshes == refreshes + 1)
+    #expect(rig.model.statusLine == "Reconnecting to Living Room…")
+    rig.remote.cache(.playing(1300), item: rig.own(e01, 1))
+    await rig.send(
+      .receiverReported(ReceiverMedia(url: nil, status: .playing(1300), item: rig.own(e01, 1))))
+    await settle(rig)
+    #expect(rig.model.statusLine == "Playing on Living Room")
+    #expect(rig.model.notice == nil)
+    #expect(rig.model.reconnectOffer == nil)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.position == 1300)
+    #expect(rig.remote.loads.count == loads)
+  }
+
+  /// A command that starts playback can't wait for a receiver that says nothing: it gives up
+  /// after the hold, and the speaker is left alone (never ended, never told anything).
+  @Test func aCommandThatGivesUpWaitingForAStatusLeavesTheSpeakerAlone() async throws {
+    let rig = try await casting(commandHold: .milliseconds(100))
+    await rig.send(.suspended)
+    rig.remote.forgetStatus()
+    await rig.send(.starting)
+    await rig.send(
+      .started(
+        deviceName: "Living Room", receiver: rig.remote.snapshot, resumed: true, deviceID: living))
+    #expect(rig.model.statusLine == "Reconnecting to Living Room…")
+    let pauses = rig.remote.pauseCount
+    let loads = rig.remote.loads.count
+
+    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    await settle(rig)
+    #expect(rig.model.notice == silentNotice)
+    #expect(rig.endSessionCalls == 0)
+    #expect(!rig.receiverStopped)
+    #expect(rig.remote.pauseCount == pauses)
+    #expect(rig.remote.loads.count == loads)
+    #expect(rig.h.engine.activePlayerKind == .local)
+  }
+
+  // MARK: Joins that never settle, or the user's stop
+
+  /// The SDK's start takes longer than the app waits: the app says it couldn't reach the speaker,
+  /// but the start is still a join, never a handover: when it lands nothing is loaded.
+  @Test func aJoinThatLandsAfterTheAppGaveUpNeverLoadsTheStoryOnTheSpeaker() async throws {
+    let rig = try await casting(commandHold: .milliseconds(100))
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    seenAsOurs(rig)
+    wake(rig)
+    await waitUntil("the app gave up waiting") { rig.model.notice == unreachableNotice }
+    #expect(rig.model.isRejoining, "the next session is still a join")
+    let loads = rig.remote.loads.count
+    let pauses = rig.remote.pauseCount
+
+    // The start lands late, on someone else's media: left alone, nothing loaded.
+    rig.remote.cache(.playing(50), item: theirs)
+    await joined(rig, rig.remote.snapshot, resumed: false)
+    expectLeftAlone(rig, pauses: pauses, loads: loads, notice: elsewhereNotice)
+    #expect(!rig.model.isRejoining)
+  }
+
+  @Test func aJoinThatLandsLateOnOurQueueIsFollowedWithoutALoad() async throws {
+    let rig = try await casting(commandHold: .milliseconds(100))
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    seenAsOurs(rig)
+    wake(rig)
+    await waitUntil("the app gave up waiting") { rig.model.notice == unreachableNotice }
+    let loads = rig.remote.loads.count
+
+    await joined(rig, speakerPlaying(rig, at: 640), resumed: false)
+    #expect(rig.model.statusLine == "Playing on Living Room")
+    #expect(rig.model.notice == nil)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.position == 640)
+    #expect(rig.remote.loads.count == loads)
   }
 
   @Test func aJoinTheSdkRefusesLeavesTheStoryHerePausedWithANotice() async throws {
     let rig = try await casting()
     rig.model.noteAppBackgrounded()
     await lose(rig)
-    await wake(rig)
+    seenAsOurs(rig)
+    wake(rig)
+    await waitForJoin(rig)
     await rig.send(.starting)
     await rig.send(.startFailed)
     await settle(rig)
 
     #expect(rig.model.notice == unreachableNotice)
+    #expect(rig.model.reconnectOffer == "Living Room")
     #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(!rig.h.engine.isPlaying)
     #expect(rig.endSessionCalls == 0)
     #expect(rig.sessionStarts.count == 1, "no retry loop")
     #expect(!rig.model.isRejoining)
@@ -274,32 +553,48 @@ import Testing
 
   @Test func aSpeakerThatIsNotFoundInTimeIsGivenUpWithANotice() async throws {
     let rig = try await casting(commandHold: .milliseconds(120))
-    rig.startSessionResult = false  // discovery doesn't find it
+    rig.startSessionResult = false  // the SDK can't find it to start
     rig.model.noteAppBackgrounded()
     await lose(rig)
-    rig.model.noteAppForegrounded()
+    seenAsOurs(rig)
+    wake(rig)
     await waitUntil("it gave up") { rig.model.notice == unreachableNotice }
     #expect(rig.sessionStarts.count > 1, "retried while discovery looked")
-    #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(!rig.h.engine.isPlaying)
     let starts = rig.sessionStarts.count
     try? await Task.sleep(for: .milliseconds(80))
     #expect(rig.sessionStarts.count == starts, "and stopped")
   }
 
-  /// A speaker the SDK last saw idle has nothing of ours running: joining would launch its
-  /// receiver application (a splash on a TV), so it is not joined.
-  @Test func anIdleSpeakerIsNotJoined() async throws {
+  /// Stop casting while the app is joining the speaker again: the join is cancelled, and when
+  /// the session starts anyway it is stopped, not adopted.
+  @Test func stopCastingWhileJoiningNeverAdoptsTheSession() async throws {
     let rig = try await casting()
-    rig.speakerIdle = true
     rig.model.noteAppBackgrounded()
     await lose(rig)
-    rig.model.noteAppForegrounded()
-    await settle(rig)
-    #expect(rig.sessionStarts.isEmpty)
-    #expect(rig.model.notice == stoppedNotice)
+    seenAsOurs(rig)
+    wake(rig)
+    await waitForJoin(rig)
+    await rig.send(.stopRequested)
+    #expect(!rig.model.isRejoining || rig.stopCastingCalls == 0)
+
+    await joined(rig, speakerPlaying(rig, at: 500))
+    #expect(rig.remote.adoptions.isEmpty)
+    #expect(rig.stopCastingCalls == 1)
     #expect(rig.h.engine.activePlayerKind == .local)
     #expect(!rig.h.engine.isPlaying)
+  }
+
+  @Test func stopCastingWhileWaitingForDiscoveryCancelsTheWake() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    wake(rig)  // not seen yet: waiting
+    await settle(rig)
+    await rig.send(.stopRequested)
+    seenAsOurs(rig)
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(rig.sessionStarts.isEmpty)
+    #expect(rig.model.reconnectOffer == nil)
   }
 
   // MARK: A speaker let go is said so too
@@ -312,6 +607,7 @@ import Testing
     await rig.send(.endReported(CastSessionEndError(code: code, isCastError: true)))
     await rig.send(.ended)
     #expect(rig.model.notice == stoppedNotice)
+    seenAsOurs(rig)
     rig.model.noteAppForegrounded()
     await settle(rig)
     #expect(rig.sessionStarts.isEmpty, "someone else cast, or it was told to stop: not joined")

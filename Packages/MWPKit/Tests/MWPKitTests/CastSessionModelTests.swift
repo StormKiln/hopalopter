@@ -39,12 +39,21 @@ import Testing
     /// Who the app says is listening (for adopting a story the speaker already plays).
     var listeners = [a]
     var stopCastingCalls = 0
+    var disconnectCalls = 0
+    var rescans = 0
     /// Devices a session was started with (moving to another speaker).
     var sessionStarts: [String] = []
     /// What starting a session returns (false: the SDK refused).
     var startSessionResult = true
-    /// The SDK last saw the speaker idle (no receiver application running).
-    var speakerIdle = false
+    /// What discovery last saw of the speaker (nil: not since the app came to the front).
+    var sighting: SpeakerSighting?
+    /// Other phones with a session on the speaker. The SDK: when this phone is the only sender,
+    /// ending its session stops the receiver, whatever is asked (`GCKSessionManager.h`).
+    var otherSenders = 0
+    /// The receiver app was stopped by this phone's session ending (the model of the SDK's rule).
+    var receiverStopped = false
+    /// Times the receiver was asked for its status through the adapter.
+    var refreshes = 0
 
     init(
       castPlayer custom: (any RemoteAudioPlayer)? = nil, receiverWait: Duration = .seconds(60),
@@ -67,16 +76,35 @@ import Testing
         moveRetryDelay: .seconds(60),  // tests send `.moveRetryElapsed` themselves
         commandHold: commandHold, rejoinRetry: rejoinRetry, lostWindow: lostWindow,
         launchHold: launchHold, resumeMarker: resumeMarker, now: now)
-      hooks.endSession = { [unowned self] in self.endSessionCalls += 1 }
-      hooks.deactivateLocalAudio = { [unowned self] in self.deactivations += 1 }
-      hooks.savePoint = { [unowned self] in self.savePoints += 1 }
-      hooks.listeners = { [unowned self] in self.listeners }
-      hooks.stopCasting = { [unowned self] in self.stopCastingCalls += 1 }
-      hooks.startSession = { [unowned self] device in
-        self.sessionStarts.append(device)
-        return self.startSessionResult
+      // Weak: a join or a wait the model's tasks still run when a test ends must not reach a
+      // rig that is gone.
+      hooks.endSession = { [weak self] in
+        guard let self else { return }
+        endSessionCalls += 1
+        if otherSenders == 0 { receiverStopped = true }
       }
-      hooks.speakerIsIdle = { [unowned self] _ in self.speakerIdle }
+      hooks.deactivateLocalAudio = { [weak self] in self?.deactivations += 1 }
+      hooks.savePoint = { [weak self] in self?.savePoints += 1 }
+      hooks.listeners = { [weak self] in self?.listeners ?? [] }
+      hooks.stopCasting = { [weak self] in
+        guard let self else { return }
+        stopCastingCalls += 1
+        receiverStopped = true
+      }
+      hooks.startSession = { [weak self] device in
+        guard let self else { return false }
+        sessionStarts.append(device)
+        return startSessionResult
+      }
+      hooks.disconnect = { [weak self] in
+        guard let self else { return }
+        disconnectCalls += 1
+        if otherSenders == 0 { receiverStopped = true }
+      }
+      hooks.rescanSpeakers = { [weak self] in self?.rescans += 1 }
+      hooks.speakerSighting = { [weak self] _ in self?.sighting }
+      hooks.refreshReceiver = { [weak self] in self?.refreshes += 1 }
+      hooks.receiverMedia = { [weak self] in self?.remote.snapshot }
       model.hooks = hooks
     }
 
@@ -317,16 +345,20 @@ import Testing
 
   /// Whatever a resumed speaker plays that isn't our queue is left alone (#149): nothing is loaded
   /// on it, it is not told to pause, and the story is here, paused, with a notice.
-  func expectGivenUp(_ rig: Rig, pauses: Int, loads: Int) {
+  func expectGivenUp(_ rig: Rig, pauses: Int, loads: Int, notice: String) {
     #expect(rig.remote.adoptions.isEmpty)
     #expect(rig.remote.loads.count == loads)
     #expect(rig.remote.pauseCount == pauses)
-    #expect(rig.endSessionCalls == 1)
+    // The SDK stops the receiver when its last sender ends: a session whose media isn't ours is
+    // never ended, so the receiver keeps playing.
+    #expect(rig.endSessionCalls == 0)
+    #expect(!rig.receiverStopped)
     #expect(rig.stopCastingCalls == 0)
     #expect(rig.h.engine.activePlayerKind == .local)
     #expect(!rig.h.engine.isPlaying)
     #expect(rig.h.engine.current?.id == "legends-s1-e01")
-    #expect(rig.model.notice == "Living Room stopped. The story is paused here.")
+    #expect(rig.model.notice == notice)
+    #expect(rig.model.isDetached)
   }
 
   @Test func resumeWithMediaThatIsNotOursLeavesItAloneAndBringsTheStoryBackPaused() async throws {
@@ -336,7 +368,9 @@ import Testing
     let other = ReceiverMedia(
       url: URL(string: "https://elsewhere.example.com/other.m4a")!, status: .playing(30))
     await rig.send(.started(deviceName: "Living Room", receiver: other))
-    expectGivenUp(rig, pauses: pauses, loads: 1)
+    expectGivenUp(
+      rig, pauses: pauses, loads: 1,
+      notice: "Living Room is playing something else. The story is paused here.")
   }
 
   @Test func resumeWithoutReceiverMediaBringsTheStoryBackPausedAfterTheWait() async throws {
@@ -347,7 +381,9 @@ import Testing
     #expect(rig.remote.loads.count == 1)  // waits for the receiver rather than reload
     #expect(rig.h.engine.activePlayerKind == .remote)
     await rig.send(.receiverWaitElapsed)
-    expectGivenUp(rig, pauses: pauses, loads: 1)
+    expectGivenUp(
+      rig, pauses: pauses, loads: 1,
+      notice: "Couldn\u{2019}t hear from Living Room. The story is paused here.")
   }
 
   @Test func endAfterSuspensionSavesAndComesBackHere() async throws {
@@ -837,7 +873,8 @@ import Testing
     }
     #expect(rig.h.engine.activePlayerKind == .local)
     #expect(rig.remote.loads.count == 1)
-    #expect(rig.endSessionCalls == 1)
+    #expect(rig.endSessionCalls == 0)
+    #expect(!rig.receiverStopped)
   }
 
   @Test func theKeyChangeReloadsAnEndOfStoryPauseIntoTheQueue() async throws {
@@ -872,7 +909,8 @@ import Testing
     #expect(rig.remote.loads.count == 1)
     #expect(rig.h.engine.activePlayerKind == .local)
     #expect(!rig.h.engine.isPlaying)
-    #expect(rig.endSessionCalls == 1)
+    #expect(rig.endSessionCalls == 0)
+    #expect(!rig.receiverStopped)
   }
 
   @Test func aResumeWaitingForTheReceiverGetsAFinishedQueueAsItsFirstStatus() async throws {
@@ -928,7 +966,7 @@ import Testing
     // second story. What the receiver says when asked shows it is on the third.
     let cached = ReceiverMedia(
       url: e02CDN, status: .playing(20), item: rig.own("legends-s1-e02", 2))
-    rig.remote.cache(.playing(0), item: item("legends-s2-e01", 3))
+    rig.remote.cache(.playing(0), item: rig.own("legends-s2-e01", 3))
     await rig.send(
       .started(deviceName: "Living Room", receiver: cached, resumed: true), clientHoldsIt: false)
     for _ in 0..<10 { await Task.yield() }

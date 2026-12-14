@@ -308,7 +308,7 @@ import Testing
     remote.report(.playing(5))
     log.events = []  // the engine was told; it has since lost the state
 
-    remote.cache(.playing(60))
+    remote.cache(.playing(60), item: remote.ours())
     player.resync()
     #expect(remote.statusRequests == 1)
     #expect(log.events.contains(.time(60)))
@@ -317,7 +317,7 @@ import Testing
     #expect(!log.events.contains(.playState(true)))
 
     log.events = []
-    remote.cache(.paused(61))
+    remote.cache(.paused(61), item: remote.ours())
     player.resync()
     #expect(log.events.contains(.playState(false)))
     #expect(log.events.contains(.time(61)))

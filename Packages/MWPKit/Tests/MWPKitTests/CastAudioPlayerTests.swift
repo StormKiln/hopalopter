@@ -30,23 +30,40 @@ import Testing
   private var loading = false
   /// The item the SDK is on ahead of the statuses delivered (it moves before they arrive).
   var currentItemAhead: RemoteItem?
-  var liveStatus: RemoteStatus? { loading ? nil : cached?.status }
-  var currentItem: RemoteItem? { loading ? nil : (currentItemAhead ?? cached?.item) }
-  /// What the client holds as a `ReceiverMedia`, as a resume's snapshot would be taken from it
-  /// (the bridge's `receiverMedia()`); nil status on a fresh client.
-  var snapshot: ReceiverMedia {
-    ReceiverMedia(url: nil, status: liveStatus, item: currentItem)
+  /// As the bridge: only a status of our own queue (its item carries the nonce of the latest
+  /// load) is the SDK's current one for it; another sender's, or an item with none, is not.
+  private var cachedIsOurs: Bool {
+    guard !loading, let nonce = nonces.last, let item = currentItemAhead ?? cached?.item else {
+      return false
+    }
+    return item.nonce == nonce
   }
+  /// An item of the latest load's queue, as the receiver reports it.
+  func ours(_ episodeId: String? = nil, itemId: Int? = nil) -> RemoteItem {
+    RemoteItem(episodeId: episodeId, itemId: itemId, nonce: nonces.last)
+  }
+  var liveStatus: RemoteStatus? { cachedIsOurs ? cached?.status : nil }
+  var currentItem: RemoteItem? { cachedIsOurs ? (currentItemAhead ?? cached?.item) : nil }
+  /// What the client holds as a `ReceiverMedia`, as a resume's snapshot would be taken from it
+  /// (the bridge's `receiverMedia()`, which reads the raw status: whoever's it is); nil status on
+  /// a fresh client. `hasNoMedia`: the receiver is idle with nothing loaded.
+  var snapshot: ReceiverMedia {
+    ReceiverMedia(
+      url: nil, status: cached?.status, item: currentItemAhead ?? cached?.item,
+      hasNoMedia: receiverHasNoMedia)
+  }
+  /// The receiver reports itself idle with no media (our application, nothing loaded).
+  var receiverHasNoMedia = false
   private(set) var statusRequests = 0
   /// A request for the status is answered by pushing the cached one, as the SDK does (later,
   /// never from inside the call); off: the answer never comes.
   var answersStatusRequests = true
   func requestStatus() {
     statusRequests += 1
-    guard answersStatusRequests, cached != nil, !loading else { return }
+    guard answersStatusRequests, cached != nil, !loading, cachedIsOurs else { return }
     // The receiver's answer, as it is when it arrives (statuses pushed meanwhile are newer).
     Task { @MainActor [weak self] in
-      guard let self, !loading, let cached else { return }
+      guard let self, cachedIsOurs, let cached else { return }
       onStatus?(max(loads.last?.itemToken ?? 0, adoptions.last ?? 0), cached.status, cached.item)
     }
   }

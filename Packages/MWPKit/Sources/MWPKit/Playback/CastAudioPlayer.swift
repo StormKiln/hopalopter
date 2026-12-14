@@ -307,8 +307,13 @@ public struct RemoteItem: Sendable, Equatable {
       item: RemoteItem(episodeId: items.first?.episodeId))
   }
 
+  /// The engine attached this player again after the story had been here, paused (it says it is
+  /// not playing): what this player last believed of the receiver is stale, so its next status
+  /// is a change like any first one, and the receiver's state is passed on.
   public func rebind(onEvent: @escaping AudioEventSink) {
     sink = onEvent
+    wantsPlay = false
+    awaitedPlayState = nil
     remote.onStatus = { [weak self] token, status, item in
       self?.handle(status, token: token, item: item, live: true)
     }

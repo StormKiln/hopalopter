@@ -89,7 +89,18 @@ import os
       position: client.approximateStreamPosition(), queueContinues: false)
     let url = gate.urlForStatus(
       sessionID: status.mediaSessionID, reportedURL: Self.currentURL(status))
-    return ReceiverMedia(url: url, status: mapped, item: Self.remoteItem(status))
+    return ReceiverMedia(
+      url: url, status: mapped, item: Self.remoteItem(status),
+      hasNoMedia: Self.hasNoMedia(
+        state: status.playerState, idleReason: status.idleReason, url: Self.currentURL(status)))
+  }
+
+  /// The receiver application is idle with nothing loaded: no media, and no reason it went idle
+  /// (a finished or failed item is reported with its reason).
+  nonisolated private static func hasNoMedia(
+    state: GCKMediaPlayerState, idleReason: GCKMediaPlayerIdleReason, url: URL?
+  ) -> Bool {
+    state == .idle && idleReason == .none && url == nil
   }
 
   // MARK: RemoteMediaControlling
@@ -312,7 +323,8 @@ import os
   /// with each (a resume wants even a finished or failed one; a relaunch adopts only a playing
   /// or paused story).
   fileprivate func unclaimedStatus(_ media: ReceiverMedia?) {
-    guard unclaimed, let media, media.url != nil, media.status != nil else { return }
+    guard unclaimed, let media, media.hasNoMedia || (media.url != nil && media.status != nil)
+    else { return }
     onUnclaimedMedia?(media)
   }
 
@@ -389,16 +401,18 @@ extension GoogleCastBridge: GCKRemoteMediaClientListener {
     let item = Self.remoteItem(mediaStatus)
     let continues = Self.queueContinues(mediaStatus)
     let position = client.approximateStreamPosition()
-    // Only when it names media: an empty receiver (nothing playing) has nothing to adopt.
+    // When it names media, or says the receiver has none (nothing playing: ending our session
+    // then stops nothing).
+    let empty = Self.hasNoMedia(state: state, idleReason: reason, url: url)
     let unclaimed =
-      url == nil
+      (url == nil && !empty)
       ? nil
       : ReceiverMedia(
         url: url,
         status: RemoteStatusMapping.status(
           state: Self.playerState(state), idleReason: Self.idleReason(reason),
           position: position, queueContinues: false),
-        item: item)
+        item: item, hasNoMedia: empty)
     MainActor.assumeIsolated {
       statusChanged(
         sessionID: sessionID, contentURL: url, playerState: state, idleReason: reason, item: item,

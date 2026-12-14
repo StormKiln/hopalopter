@@ -45,6 +45,27 @@ public struct CastSessionEndError: Sendable, Equatable {
   }
 }
 
+/// What discovery last saw of a speaker (the SDK adapter fills it from `GCKDevice`): used to decide
+/// whether a speaker the SDK gave up on may be joined again without the user asking. Plain
+/// values, no names.
+public struct SpeakerSighting: Sendable, Equatable {
+  /// When discovery saw it (a fresh scan or an update).
+  public var at: Date
+  /// No application runs on it.
+  public var isIdle: Bool
+  /// An application runs on it (some sender's).
+  public var isBusy: Bool
+  /// What the speaker says it is doing (`GCKDevice.statusText`), when it says.
+  public var statusText: String?
+
+  public init(at: Date, isIdle: Bool, isBusy: Bool, statusText: String?) {
+    self.at = at
+    self.isIdle = isIdle
+    self.isBusy = isBusy
+    self.statusText = statusText
+  }
+}
+
 /// Where the last moment a Cast session may still be resumed is kept across launches (a time,
 /// nothing else: no speaker name, no id).
 @MainActor public protocol CastResumeMarking {

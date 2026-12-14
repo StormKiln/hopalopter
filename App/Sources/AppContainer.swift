@@ -389,9 +389,13 @@ import os
     hooks.startSession = { [weak self] device in
       self?.castController?.startSession(deviceID: device) ?? false
     }
-    hooks.speakerIsIdle = { [weak self] device in
-      self?.castController?.speakerIsIdle(deviceID: device) ?? false
+    hooks.disconnect = { [weak self] in self?.castController?.disconnect() }
+    hooks.speakerSighting = { [weak self] device in
+      self?.castController?.sighting(deviceID: device)
     }
+    hooks.rescanSpeakers = { [weak self] in self?.castController?.rescanSpeakers() }
+    hooks.refreshReceiver = { [weak self] in self?.castController?.refreshReceiver() }
+    hooks.receiverMedia = { [weak self] in self?.castController?.receiverMedia() }
     hooks.deactivateLocalAudio = { [audio] in await audio.session.deactivateIfIdle() }
     hooks.savePoint = { [weak self] in self?.requestSync(.savePoint) }
     // A story the speaker already plays after a relaunch is adopted for whoever is selected.
