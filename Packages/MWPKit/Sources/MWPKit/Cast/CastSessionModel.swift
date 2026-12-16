@@ -250,7 +250,14 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     public init() {}
   }
 
-  public private(set) var state: State = .idle
+  public private(set) var state: State = .idle {
+    didSet {
+      // Names stay out of the line (`CastDiag`).
+      if oldValue != state {
+        CastDiag.note("model", [("change", "\(oldValue.diagName)->\(state.diagName)")])
+      }
+    }
+  }
   /// The receiver's name while connected.
   public var deviceName: String? {
     if case .connected(let name) = state { return name }
@@ -992,9 +999,21 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     guard isSettling || lostSpeaker != nil else { return false }
     holding += 1
     isHoldingCommand = true
+    let heldSince = ContinuousClock.now
+    var gaveUp = false
+    CastDiag.note(
+      "command held",
+      [("model", state.diagName), ("sinceRemote", CastDiag.sinceRemoteCommand())])
     defer {
       holding -= 1
       isHoldingCommand = holding > 0
+      CastDiag.note(
+        "command released",
+        [
+          ("outcome", gaveUp ? "gaveUp" : "settled"),
+          ("ms", CastDiag.milliseconds(ContinuousClock.now - heldSince)),
+          ("model", state.diagName),
+        ])
     }
     let ticket = nextTicket
     nextTicket += 1
@@ -1038,6 +1057,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       guard remaining > .zero else {
         // In vain: this command and every other one waiting go ahead.
         log.error("a command gave up waiting for the Cast session")
+        gaveUp = true
         giveUpEpoch += 1
         await send(.commandHoldElapsed).value
         wakeHeldCommands()

@@ -178,6 +178,25 @@ kit-test-one:
 kit-lint:
 	swift format lint -r --strict Packages/MWPKit
 
+.PHONY: cast-diag-capture cast-diag-capture-raw
+
+# Cast diagnostics from a plugged-in, trusted iPhone (docs/testing/cast.md, "Diagnostics runs"):
+#   make cast-diag-capture OUT=~/Desktop/cast-0b-NO.log      only the app's `cast-diag` lines
+#   make cast-diag-capture-raw OUT=~/Desktop/cast-0a.log     the whole device syslog (run 0a)
+# Start the app from the Home Screen, not from Xcode (a debugger keeps it from being suspended).
+# Ctrl-C stops the capture. idevicesyslog (brew install libimobiledevice) overwrites OUT. The
+# syslog relay prints neither subsystem nor category, so every diagnostics line starts with
+# `cast-diag`, which `-m` keeps (the app's own `cast` lines are in the raw capture).
+cast-diag-capture:
+	@test -n "$(OUT)" || { echo "usage: make cast-diag-capture OUT=<file>" >&2; exit 2; }
+	@command -v idevicesyslog >/dev/null || { echo "idevicesyslog missing: brew install libimobiledevice" >&2; exit 2; }
+	idevicesyslog --no-colors -p MagicWoodsPlayer -m cast-diag -o "$(OUT)"
+
+cast-diag-capture-raw:
+	@test -n "$(OUT)" || { echo "usage: make cast-diag-capture-raw OUT=<file>" >&2; exit 2; }
+	@command -v idevicesyslog >/dev/null || { echo "idevicesyslog missing: brew install libimobiledevice" >&2; exit 2; }
+	idevicesyslog --no-colors -o "$(OUT)"
+
 .PHONY: core-test core-lint core-frozen-guard
 
 # Suites that open a frozen old-release schema (`Pre*Schema.swift` in the test target). Those

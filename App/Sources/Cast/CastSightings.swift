@@ -58,7 +58,16 @@ import MWPKit
     GCKCastContext.sharedInstance().discoveryManager.passiveScan = passive
   }
 
-  private func seen(_ device: GCKDevice) {
+  private func seen(_ device: GCKDevice, _ callback: String) {
+    CastSDKLogRelay.shared.learn(device.friendlyName)
+    CastDiag.note(
+      "discovery \(callback)",
+      [
+        ("speaker", CastDiag.speakerHash(device.uniqueID)),
+        ("idle", CastDiag.flag(device.status == .idle)),
+        ("busy", CastDiag.flag(device.status == .busy)),
+        ("textKnown", CastDiag.flag(device.statusText?.isEmpty == false)),
+      ])
     let text = device.statusText?.trimmingCharacters(in: .whitespacesAndNewlines)
     let id = device.uniqueID
     latest[id] = SpeakerSighting(
@@ -72,18 +81,27 @@ extension CastSightings: GCKDiscoveryManagerListener {
   @objc(didInsertDevice:atIndex:)
   nonisolated func didInsert(_ device: GCKDevice, at index: UInt) {
     nonisolated(unsafe) let device = device
-    MainActor.assumeIsolated { seen(device) }
+    MainActor.assumeIsolated { seen(device, "didInsert") }
   }
 
   @objc(didUpdateDevice:atIndex:)
   nonisolated func didUpdate(_ device: GCKDevice, at index: UInt) {
     nonisolated(unsafe) let device = device
-    MainActor.assumeIsolated { seen(device) }
+    MainActor.assumeIsolated { seen(device, "didUpdate") }
   }
 
   @objc(didUpdateDevice:atIndex:andMoveToIndex:)
   nonisolated func didUpdate(_ device: GCKDevice, at index: UInt, andMoveTo newIndex: UInt) {
     nonisolated(unsafe) let device = device
-    MainActor.assumeIsolated { seen(device) }
+    MainActor.assumeIsolated { seen(device, "didUpdateAndMove") }
+  }
+
+  // Observed only (#149).
+  @objc(didRemoveDevice:atIndex:)
+  nonisolated func didRemove(_ device: GCKDevice, at index: UInt) {
+    let deviceID = device.uniqueID
+    MainActor.assumeIsolated {
+      CastDiag.note("discovery didRemove", [("speaker", CastDiag.speakerHash(deviceID))])
+    }
   }
 }

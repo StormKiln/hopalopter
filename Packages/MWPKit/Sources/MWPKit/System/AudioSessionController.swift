@@ -20,6 +20,24 @@ import os
   /// Returns whether the session ended up in the requested state. Deactivating tells other
   /// apps they may resume their audio.
   func setActive(_ active: Bool) async throws -> Bool
+  /// What the system reports about the session, for the Cast diagnostics' lines.
+  func diagnostics() -> AudioSessionDiagnostics
+}
+
+/// The system's own view of the audio session (`CastDiag` lines): never anything identifying.
+public struct AudioSessionDiagnostics: Sendable, Equatable {
+  /// The category's name (`playback`, `ambient`, `record`, ...).
+  public var category: String
+  /// Another app is playing audio (`AVAudioSession.isOtherAudioPlaying`).
+  public var isOtherAudioPlaying: Bool
+  public init(category: String = "unknown", isOtherAudioPlaying: Bool = false) {
+    self.category = category
+    self.isOtherAudioPlaying = isOtherAudioPlaying
+  }
+}
+
+extension AudioSessionConfiguring {
+  public func diagnostics() -> AudioSessionDiagnostics { AudioSessionDiagnostics() }
 }
 
 #if os(iOS)
@@ -43,6 +61,14 @@ import os
       try AVAudioSession.sharedInstance().setActive(false, options: [])
     }
 
+    public func diagnostics() -> AudioSessionDiagnostics {
+      let session = AVAudioSession.sharedInstance()
+      let name = session.category.rawValue.replacingOccurrences(
+        of: "AVAudioSessionCategory", with: "")
+      return AudioSessionDiagnostics(
+        category: name.lowercased(), isOtherAudioPlaying: session.isOtherAudioPlaying)
+    }
+
     public func setActive(_ active: Bool) async throws -> Bool {
       let session = AVAudioSession.sharedInstance()
       if active { return try await session.activate() }
@@ -62,8 +88,25 @@ import os
   private let notifications: any NotificationSource
   private let log = Logger(subsystem: "MWPKit", category: "audio-session")
 
+  /// One `cast-diag audio <event>` line at `notice` (#149): the session's flags, the category
+  /// the system reports and whether another app plays. The lines below that used to be `info`
+  /// or `error` only say the same at the default level, so `idevicesyslog` relays them.
+  private func diag(_ event: String, _ extra: [(String, String)] = []) {
+    let system = session.diagnostics()
+    CastDiag.note(
+      "audio \(event)",
+      [
+        ("active", CastDiag.flag(isActive)), ("volumeWatch", CastDiag.flag(isWatchingVolume)),
+        ("listening", CastDiag.flag(isListening)),
+        ("casting", CastDiag.flag(engine.activePlayerKind == .remote)),
+        ("category", system.category),
+        ("otherAudioPlaying", CastDiag.flag(system.isOtherAudioPlaying)),
+      ] + extra)
+  }
+
   private var subscriptions: [NotificationSubscription] = []
-  private var isActive = false
+  /// The playback session is active (read by the Cast diagnostics).
+  public private(set) var isActive = false
   /// The session is set up for the microphone (voice search) rather than for playback.
   public private(set) var isListening = false
   /// The playback session was active when listening began, so it is made active again.
@@ -115,8 +158,10 @@ import os
         try session.setCategory()
         isActive = try await session.setActive(true)
         if isActive { isWatchingVolume = false }  // the playback session is the active one now
+        diag("activate")
       } catch {
         log.error("audio session activation failed: \(error)")
+        diag("activate failed", (error as NSError).castDiagFields)
       }
       return isActive
     }
@@ -146,8 +191,10 @@ import os
       try session.setVolumeWatchCategory()
       isWatchingVolume = try await session.setActive(true)
       if isWatchingVolume { onVolumeWatchActivated?() }
+      diag("volume watch started")
     } catch {
       log.error("audio session activation for volume buttons failed: \(error)")
+      diag("volume watch failed", (error as NSError).castDiagFields)
     }
   }
 
@@ -164,6 +211,7 @@ import os
     do { try session.setCategory() } catch {
       log.error("audio session category after volume buttons failed: \(error)")
     }
+    diag("volume watch stopped")
   }
 
   /// Gives the audio focus back to other apps when a stop that is ours to hand back happened
@@ -198,9 +246,11 @@ import os
       do {
         _ = try await session.setActive(false)
         isActive = false
-        if let reason { log.info("audio handed back to other apps (\(reason.rawValue))") }
+        if let reason { log.notice("audio handed back to other apps (\(reason.rawValue))") }
+        diag("deactivate", [("reason", reason?.rawValue ?? "idle")])
       } catch {
         log.error("audio session deactivation failed: \(error)")
+        diag("deactivate failed", (error as NSError).castDiagFields)
       }
       // Handed to a speaker: the volume is still watched, with the quiet session.
       await startVolumeWatch()
@@ -233,6 +283,7 @@ import os
       isActive = false  // the record session isn't the playback one
       isWatchingVolume = false
       isListening = true
+      diag("listening began")
       return true
     }
   }
@@ -313,6 +364,7 @@ import os
       enqueue { c in
         c.isActive = false  // the system took the session
         c.isWatchingVolume = false
+        c.diag("interruption began")
         // While casting nothing plays here: the speaker keeps going, only the place is saved.
         guard c.engine.activePlayerKind == .local else {
           c.resumeAfterInterruption = false
@@ -327,6 +379,7 @@ import os
       let shouldResume = options & SystemNotifications.shouldResume != 0
       enqueue { c in
         let resume = c.resumeAfterInterruption && shouldResume
+        c.diag("interruption ended", [("shouldResume", CastDiag.flag(shouldResume))])
         c.resumeAfterInterruption = false
         // Casting: nothing to resume here, but the volume is watched again.
         if c.wantsVolumeWatch {
@@ -347,6 +400,7 @@ import os
     enqueue { c in
       c.resumeAfterInterruption = false
       c.isActive = false
+      c.diag("route lost")
       // The lost route (headphones, car) wasn't playing a story that is on a Cast speaker.
       if c.engine.activePlayerKind == .remote {
         await c.engine.flush()
@@ -363,6 +417,7 @@ import os
     log.error("media services were reset; rebuilding the local player")
     isActive = false
     isWatchingVolume = false
+    diag("media services reset")
     resumeAfterInterruption = false
     do { try session.setCategory() } catch {
       log.error("audio session configuration after reset failed: \(error)")

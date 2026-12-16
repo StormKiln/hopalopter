@@ -469,3 +469,124 @@ this manual run on real hardware before each release that touches Cast or playba
 
 Write down the device model, iOS version, receiver model and firmware, and the result of each
 step in the release notes or PR.
+
+## Diagnostics runs (#149): the 0a and 0b captures
+
+Why a long lock loses the speaker, or whether the app only reads it wrong, is decided from one
+device run, not from the code ([design](../design/cast-background.md), "Instrumentation plan").
+Needs a Mac with `idevicesyslog` (`brew install libimobiledevice`), the iPhone plugged in and
+trusted, one speaker, and a story with at least two stories after it. **Launch the app from the
+Home Screen, not from Xcode**: an attached debugger keeps it from being suspended. Nothing in a
+capture file is attached to an issue unfiltered: keep the files on the Mac.
+
+### The two hidden switches (0b)
+
+Both are off by default, which is how the app always behaved. They are read **only when the app
+starts**: change them, then swipe the app away and open it again. The `launch` line of a capture
+says which ones were on.
+
+| Switch | Off (default) | On |
+|---|---|---|
+| **Cast SDK log** (`CastDiagSdkLogs`) | The SDK logs nothing (its log can hold media URLs, which carry the audio key) | The SDK's session, socket, heartbeat, resume, suspend and device messages go to `cast-diag gck …`, with URLs, query strings, file paths, IP addresses, host and speaker names, ids and tokens removed (`CastDiag.redact`) |
+| **Suspend Cast in background** (`CastDiagSuspendInBackground`) | `suspendSessionsWhenBackgrounded = NO` | `YES`: the SDK is told when the app goes to the background and resumes the session on return |
+
+**On a TestFlight build (no Xcode):** open the iPhone's **Settings app**, scroll down to
+**Magic Woods** (in the list of apps), and under **Cast diagnostics (for the owner)** flip
+**Cast SDK log** and/or **Suspend Cast in background**. Then force-quit Magic Woods and open it
+from the Home Screen. The switches are the app's page in Settings (`Settings.bundle`), not
+anything in the app's screens, so a child never sees them. Turn them off again after the run.
+
+**From Xcode or the Simulator:** a launch argument sets the same key, for example
+`-CastDiagSdkLogs YES -CastDiagSuspendInBackground YES` (scheme arguments, or
+`make app-run SIM_ID=<udid> ARGS="-CastDiagSdkLogs YES"`).
+
+### What the lines are
+
+Every line starts with `cast-diag` (subsystem `MagicWoods`, category `cast-diag`, at `notice` so
+`idevicesyslog` relays it; the SDK's are category `gck`). A line carries booleans, enums, counts,
+seconds, and a speaker only as a short stable hash (`speaker=3fa2c1d0`, the same speaker in every
+run). **Never** a URL, key, token, host, speaker, family or listener name.
+
+| Line | When | Main fields |
+|---|---|---|
+| `launch` | Every launch | `kind` (`warm`: a resume marker exists, so the SDK may resume a session; `cold`: none), `app` (active, inactive or background), `sdkSession`, `markerAge` (s), both switches |
+| `bg enter` / `fg enter` | Backgrounded (`didEnterBackground`) / back in front (`willEnterForeground`) | `model`, `connectionState` (0 disconnected, 1 connecting, 2 connected, 3 disconnecting), `sessionConnected`, `remoteClient` (media client connected), `player` and `statusAge` (the cached media status's state, and seconds since the last status), `discovery`, `devices`, `speaker`, `speakerListed`, `audioActive`, `volumeWatch`, `audioCategory`, `bgRemaining` (bg only), `away` (s, fg only) |
+| `bg tick n=N` | Every 10 s while backgrounded; stops in the foreground | `bgRemaining`. The last tick before a gap dates the suspension from inside the app |
+| `fg snapshot +1s`, `+3s`, `+10s`, `+30s`, `+60s` | After `fg enter` | The `fg enter` fields, plus `shows=pause` or `play` (what the play button shows) |
+| `sdk <callback>` | Every session manager callback: `willStart`, `didStart`, `didFailToStart`, `willResume`, `didResume`, `willEnd`, `didEnd`, `didSuspend`, `didUpdateDevice`, `didReceiveDeviceStatus`, `didReceiveDeviceVolume` | `speaker`; `reason=` (suspend) or `errDomain` / `errCode` (and `underDomain` / `underCode`) for errors, including `didFailToStart` |
+| `discovery didInsert`, `didUpdate`, `didUpdateAndMove`, `didRemove` | Discovery listener callbacks | `speaker`, `idle`, `busy`, `textKnown` |
+| `status` | Every media status | `player`, `idle` (reason), `nonce=yes` (the status is our queue), `item` (index in the queue) `of` (queue length), `mediaSession` |
+| `request` | A load request's end | `result` (complete, failed, aborted), error domain and code |
+| `remote command` | A lock-screen, Control Center, headphone or CarPlay command arrives | `command` (play, pause, nextTrack, ...), `app` (active, inactive or background), `connectionState`, `remoteClient`, `casting` |
+| `remote command result`, `remote command finished` | The command was handed to the engine (`outcome=accepted`) or refused at once (`failed`, `dropped`), then the engine's work ended | `command`, `ms` since the command arrived (a command held for the Cast session finishes late) |
+| `command held`, `command released` | A command that starts playback waits for the Cast session to settle, then goes ahead | `outcome` (settled, gaveUp), `ms`, `sinceRemote` |
+| `command` | A command reaches the speaker's client | `kind` (play, pause, seek, load), `outcome` (`sent`, `held` behind a load in flight, `dropped` without a client, `failed` a refused or aborted load), `sinceRemote` (ms since the remote command that caused it, within 30 s) |
+| `command confirmed` | The next media status after a `sent` command | `kind`, `player`, `ms` since it was sent, `sinceRemote` |
+| `now-playing published` | Now Playing info is published while casting | `item` (index in the play list only: no title, album or artwork), `playing`, `position`, `artwork` |
+| `audio <event>` | The audio session changes: `activate`, `deactivate`, `volume watch started` / `stopped`, `listening began`, `interruption began` / `ended`, `route lost`, `media services reset` (and their failures, with the error domain and code) | `active`, `volumeWatch`, `listening`, `casting`, `category`, `otherAudioPlaying`, and `reason` where there is one |
+| `model change=<old>-><new>` | Every `CastSessionModel.state` change | |
+| `gck <message>` | SDK log, only with the SDK switch on | The redacted message |
+
+Residual risk of the SDK switch: the redaction is rule-based, so a message in a shape the rules do
+not know could still hold something identifying. It is off by default, only for the owner's own
+phone and Mac, and a capture is read, not shared. Turn it off when the run is done.
+
+### 0a: the current build, no switches
+
+1. Plug in the phone. Start the raw capture before casting:
+
+   ```sh
+   make cast-diag-capture-raw OUT=~/Desktop/cast-0a.log
+   ```
+
+   (`idevicesyslog --no-colors -o <file>`: everything the phone relays, including the
+   `runningboardd` lines. It overwrites the file; Ctrl-C stops it.)
+2. Reproduce, writing down the wall-clock time of each step: **T0** cast a story with at least
+   two stories after it; **T0 + 1 min** lock; wait **20 min**; unlock and open the app and do
+   nothing for 60 s, noting what the player shows at about 0, 5, 15 and 60 s; tap Play once and
+   note where it plays; Ctrl-C the capture.
+3. Filter:
+
+   ```sh
+   grep -E 'MagicWoodsPlayer' ~/Desktop/cast-0a.log > ~/Desktop/cast-0a-app.log
+   grep -i -E 'runningboardd.*magicwoodsplayer|magicwoodsplayer.*(suspend|socket|jetsam|memorystatus|terminat)' ~/Desktop/cast-0a.log > ~/Desktop/cast-0a-os.log
+   ```
+
+   Read the design's "What to read" for the suspension, the SDK's path at the wake and a cold
+   launch.
+
+### 0b: the diagnostics build, NO then YES
+
+Use the same speaker, the same story and the same 20-minute lock for both runs.
+
+1. **Run NO.** Leave **Suspend Cast in background** off; turn **Cast SDK log** on if the SDK's
+   own lines are wanted. Force-quit and reopen the app, then:
+
+   ```sh
+   make cast-diag-capture OUT=~/Desktop/cast-0b-NO.log
+   ```
+
+   (`idevicesyslog --no-colors -p MagicWoodsPlayer -m cast-diag -o <file>`: the app's own
+   `cast-diag` lines only.) In a second terminal also run
+   `make cast-diag-capture-raw OUT=~/Desktop/cast-0b-NO-raw.log` for the `runningboardd` lines.
+   Do the 0a steps 2 to 3 of the protocol above, then Ctrl-C both.
+2. **Run YES.** Turn **Suspend Cast in background** on in Settings, force-quit and reopen the app,
+   confirm the capture's `launch` line says `suspendInBackground=yes`, and repeat with
+   `OUT=~/Desktop/cast-0b-YES.log`.
+3. Backstop, right after a run: `idevicesyslog archive ~/Desktop/cast-0b.tar --age-limit 3600`,
+   unpack it and open it with
+   `log show --archive <dir> --info --predicate 'subsystem == "MagicWoods" OR subsystem == "MWPKit"'`.
+   Whether the archive still holds `info` lines from 20 minutes earlier is unknown.
+4. Read the two files against the design's table:
+
+   | Observation | Means |
+   |---|---|
+   | `bg tick` stops within about 30 s of `bg enter`; `runningboardd` shows suspended | The app is suspended in the background (Q1 steps 2-3 confirmed) |
+   | With NO, `fg enter` shows `connectionState=2`, `remoteClient=yes`, `statusAge` about 1200, then nothing for 10 s or more | A stale "connected" session: the wake path read a dead socket |
+   | With NO, `sdk didSuspend reason=networkError` then `sdk didResume` within a few seconds | The SDK recovers by itself; the failure is the model's gate |
+   | With YES, `sdk didSuspend reason=appBackgrounded` at `bg enter`, then `willResume` and `didResume`, then `status nonce=yes` within 5 s of `fg enter` | The designed path works |
+   | With YES, no `didSuspend` at `bg enter` | The flag does nothing for an `audio`-mode app (the 4.6.1 rule) |
+   | `didResume` but the first `status` has `nonce=no` or `player=idle` while the speaker audibly plays our story | A nonce or receiver-state problem |
+   | `launch` after the lock, a new process id, `kind=warm` | A cold launch; the relaunch path matters |
+
+   When the run is done, turn both switches off again.

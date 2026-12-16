@@ -164,6 +164,11 @@ public enum RemoteCommandResult: Sendable, Equatable { case success, commandFail
     var at: TimeInterval
   }
   private var published: Published?
+  /// What the Cast diagnostics (`CastDiag`) add to a remote command's line: the app state, the
+  /// SDK's connection state, whether the remote media client is connected. Set by the app.
+  public var diagContext: @MainActor () -> [(String, String)] = { [] }
+  /// The remote command being handled (so `perform` can name it in its line).
+  private var activeCommand = "none"
   private var artwork: (episodeId: String, value: MPMediaItemArtwork)?
   private var artworkTask: Task<Void, Never>?
   private var isObserving = false
@@ -201,7 +206,30 @@ public enum RemoteCommandResult: Sendable, Equatable { case success, commandFail
       registrations.append(
         commands.register(kind) { [weak self] input in
           guard let self else { return .commandFailed }
-          return body(self, input)
+          let name = String(describing: kind)
+          let received = ContinuousClock.now
+          CastDiag.noteRemoteCommandReceived()
+          CastDiag.note(
+            "remote command",
+            [("command", name)] + diagContext()
+              + [("casting", CastDiag.flag(engine.activePlayerKind == .remote))])
+          activeCommand = name
+          let result = body(self, input)
+          activeCommand = "none"
+          // `accepted`: handed to the engine; `failed` / `dropped`: refused at once.
+          let outcome =
+            switch result {
+            case .success: "accepted"
+            case .commandFailed: "failed"
+            case .noSuchContent: "dropped"
+            }
+          CastDiag.note(
+            "remote command result",
+            [
+              ("command", name), ("outcome", outcome),
+              ("ms", CastDiag.milliseconds(ContinuousClock.now - received)),
+            ])
+          return result
         })
     }
     on(.play) { c, _ in
@@ -283,7 +311,15 @@ public enum RemoteCommandResult: Sendable, Equatable { case success, commandFail
   ) -> RemoteCommandResult {
     guard ok else { return failure }
     let engine = engine
-    Task { await command(engine) }
+    let name = activeCommand
+    let received = ContinuousClock.now
+    Task {
+      await command(engine)
+      // The engine's work is over (a command held for the Cast session waits inside it).
+      CastDiag.note(
+        "remote command finished",
+        [("command", name), ("ms", CastDiag.milliseconds(ContinuousClock.now - received))])
+    }
     return .success
   }
 
@@ -350,6 +386,17 @@ public enum RemoteCommandResult: Sendable, Equatable { case success, commandFail
       info[MPMediaItemPropertyArtwork] = art.value
     }
     sink.nowPlayingInfo = info
+    if engine.activePlayerKind == .remote {
+      // The item's place in the play list only: no title, album or artwork.
+      let item = engine.playList?.ids.firstIndex(of: episode.id).map(String.init) ?? "none"
+      CastDiag.note(
+        "now-playing published",
+        [
+          ("item", item), ("playing", CastDiag.flag(engine.isPlaying)),
+          ("position", CastDiag.seconds(engine.position)),
+          ("artwork", CastDiag.flag(info[MPMediaItemPropertyArtwork] != nil)),
+        ])
+    }
     published = Published(
       episodeId: episode.id, isPlaying: engine.isPlaying, rate: engine.effectiveRate,
       position: engine.position, at: t)
