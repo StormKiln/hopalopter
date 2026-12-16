@@ -59,7 +59,6 @@ import MWPKit
   }
 
   private func seen(_ device: GCKDevice, _ callback: String) {
-    CastSDKLogRelay.shared.learn(device.friendlyName)
     CastDiag.note(
       "discovery \(callback)",
       [

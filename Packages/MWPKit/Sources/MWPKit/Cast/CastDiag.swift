@@ -22,9 +22,9 @@ public enum CastDiag {
     log.notice("\(text, privacy: .public)")
   }
 
-  /// Writes one redacted SDK log line (category `gck`) at `notice`.
-  public static func noteSDK(_ redacted: String) {
-    let text = "\(tag) gck \(redacted)"
+  /// Writes one allowlisted SDK log line (category `gck`) at `notice`.
+  public static func noteSDK(_ allowlisted: String) {
+    let text = "\(tag) gck \(allowlisted)"
     sdkLog.notice("\(text, privacy: .public)")
   }
 
@@ -97,7 +97,7 @@ public enum CastDiag {
     return digest.prefix(4).map { String(format: "%02x", $0) }.joined()
   }
 
-  // MARK: SDK log redaction
+  // MARK: SDK log allowlist
 
   /// The messages of the Cast SDK's own logger worth relaying: sessions, connections and
   /// devices (the rest is noise).
@@ -110,181 +110,165 @@ public enum CastDiag {
   /// The longest SDK message relayed, in characters.
   static let maxSDKMessageLength = 400
 
-  /// `message` with everything that could identify a story, a family or a speaker removed. This
-  /// is default-deny: besides the speaker names the app has seen (`knownNames`, matched on word
-  /// boundaries), it removes every quoted string, every JSON object and list, every
-  /// `key = value` for the keys that carry names, titles, status text, places and ids, every
-  /// URL (percent-decoded first), query string, path, host (any top-level domain) and address,
-  /// and long tokens. Whitespace is collapsed and the length capped.
+  /// A Cast SDK message reduced to what can be shown: an allowlist, not a blacklist. The message
+  /// is cut into words and punctuation, and only these survive; every other word becomes `…`
+  /// (consecutive ones collapse into one):
+  /// - a word of the SDK's own vocabulary (`vocabulary`: session, socket, heartbeat, ...), alone
+  ///   or as the parts of a camelCase or snake_case identifier (`heartbeatChannelDidTimeout`);
+  /// - an integer of at most six digits (`57`, `-5`);
+  /// - an error domain constant (`errorDomains`);
+  /// - the punctuation `= , ; ( ) [ ] < >`, and `:` after a word or inside a selector.
   ///
-  /// What it cannot know is a name written bare in prose that the app has not learned; the
-  /// switch that relays the SDK's log stays off by default for that reason.
-  public static func redact(_ message: String, knownNames: [String] = []) -> String {
-    // One apostrophe, so `Emma’s` and `Emma's` are the same name.
-    var text = message.replacingOccurrences(of: "\u{2019}", with: "'")
-    for name in knownNames.sorted(by: { $0.count > $1.count }) {
-      let name = name.replacingOccurrences(of: "\u{2019}", with: "'")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      guard name.count >= 2 else { continue }
-      let pattern =
-        "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: name)
-        + "(?![\\p{L}\\p{N}])"
-      text = Rule(pattern, "<speaker>", options: [.caseInsensitive]).apply(to: text)
+  /// So a quote, a brace, a slash, a percent sign, a URL, a host, an address, an id, a key, a
+  /// name, a title or a status text can never be emitted, whatever shape it comes in, because
+  /// nothing but a vocabulary word can pass. A speaker whose name is itself a vocabulary word
+  /// ("Session") shows as that word.
+  public static func allowlisted(_ message: String) -> String {
+    var pieces: [String] = []
+    var chunk = ""
+    func flush() {
+      guard !chunk.isEmpty else { return }
+      pieces.append(classified(chunk))
+      chunk = ""
     }
-    // URLs, hosts and queries first, while any `%20`, `%22`, `%27`, `%29` in them still keeps
-    // them in one piece; then the decoded text goes through every rule again.
-    for rule in urlRules { text = rule.apply(to: text) }
-    text = percentDecoded(text)
-    text = withoutStructures(text)
-    for rule in urlRules + rules {
-      text = rule.apply(to: text)
+    let characters = Array(message)
+    for (index, character) in characters.enumerated() {
+      let next = index + 1 < characters.count ? characters[index + 1] : nil
+      if character.isWhitespace {
+        flush()
+        pieces.append(" ")
+      } else if "=,;()[]<>".contains(character) {
+        flush()
+        pieces.append(String(character))
+      } else if character == ":" && (next == nil || next!.isWhitespace) {
+        flush()
+        pieces.append(":")
+      } else if character == "-" && next == "[" {
+        flush()  // `-[Class method]`: the method prefix
+      } else {
+        chunk.append(character)
+      }
     }
-    text = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    flush()
+    // One `…` for a run of them, one space for a run of spaces.
+    var out: [String] = []
+    for piece in pieces {
+      if piece == " ", out.last == " " || out.isEmpty { continue }
+      if piece == "…" {
+        if out.last == "…" { continue }
+        if out.count >= 2, out.last == " ", out[out.count - 2] == "…" {
+          out.removeLast()
+          continue
+        }
+      }
+      out.append(piece)
+    }
+    var text = out.joined().trimmingCharacters(in: .whitespaces)
     if text.count > maxSDKMessageLength { text = String(text.prefix(maxSDKMessageLength)) + "…" }
     return text
   }
 
-  /// `%3Fk%3D…` read as `?k=…`, twice over (a URL encoded inside a URL), so the URL and query
-  /// rules see it. A run that decodes to whitespace, a quote or a bracket would end such a match
-  /// early, so the whole word it is in (up to whitespace) becomes `<url>` instead.
-  private static func percentDecoded(_ text: String) -> String {
-    let encoded = Rule(#"(?:%[0-9A-Fa-f]{2})+"#, "")
-    let breaking = CharacterSet.whitespacesAndNewlines.union(
-      CharacterSet(charactersIn: "\"'`“”‘’()[]{}<>"))
-    var result = text
-    for _ in 0..<2 {
-      let whole = NSRange(result.startIndex..., in: result)
-      let matches = encoded.regex.matches(in: result, range: whole).reversed()
-      guard !matches.isEmpty else { break }
-      // Matches are taken last first, so an index before `swallowedFrom` is still good; one at
-      // or after it was inside a word already replaced.
-      var swallowedFrom: String.Index?
-      for match in matches {
-        guard let range = Range(match.range, in: result) else { continue }
-        if let swallowedFrom, range.upperBound > swallowedFrom { continue }
-        guard let decoded = String(result[range]).removingPercentEncoding else { continue }
-        guard decoded.unicodeScalars.contains(where: { breaking.contains($0) }) else {
-          result.replaceSubrange(range, with: decoded)
-          continue
-        }
-        var lower = range.lowerBound
-        while lower > result.startIndex, !result[result.index(before: lower)].isWhitespace {
-          lower = result.index(before: lower)
-        }
-        var upper = range.upperBound
-        while upper < result.endIndex, !result[upper].isWhitespace {
-          upper = result.index(after: upper)
-        }
-        result.replaceSubrange(lower..<upper, with: "<url>")
-        swallowedFrom = lower
-      }
+  /// What a run of non-space, non-punctuation characters becomes: itself or `…`.
+  private static func classified(_ chunk: String) -> String {
+    // A sentence's own full stop, exclamation or question mark is not part of the word.
+    var core = Substring(chunk)
+    while core.count > 1, let last = core.last, ".!?".contains(last) { core = core.dropLast() }
+    let word = String(core)
+    if isSmallInteger(word) || errorDomains.contains(word) { return word }
+    // `didDisconnectWithError:` inside a selector: each part between colons on its own, and at
+    // least one of them a word (a clock time or an IPv6 address is only numbers).
+    let segments = word.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+    guard !segments.isEmpty else { return "…" }
+    var sawWord = false
+    for segment in segments where !segment.isEmpty {
+      if isSmallInteger(segment) { continue }
+      guard isIdentifierOfVocabulary(segment) else { return "…" }
+      sawWord = true
     }
-    return result
+    return sawWord ? word : "…"
   }
 
-  /// JSON objects and the lists that hold keys or strings, innermost first, whole.
-  private static func withoutStructures(_ text: String) -> String {
-    let object = Rule(#"\{[^{}]*\}"#, "<json>")
-    let list = Rule(#"\[[^\[\]]*[:="'][^\[\]]*\]"#, "<list>")
-    var result = text
-    for _ in 0..<12 {
-      let next = list.apply(to: object.apply(to: result))
-      if next == result { break }
-      result = next
-    }
-    return result
+  /// A word the output may hold, as `allowlisted` produced it: `…`-free, made of vocabulary,
+  /// small integers and colons only.
+  static func isVocabulary(_ word: String) -> Bool {
+    if isSmallInteger(word) || errorDomains.contains(word) { return true }
+    let segments = word.split(separator: ":", omittingEmptySubsequences: true).map(String.init)
+    guard !segments.isEmpty else { return false }
+    return segments.allSatisfy { isSmallInteger($0) || isIdentifierOfVocabulary($0) }
   }
 
-  private struct Rule {
-    let regex: NSRegularExpression
-    let template: String
-    let accepts: (@Sendable (String) -> Bool)?
+  /// An integer of at most six digits, with an optional minus sign.
+  static func isSmallInteger(_ word: String) -> Bool {
+    let digits = word.hasPrefix("-") ? word.dropFirst() : Substring(word)
+    return (1...6).contains(digits.count) && digits.allSatisfy { $0.isASCII && $0.isNumber }
+  }
 
-    init(
-      _ pattern: String, _ template: String, options: NSRegularExpression.Options = [],
-      accepts: (@Sendable (String) -> Bool)? = nil
-    ) {
-      // A malformed pattern is a programming error, caught by the tests at once.
-      self.regex = try! NSRegularExpression(pattern: pattern, options: options)
-      self.template = template
-      self.accepts = accepts
+  /// Letters, digits and `_` only, and every part (camelCase, acronym, snake_case, digits run) a
+  /// vocabulary word or a small integer.
+  private static func isIdentifierOfVocabulary(_ word: String) -> Bool {
+    guard !word.isEmpty,
+      word.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") })
+    else { return false }
+    let whole = NSRange(word.startIndex..., in: word)
+    var parts: [String] = []
+    for match in identifierParts.matches(in: word, range: whole) {
+      guard let range = Range(match.range, in: word) else { return false }
+      parts.append(String(word[range]))
     }
-
-    func apply(to text: String) -> String {
-      let whole = NSRange(text.startIndex..., in: text)
-      guard let accepts else {
-        return regex.stringByReplacingMatches(in: text, range: whole, withTemplate: template)
-      }
-      // Only the matches `accepts` agrees with are replaced (last first, so ranges stay valid).
-      var result = text
-      for match in regex.matches(in: text, range: whole).reversed() {
-        guard let range = Range(match.range, in: result), accepts(String(result[range])) else {
-          continue
-        }
-        result.replaceSubrange(range, with: template)
-      }
-      return result
+    // The parts and the underscores must be the whole word.
+    guard parts.joined().count + word.filter({ $0 == "_" }).count == word.count else {
+      return false
+    }
+    return parts.allSatisfy { part in
+      if part.first?.isNumber == true { return isSmallInteger(part) }
+      return vocabulary.contains(part.lowercased())
     }
   }
 
-  /// A value after `key =` or `key:`: a quoted string (it may hold an apostrophe), or what runs
-  /// to the next delimiter.
-  /// An id's value: a whole quoted string (it may hold spaces), or a run up to a delimiter.
-  private static let idValue = #"("[^"\n]*"|'[^'\n]*'|[^\s;,>)\]}"']+)"#
+  private static let identifierParts = try! NSRegularExpression(
+    pattern: "[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 
-  private static let keyValue = #"("[^"\n]*"|'.*?'(?=\s*(?:[,;>)\]}]|$))|[^,;>}\n]*)"#
-
-  /// URLs, hosts with their paths, and loose query strings.
-  private static let urlRules: [Rule] = [
-    // Any URL, whatever the scheme (https, wss, cast): the audio key rides in its query.
-    Rule(#"[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>)\]]*"#, "<url>"),
-    // A host (any top-level domain) with its port and the path after it.
-    Rule(
-      #"(?<![A-Za-z0-9.\-])(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}(?::\d{1,5})?(?:/[^\s"'<>)\]]*)?(?![A-Za-z0-9\-])"#,
-      "<host>"),
-    // A query string or parameter left on its own (`?k=...`, `&token=...`).
-    Rule(#"[?&][A-Za-z0-9_.\-]+=[^\s"'&]*"#, "<query>"),
+  /// Error domain constants, kept whole (`Domain=com.google.cast.GCKError`).
+  static let errorDomains: Set<String> = [
+    "kGCKErrorDomain", "GCKErrorDomain", "com.google.cast.GCKError", "com.google.GCKError",
+    "com.google.GCKMDNSError", "com.google.GCKNError", "GCKPBErrorDomain", "NSURLErrorDomain",
+    "NSPOSIXErrorDomain", "NSCocoaErrorDomain", "NSOSStatusErrorDomain", "kCFErrorDomainCFNetwork",
   ]
 
-  private static let rules: [Rule] = [
-    // Fields that carry names, titles, status text, places: as `key = value`, `key: value` or
-    // `"key": value`, whatever follows.
-    Rule(
-      #"(?<![\p{L}\p{N}_])("?(?:status(?:[ _]?text)?|title|subtitle|artist|album(?:[ _]?(?:name|title))?|display[ _]?name|friendly[ _]?name|device[ _]?name|model[ _]?name|name|fn|ssid|latitude|longitude|time[ _]?zone|location|ns[ _]?localized[ _]?description|localized[ _]?description|device)"?)(\s*[=:]\s*)"#
-        + keyValue, "$1$2<redacted>",
-      options: [.caseInsensitive]),
-    // Ids, as `session ID = ...`, `deviceId: ...`.
-    Rule(
-      #"(?<![\p{L}\p{N}_])("?[A-Za-z]*[ _]?[A-Za-z]*id"?)(\s*[=:]\s*)"# + idValue,
-      "$1$2<redacted>", options: [.caseInsensitive]),
-    // Keys, tokens and the like, as `name=value` or `name: value`.
-    Rule(
-      #"\b(k|key|token|secret|auth|authorization|sig|signature|password|pwd|credential)s?\b(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)"#,
-      "$1$2<redacted>", options: [.caseInsensitive]),
-    // Every quoted string, whatever it holds (a name in quotes, a title, an error's text).
-    Rule(#""[^"\n]*""#, #""<str>""#),
-    Rule("\u{201C}[^\u{201D}\n]*\u{201D}", "<str>"),
-    Rule(#"(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])"#, "'<str>'"),
-    Rule(#"(?<![\p{L}\p{N}])'.*?'(?=\s*[,;>)\]}]|\s*$)"#, "'<str>'"),
-    // A parenthesised name, as the SDK prints a device: `(Emma's Room)`.
-    Rule(#"\((?=[^()]*['"])[^()]*\)"#, "(<str>)"),
-    // File paths (the home folder's user name, container ids).
-    Rule(#"(?<![\w<>])/(?:[^\s/"']+/)+[^\s"']*"#, "<path>"),
-    Rule(#"\b(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b"#, "<mac>"),
-    Rule(
-      #"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b"#, "<id>"),
-    Rule(#"\b[0-9A-Fa-f]{32}\b"#, "<id>"),
-    // IPv4, with an optional port.
-    Rule(#"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"#, "<ip>"),
-    // IPv6: only what is plainly an address (`::`, or a letter, or eight groups), not a clock time.
-    Rule(
-      #"(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])"#, "<ip>",
-      accepts: { match in
-        match.contains("::") || match.filter({ $0 == ":" }).count >= 7
-          || match.contains(where: { "abcdefABCDEF".contains($0) })
-      }),
-    // A long run of letters and digits with at least one digit: a key, a token, an id.
-    Rule(#"\b(?=[A-Za-z0-9_\-+/=]*\d)[A-Za-z0-9_\-+/=]{24,}"#, "<token>"),
+  /// The SDK's vocabulary, lowercase: the words of the messages the relay exists for (sessions,
+  /// sockets, heartbeats, resuming, suspending, devices), taken from the format strings in the
+  /// framework (`strings GoogleCast`), plus the small words that join them. Nothing here can
+  /// name a person, a place, a story or a speaker. Keep it small and reviewed.
+  static let vocabulary: Set<String> = [
+    // The subjects.
+    "session", "sessions", "socket", "sockets", "heartbeat", "device", "devices", "channel",
+    "channels", "transport", "media", "receiver", "sender", "application", "app", "network",
+    "reachability", "connection", "connector", "controller", "manager", "discovery", "request",
+    "response", "message", "messages", "text", "binary", "namespace", "namespaces", "queue",
+    "gck", "cast", "context", "client", "server", "lan", "wake", "auth", "tcp", "mdns",
+    // The verbs and their forms.
+    "start", "starts", "started", "starting", "stop", "stops", "stopped", "stopping", "end",
+    "ends", "ended", "ending", "resume", "resumes", "resumed", "resuming", "suspend", "suspends",
+    "suspended", "suspending", "connect", "connects", "connected", "connecting", "disconnect",
+    "disconnects", "disconnected", "disconnecting", "reconnect", "reconnects", "reconnected",
+    "reconnecting", "join", "joins", "joined", "joining", "launch", "launched", "launching",
+    "open", "opened", "opening", "close", "closed", "closing", "fail", "fails", "failed",
+    "failure", "cancel", "cancelled", "canceled", "retry", "retries", "schedule", "scheduled",
+    "update", "updates", "updated", "probe", "prober", "check", "checked", "send", "sent",
+    "receive", "received", "add", "added", "remove", "removed", "register", "registered",
+    "authenticate", "authenticated", "accept", "accepted", "attach", "attached", "detach",
+    "detached", "handle", "handled", "load", "loaded", "loading", "pause", "paused", "play",
+    "playing", "ping", "pong", "timeout", "timed",
+    // The nouns of a state.
+    "error", "errors", "code", "domain", "reason", "state", "status", "id", "background",
+    "foreground", "active", "inactive", "idle", "busy", "ready", "connectivity", "reachable",
+    "unreachable", "available", "unavailable", "internal", "user", "initiated", "automatic",
+    // Joining words.
+    "did", "will", "should", "can", "could", "is", "are", "was", "were", "has", "have", "had",
+    "with", "without", "to", "from", "for", "on", "in", "of", "and", "or", "not", "no", "yes",
+    "the", "this", "that", "by", "at", "as", "it", "its", "be", "been", "ok", "true", "false",
+    "null", "nil", "none", "unknown", "self", "set", "get", "new", "old", "last", "next", "when",
+    "while", "if", "then", "after", "before", "again", "now", "up", "down", "out", "all", "any",
   ]
 }
 
@@ -294,7 +278,7 @@ public enum CastDiag {
 /// (`-CastDiagSdkLogs YES`: Xcode, `simctl launch`). Both default to off, which is the app's
 /// behaviour without diagnostics.
 public struct CastDiagSwitches: Sendable, Equatable {
-  /// Route the Cast SDK's own log into `MagicWoods` / `gck`, redacted.
+  /// Route the Cast SDK's own log into `MagicWoods` / `gck`, through an allowlist.
   public var sdkLogs: Bool
   /// `GCKCastOptions.suspendSessionsWhenBackgrounded` YES (the SDK is told the app went to the
   /// background and resumes the session on return); off is NO, as the app has always set it.

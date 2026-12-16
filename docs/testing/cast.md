@@ -487,7 +487,7 @@ says which ones were on.
 
 | Switch | Off (default) | On |
 |---|---|---|
-| **Cast SDK log** (`CastDiagSdkLogs`) | The SDK logs nothing (its log can hold media URLs, which carry the audio key) | The SDK's session, socket, heartbeat, resume, suspend and device messages go to `cast-diag gck …`, default-deny: every quoted string, JSON object and list, name, title, status, place and id field, URL (percent-decoded first), path, host of any domain, IP address, token and speaker name the app has learned is removed (`CastDiag.redact`) |
+| **Cast SDK log** (`CastDiagSdkLogs`) | The SDK logs nothing (its log can hold media URLs, which carry the audio key, and speaker names) | The SDK's session, socket, heartbeat, resume, suspend and device messages go to `cast-diag gck …` through an allowlist (`CastDiag.allowlisted`): only the SDK's own vocabulary words, integers of up to six digits and error domain constants are kept; every other word shows as `…` |
 | **Suspend Cast in background** (`CastDiagSuspendInBackground`) | `suspendSessionsWhenBackgrounded = NO` | `YES`: the SDK is told when the app goes to the background and resumes the session on return |
 
 **On a TestFlight build (no Xcode):** open the iPhone's **Settings app**, scroll down to
@@ -497,7 +497,7 @@ from the Home Screen. The switches are the app's page in Settings (`Settings.bun
 anything in the app's screens, so a child using the app never sees them. Anyone who has the
 phone can see the page in Settings, so turn both off after the run. The page is for internal
 TestFlight builds only: it must come out before any App Store build (#156;
-`make app-build-release APP_STORE=1` fails while it is in the app). Turn them off again after the run.
+`make app-build-release APP_STORE=1` fails while it is in the app).
 
 **From Xcode or the Simulator:** a launch argument sets the same key, for example
 `-CastDiagSdkLogs YES -CastDiagSuspendInBackground YES` (scheme arguments, or
@@ -528,12 +528,13 @@ run). **Never** a URL, key, token, host, speaker, family or listener name.
 | `now-playing published` | Now Playing info is published while casting | `item` (index in the play list only: no title, album or artwork), `playing`, `position`, `artwork` |
 | `audio <event>` | The audio session changes: `activate`, `deactivate`, `volume watch started` / `stopped`, `listening began`, `interruption began` / `ended`, `route lost`, `media services reset` (and their failures, with the error domain and code) | `active`, `volumeWatch`, `listening`, `casting`, `category`, `otherAudioPlaying`, and `reason` where there is one |
 | `model change=<old>-><new>` | Every `CastSessionModel.state` change | |
-| `gck <message>` | SDK log, only with the SDK switch on | The redacted message |
+| `gck <message>` | SDK log, only with the SDK switch on | The allowlisted message (vocabulary words, small integers, error domains, `…`) |
 
-Residual risk of the SDK switch: a speaker name written bare in an SDK message and not yet learned
-by the app (it learns the resumed session's and the discovered speakers' names at launch, and
-holds the SDK's own startup messages until then) is not caught. It is off by default, only for the
-owner's own phone and Mac, and a capture is read, not shared. Turn it off when the run is done.
+The SDK switch is an allowlist, not a filter: a speaker's name, a title, a URL, a host, an address,
+an id or a key cannot appear, whatever shape the SDK message has, because only vocabulary words,
+small integers and error domains pass. What it costs is detail: most values show as `…`. A speaker
+whose name is itself one of the vocabulary words (for example "Session") would show as that word.
+It is off by default; turn it off when the run is done.
 `bg tick` writes only while a Cast session exists or the model isn't idle.
 
 ### 0a: the current build, no switches

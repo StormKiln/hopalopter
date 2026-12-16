@@ -23,11 +23,11 @@ import os
 
   /// Once, from `application(_:didFinishLaunchingWithOptions:)`: the Default Media Receiver,
   /// none of the SDK's own media UI (the app has its own Now Playing), SDK logging off (it can
-  /// print media URLs, which carry the audio key) unless the diagnostics switch relays it redacted.
+  /// print media URLs, which carry the audio key) unless the diagnostics switch relays it through the allowlist.
   static func setUpContext() {
     guard !GCKCastContext.isSharedInstanceInitialized() else { return }
     // Logging off before the context exists, so setup logs nothing either. The diagnostics
-    // switch instead sends it, redacted, to `MagicWoods` / `gck` (`CastSDKLogRelay`).
+    // switch instead sends it, through an allowlist, to `MagicWoods` / `gck` (`CastSDKLogRelay`).
     if diagSwitches.sdkLogs {
       CastSDKLogRelay.shared.install()
     } else {
@@ -81,14 +81,6 @@ import os
     sightings.onConnectedStatusText = { [weak model] text in model?.recordSpeakerStatusText(text) }
     sightings.start()  // listens only: discovery starts once a session exists or existed
     sessions.add(self)
-    // The speakers the SDK knows at launch, so the SDK's log (when relayed) can have them removed.
-    let relay = CastSDKLogRelay.shared
-    relay.learn(sessions.currentCastSession?.device.friendlyName)
-    let discovery = context.discoveryManager
-    for index in 0..<discovery.deviceCount {
-      relay.learn(discovery.device(at: UInt(index)).friendlyName)
-    }
-    relay.arm()
     let monitor = CastDiagMonitor(
       probes: probes,
       hasSession: { [weak self] in
@@ -127,7 +119,6 @@ import os
     // A speaker joined again after the session was lost is taken over like a resumed one: the
     // queue we loaded is still on it.
     let resumed = resumed || model.isRejoining
-    CastSDKLogRelay.shared.learn(deviceName)
     sightings.ensureDiscovery()  // a session now exists: its speaker may have to be found again
     bridge.attach(client, resumed: resumed)
     // Only a resumed session can have a story of ours on the speaker; its status may still be
