@@ -65,6 +65,91 @@ import Testing
     #expect(out == "opened log file: <path> for device")
   }
 
+  // MARK: Messages shaped like the Cast SDK 4.8.6's own format strings (`strings` on the
+  // framework), filled with identifying values. Nothing identifying may survive, whether or not
+  // the app has learned the speaker's name.
+
+  private static let identifying = [
+    "Emma", "Bedroom", "Living Room", "Chromecast", "Moon Story", "Bedtime", "Toronto",
+    "45.5", "73.5", "secret123", "zzzq", "7b2e9c1f", "Dad",
+  ]
+
+  private func expectNothingIdentifying(
+    _ message: String, knownNames: [String] = [], sourceLocation: SourceLocation = #_sourceLocation
+  ) {
+    let out = CastDiag.redact(message, knownNames: knownNames)
+    for word in Self.identifying {
+      #expect(!out.contains(word), "\(word) survived in: \(out)", sourceLocation: sourceLocation)
+    }
+  }
+
+  @Test func theSessionDescriptionKeepsNeitherTheSpeakerNorItsSessionId() {
+    expectNothingIdentifying(
+      "<0x600003f4: GCKCastSession; device = Emma’s Bedroom ('Living Room Chromecast'), "
+        + "session ID = 7b2e9c1f-5a3d>")
+  }
+
+  @Test func aReceiverStatusTextThatNamesTheStoryIsRemoved() {
+    expectNothingIdentifying("receiver status = 'Casting \"Moon Story\" for Emma’s Dad'")
+    expectNothingIdentifying("device status = 'Moon Story'; session resumed")
+  }
+
+  @Test func anErrorKeepsItsDomainAndCodeButNotItsText() {
+    let message =
+      "session failed: Error Domain=com.google.cast.error Code=-5 "
+      + "\"Couldn't connect to Emma’s Bedroom.\" UserInfo={NSLocalizedDescription=Couldn't "
+      + "connect to Emma’s Bedroom., NSUnderlyingError=0x6000 {Error Domain=NSPOSIXErrorDomain "
+      + "Code=57 \"Socket is not connected\"}}"
+    expectNothingIdentifying(message)
+    #expect(CastDiag.redact(message).contains("session failed"))
+  }
+
+  @Test func jsonObjectsAndKeysAreRemovedWhole() {
+    expectNothingIdentifying(
+      #"device update {"title":"Moon Story","artist":"Dad","albumName":"Bedtime","displayName":"Emma’s Bedroom"}"#
+    )
+    expectNothingIdentifying(
+      #"device message "title": "Moon Story", "artist": "Dad", "albumName": "Bedtime""#)
+    expectNothingIdentifying(#"session list [{"name":"Emma’s Bedroom"},{"name":"Den"}]"#)
+  }
+
+  @Test func locationFieldsAreRemoved() {
+    expectNothingIdentifying(
+      "device location latitude = 45.5, longitude = -73.5, timezone = America/Toronto, ok")
+    #expect(
+      CastDiag.redact("latitude: 45.5 longitude: -73.5 timeZone: America/Toronto")
+        .contains("45.5") == false)
+  }
+
+  @Test func anyTopLevelDomainIsAHostAndItsPathGoesWithIt() {
+    expectNothingIdentifying("socket to receiver-7b2e9c1f.zzzq:8009 closed")
+    let out = CastDiag.redact("device fetched cdn.stories.zzzq/audio/Moon Story/e1.m4a done")
+    #expect(!out.contains("zzzq"))
+    #expect(!out.contains("audio"))
+  }
+
+  @Test func percentEncodedUrlsAndQueriesAreDecodedThenRemoved() {
+    expectNothingIdentifying("session load https%3A%2F%2Fcdn.example.zzzq%2Fe1.m4a%3Fk%3Dsecret123")
+    expectNothingIdentifying("session query %3Fk%3Dsecret123 sent")
+    expectNothingIdentifying("session query %253Fk%253Dsecret123 sent")
+  }
+
+  @Test func quotedStringsAreRemovedWhateverTheyHold() {
+    expectNothingIdentifying(
+      #"device said "Emma’s Bedroom" and 'Living Room Chromecast' and “Dad”"#)
+    expectNothingIdentifying("device (Emma's Bedroom) ('Living Room Chromecast')")
+  }
+
+  @Test func aNameIsMatchedOnWordBoundariesOnly() {
+    let out = CastDiag.redact("device Den was Denied; den.", knownNames: ["Den"])
+    #expect(out == "device <speaker> was Denied; <speaker>.")
+    // The curly and the straight apostrophe are the same name.
+    let names = ["Emma's Room"]
+    #expect(
+      CastDiag.redact("device Emma’s Room resumed", knownNames: names) == "device <speaker> resumed"
+    )
+  }
+
   @Test func plainSessionTextSurvives() {
     let text = "session suspended, reason 2; heartbeat timeout after 10 s"
     #expect(CastDiag.redact(text) == text)

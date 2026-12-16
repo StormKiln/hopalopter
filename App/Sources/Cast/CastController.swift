@@ -81,7 +81,21 @@ import os
     sightings.onConnectedStatusText = { [weak model] text in model?.recordSpeakerStatusText(text) }
     sightings.start()  // listens only: discovery starts once a session exists or existed
     sessions.add(self)
-    let monitor = CastDiagMonitor(probes: probes) { [weak self] in self?.diagSnapshot() ?? [] }
+    // The speakers the SDK knows at launch, so the SDK's log (when relayed) can have them removed.
+    let relay = CastSDKLogRelay.shared
+    relay.learn(sessions.currentCastSession?.device.friendlyName)
+    let discovery = context.discoveryManager
+    for index in 0..<discovery.deviceCount {
+      relay.learn(discovery.device(at: UInt(index)).friendlyName)
+    }
+    relay.arm()
+    let monitor = CastDiagMonitor(
+      probes: probes,
+      hasSession: { [weak self] in
+        guard let self else { return false }
+        return sessions.hasConnectedCastSession() || self.model.state != .idle
+      },
+      snapshot: { [weak self] in self?.diagSnapshot() ?? [] })
     diagMonitor = monitor
     monitor.start(switches: Self.diagSwitches, sdkHoldsSession: sessions.hasConnectedCastSession())
     // A session the SDK already holds at launch (resumed after a relaunch).

@@ -110,23 +110,67 @@ public enum CastDiag {
   /// The longest SDK message relayed, in characters.
   static let maxSDKMessageLength = 400
 
-  /// `message` with everything that could identify a story, a family or a speaker removed:
-  /// URLs (any scheme), file paths and query strings, `k=`, key and token values, IP addresses (v4 and v6),
-  /// MAC addresses, host names, ids, long tokens, `name:`-style fields and every name in
-  /// `knownNames` (the speakers the app has seen). Whitespace is collapsed and the length capped.
+  /// `message` with everything that could identify a story, a family or a speaker removed. This
+  /// is default-deny: besides the speaker names the app has seen (`knownNames`, matched on word
+  /// boundaries), it removes every quoted string, every JSON object and list, every
+  /// `key = value` for the keys that carry names, titles, status text, places and ids, every
+  /// URL (percent-decoded first), query string, path, host (any top-level domain) and address,
+  /// and long tokens. Whitespace is collapsed and the length capped.
+  ///
+  /// What it cannot know is a name written bare in prose that the app has not learned; the
+  /// switch that relays the SDK's log stays off by default for that reason.
   public static func redact(_ message: String, knownNames: [String] = []) -> String {
-    var text = message
-    // The names first, before another rule splits them.
-    for name in knownNames.sorted(by: { $0.count > $1.count }) where name.count >= 2 {
-      text = text.replacingOccurrences(
-        of: name, with: "<speaker>", options: [.caseInsensitive, .literal])
+    // One apostrophe, so `Emma’s` and `Emma's` are the same name.
+    var text = message.replacingOccurrences(of: "\u{2019}", with: "'")
+    for name in knownNames.sorted(by: { $0.count > $1.count }) {
+      let name = name.replacingOccurrences(of: "\u{2019}", with: "'")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard name.count >= 2 else { continue }
+      let pattern =
+        "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: name)
+        + "(?![\\p{L}\\p{N}])"
+      text = Rule(pattern, "<speaker>", options: [.caseInsensitive]).apply(to: text)
     }
+    text = percentDecoded(text)
+    text = withoutStructures(text)
     for rule in rules {
       text = rule.apply(to: text)
     }
     text = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     if text.count > maxSDKMessageLength { text = String(text.prefix(maxSDKMessageLength)) + "…" }
     return text
+  }
+
+  /// `%3Fk%3D…` read as `?k=…`, twice over (a URL encoded inside a URL), so the URL and query
+  /// rules see it.
+  private static func percentDecoded(_ text: String) -> String {
+    let encoded = Rule(#"(?:%[0-9A-Fa-f]{2})+"#, "")
+    var result = text
+    for _ in 0..<2 {
+      let whole = NSRange(result.startIndex..., in: result)
+      let matches = encoded.regex.matches(in: result, range: whole).reversed()
+      guard !matches.isEmpty else { break }
+      for match in matches {
+        guard let range = Range(match.range, in: result),
+          let decoded = String(result[range]).removingPercentEncoding
+        else { continue }
+        result.replaceSubrange(range, with: decoded)
+      }
+    }
+    return result
+  }
+
+  /// JSON objects and the lists that hold keys or strings, innermost first, whole.
+  private static func withoutStructures(_ text: String) -> String {
+    let object = Rule(#"\{[^{}]*\}"#, "<json>")
+    let list = Rule(#"\[[^\[\]]*[:="'][^\[\]]*\]"#, "<list>")
+    var result = text
+    for _ in 0..<12 {
+      let next = list.apply(to: object.apply(to: result))
+      if next == result { break }
+      result = next
+    }
+    return result
   }
 
   private struct Rule {
@@ -161,21 +205,42 @@ public enum CastDiag {
     }
   }
 
+  /// A value after `key =` or `key:`: a quoted string (it may hold an apostrophe), or what runs
+  /// to the next delimiter.
+  private static let keyValue = #"("[^"\n]*"|'.*?'(?=\s*(?:[,;>)\]}]|$))|[^,;>}\n]*)"#
+
   private static let rules: [Rule] = [
     // Any URL, whatever the scheme (https, wss, cast): the audio key rides in its query.
     Rule(#"[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>)\]]*"#, "<url>"),
-    // File paths (the home folder's user name, container ids).
-    Rule(#"(?<![\w<>])/(?:[^\s/"']+/)+[^\s"']*"#, "<path>"),
+    // A host (any top-level domain) with its port and the path after it.
+    Rule(
+      #"(?<![A-Za-z0-9.\-])(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}(?::\d{1,5})?(?:/[^\s"'<>)\]]*)?(?![A-Za-z0-9\-])"#,
+      "<host>"),
     // A query string or parameter left on its own (`?k=...`, `&token=...`).
     Rule(#"[?&][A-Za-z0-9_.\-]+=[^\s"'&]*"#, "<query>"),
+    // Fields that carry names, titles, status text, places: as `key = value`, `key: value` or
+    // `"key": value`, whatever follows.
+    Rule(
+      #"(?<![\p{L}\p{N}_])("?(?:status(?:[ _]?text)?|title|subtitle|artist|album(?:[ _]?(?:name|title))?|display[ _]?name|friendly[ _]?name|device[ _]?name|model[ _]?name|name|fn|ssid|latitude|longitude|time[ _]?zone|location|ns[ _]?localized[ _]?description|localized[ _]?description|device)"?)(\s*[=:]\s*)"#
+        + keyValue, "$1$2<redacted>",
+      options: [.caseInsensitive]),
+    // Ids, as `session ID = ...`, `deviceId: ...`.
+    Rule(
+      #"(?<![\p{L}\p{N}_])("?[A-Za-z]*[ _]?[A-Za-z]*id"?)(\s*[=:]\s*)([^\s;,>)\]}]+)"#,
+      "$1$2<redacted>", options: [.caseInsensitive]),
     // Keys, tokens and the like, as `name=value` or `name: value`.
     Rule(
       #"\b(k|key|token|secret|auth|authorization|sig|signature|password|pwd|credential)s?\b(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)"#,
       "$1$2<redacted>", options: [.caseInsensitive]),
-    // Names of speakers and the like, as `friendlyName: Kitchen` or `"name":"Kitchen"`.
-    Rule(
-      #"\b(friendly[ _]?name|device[ _]?name|model[ _]?name|name|fn|status[ _]?text|ssid)\b("?\s*[=:]\s*)("[^"]*"|'[^']*'|[^,;}\n]*)"#,
-      "$1$2<name>", options: [.caseInsensitive]),
+    // Every quoted string, whatever it holds (a name in quotes, a title, an error's text).
+    Rule(#""[^"\n]*""#, #""<str>""#),
+    Rule("\u{201C}[^\u{201D}\n]*\u{201D}", "<str>"),
+    Rule(#"(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])"#, "'<str>'"),
+    Rule(#"(?<![\p{L}\p{N}])'.*?'(?=\s*[,;>)\]}]|\s*$)"#, "'<str>'"),
+    // A parenthesised name, as the SDK prints a device: `(Emma's Room)`.
+    Rule(#"\((?=[^()]*['"])[^()]*\)"#, "(<str>)"),
+    // File paths (the home folder's user name, container ids).
+    Rule(#"(?<![\w<>])/(?:[^\s/"']+/)+[^\s"']*"#, "<path>"),
     Rule(#"\b(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b"#, "<mac>"),
     Rule(
       #"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b"#, "<id>"),
@@ -189,10 +254,6 @@ public enum CastDiag {
         match.contains("::") || match.filter({ $0 == ":" }).count >= 7
           || match.contains(where: { "abcdefABCDEF".contains($0) })
       }),
-    // Host names (mDNS `.local` names and the like).
-    Rule(
-      #"\b(?:[A-Za-z0-9\-]+\.)+(?:local|lan|home|arpa|com|net|org|io|app|dev|tv|co|ca|us|uk)\b(?::\d{1,5})?"#,
-      "<host>", options: [.caseInsensitive]),
     // A long run of letters and digits with at least one digit: a key, a token, an id.
     Rule(#"\b(?=[A-Za-z0-9_\-+/=]*\d)[A-Za-z0-9_\-+/=]{24,}"#, "<token>"),
   ]

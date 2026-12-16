@@ -24,6 +24,8 @@ struct CastDiagProbes {
   static let tickInterval: Duration = .seconds(10)
 
   private let snapshot: @MainActor () -> [(String, String)]
+  /// A Cast session exists or the model isn't idle: only then does `bg tick` write.
+  private let hasSession: @MainActor () -> Bool
   private let probes: CastDiagProbes
   private var observers: [Task<Void, Never>] = []
   private var tick: Task<Void, Never>?
@@ -31,18 +33,22 @@ struct CastDiagProbes {
   private var backgroundedAt: Date?
 
   /// `snapshot` is the SDK and model side of a line (it knows the controller and the bridge).
-  init(probes: CastDiagProbes, snapshot: @escaping @MainActor () -> [(String, String)]) {
+  init(
+    probes: CastDiagProbes, hasSession: @escaping @MainActor () -> Bool,
+    snapshot: @escaping @MainActor () -> [(String, String)]
+  ) {
     self.probes = probes
+    self.hasSession = hasSession
     self.snapshot = snapshot
   }
 
   func start(switches: CastDiagSwitches, sdkHoldsSession: Bool) {
     let state = UIApplication.shared.applicationState
     let age = probes.resumeMarkerAge()
-    // `warm`: a session was live when the app last went to the background, so this launch may be
-    // resumed by the SDK; `cold`: there is nothing to resume.
+    // `marker=yes`: a session was live when the app last went to the background, so the SDK may
+    // resume it at this launch; `no`: there is nothing to resume.
     var fields: [(String, String)] = [
-      ("kind", age == nil ? "cold" : "warm"),
+      ("marker", CastDiag.flag(age != nil)),
       ("app", Self.name(of: state)),
       ("sdkSession", CastDiag.flag(sdkHoldsSession)),
       ("markerAge", CastDiag.seconds(age)),
@@ -81,6 +87,7 @@ struct CastDiagProbes {
       while !Task.isCancelled {
         try? await Task.sleep(for: Self.tickInterval)
         guard !Task.isCancelled, let self else { return }
+        guard self.hasSession() else { continue }  // nothing cast, nothing to date
         n += 1
         CastDiag.note(
           "bg tick",

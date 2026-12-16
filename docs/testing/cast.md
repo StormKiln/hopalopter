@@ -487,14 +487,17 @@ says which ones were on.
 
 | Switch | Off (default) | On |
 |---|---|---|
-| **Cast SDK log** (`CastDiagSdkLogs`) | The SDK logs nothing (its log can hold media URLs, which carry the audio key) | The SDK's session, socket, heartbeat, resume, suspend and device messages go to `cast-diag gck …`, with URLs, query strings, file paths, IP addresses, host and speaker names, ids and tokens removed (`CastDiag.redact`) |
+| **Cast SDK log** (`CastDiagSdkLogs`) | The SDK logs nothing (its log can hold media URLs, which carry the audio key) | The SDK's session, socket, heartbeat, resume, suspend and device messages go to `cast-diag gck …`, default-deny: every quoted string, JSON object and list, name, title, status, place and id field, URL (percent-decoded first), path, host of any domain, IP address, token and speaker name the app has learned is removed (`CastDiag.redact`) |
 | **Suspend Cast in background** (`CastDiagSuspendInBackground`) | `suspendSessionsWhenBackgrounded = NO` | `YES`: the SDK is told when the app goes to the background and resumes the session on return |
 
 **On a TestFlight build (no Xcode):** open the iPhone's **Settings app**, scroll down to
 **Magic Woods** (in the list of apps), and under **Cast diagnostics (for the owner)** flip
 **Cast SDK log** and/or **Suspend Cast in background**. Then force-quit Magic Woods and open it
 from the Home Screen. The switches are the app's page in Settings (`Settings.bundle`), not
-anything in the app's screens, so a child never sees them. Turn them off again after the run.
+anything in the app's screens, so a child using the app never sees them. Anyone who has the
+phone can see the page in Settings, so turn both off after the run. The page is for internal
+TestFlight builds only: it must come out before any App Store build (#156;
+`make app-build-release APP_STORE=1` fails while it is in the app). Turn them off again after the run.
 
 **From Xcode or the Simulator:** a launch argument sets the same key, for example
 `-CastDiagSdkLogs YES -CastDiagSuspendInBackground YES` (scheme arguments, or
@@ -509,7 +512,7 @@ run). **Never** a URL, key, token, host, speaker, family or listener name.
 
 | Line | When | Main fields |
 |---|---|---|
-| `launch` | Every launch | `kind` (`warm`: a resume marker exists, so the SDK may resume a session; `cold`: none), `app` (active, inactive or background), `sdkSession`, `markerAge` (s), both switches |
+| `launch` | Every launch | `marker` (`yes`: a session was live when the app last went to the background, so the SDK may resume it; `no`: nothing to resume), `app` (active, inactive or background), `sdkSession`, `markerAge` (s), both switches |
 | `bg enter` / `fg enter` | Backgrounded (`didEnterBackground`) / back in front (`willEnterForeground`) | `model`, `connectionState` (0 disconnected, 1 connecting, 2 connected, 3 disconnecting), `sessionConnected`, `remoteClient` (media client connected), `player` and `statusAge` (the cached media status's state, and seconds since the last status), `discovery`, `devices`, `speaker`, `speakerListed`, `audioActive`, `volumeWatch`, `audioCategory`, `bgRemaining` (bg only), `away` (s, fg only) |
 | `bg tick n=N` | Every 10 s while backgrounded; stops in the foreground | `bgRemaining`. The last tick before a gap dates the suspension from inside the app |
 | `fg snapshot +1s`, `+3s`, `+10s`, `+30s`, `+60s` | After `fg enter` | The `fg enter` fields, plus `shows=pause` or `play` (what the play button shows) |
@@ -527,16 +530,18 @@ run). **Never** a URL, key, token, host, speaker, family or listener name.
 | `model change=<old>-><new>` | Every `CastSessionModel.state` change | |
 | `gck <message>` | SDK log, only with the SDK switch on | The redacted message |
 
-Residual risk of the SDK switch: the redaction is rule-based, so a message in a shape the rules do
-not know could still hold something identifying. It is off by default, only for the owner's own
-phone and Mac, and a capture is read, not shared. Turn it off when the run is done.
+Residual risk of the SDK switch: a speaker name written bare in an SDK message and not yet learned
+by the app (it learns the resumed session's and the discovered speakers' names at launch, and
+holds the SDK's own startup messages until then) is not caught. It is off by default, only for the
+owner's own phone and Mac, and a capture is read, not shared. Turn it off when the run is done.
+`bg tick` writes only while a Cast session exists or the model isn't idle.
 
 ### 0a: the current build, no switches
 
 1. Plug in the phone. Start the raw capture before casting:
 
    ```sh
-   make cast-diag-capture-raw OUT=~/Desktop/cast-0a.log
+   make cast-diag-capture-raw OUT=$HOME/Desktop/cast-0a.log
    ```
 
    (`idevicesyslog --no-colors -o <file>`: everything the phone relays, including the
@@ -548,8 +553,8 @@ phone and Mac, and a capture is read, not shared. Turn it off when the run is do
 3. Filter:
 
    ```sh
-   grep -E 'MagicWoodsPlayer' ~/Desktop/cast-0a.log > ~/Desktop/cast-0a-app.log
-   grep -i -E 'runningboardd.*magicwoodsplayer|magicwoodsplayer.*(suspend|socket|jetsam|memorystatus|terminat)' ~/Desktop/cast-0a.log > ~/Desktop/cast-0a-os.log
+   grep -E 'MagicWoodsPlayer' $HOME/Desktop/cast-0a.log > $HOME/Desktop/cast-0a-app.log
+   grep -i -E 'runningboardd.*magicwoodsplayer|magicwoodsplayer.*(suspend|socket|jetsam|memorystatus|terminat)' $HOME/Desktop/cast-0a.log > $HOME/Desktop/cast-0a-os.log
    ```
 
    Read the design's "What to read" for the suspension, the SDK's path at the wake and a cold
@@ -563,17 +568,17 @@ Use the same speaker, the same story and the same 20-minute lock for both runs.
    own lines are wanted. Force-quit and reopen the app, then:
 
    ```sh
-   make cast-diag-capture OUT=~/Desktop/cast-0b-NO.log
+   make cast-diag-capture OUT=$HOME/Desktop/cast-0b-NO.log
    ```
 
    (`idevicesyslog --no-colors -p MagicWoodsPlayer -m cast-diag -o <file>`: the app's own
    `cast-diag` lines only.) In a second terminal also run
-   `make cast-diag-capture-raw OUT=~/Desktop/cast-0b-NO-raw.log` for the `runningboardd` lines.
+   `make cast-diag-capture-raw OUT=$HOME/Desktop/cast-0b-NO-raw.log` for the `runningboardd` lines.
    Do the 0a steps 2 to 3 of the protocol above, then Ctrl-C both.
 2. **Run YES.** Turn **Suspend Cast in background** on in Settings, force-quit and reopen the app,
    confirm the capture's `launch` line says `suspendInBackground=yes`, and repeat with
-   `OUT=~/Desktop/cast-0b-YES.log`.
-3. Backstop, right after a run: `idevicesyslog archive ~/Desktop/cast-0b.tar --age-limit 3600`,
+   `OUT=$HOME/Desktop/cast-0b-YES.log`.
+3. Backstop, right after a run: `idevicesyslog archive $HOME/Desktop/cast-0b.tar --age-limit 3600`,
    unpack it and open it with
    `log show --archive <dir> --info --predicate 'subsystem == "MagicWoods" OR subsystem == "MWPKit"'`.
    Whether the archive still holds `info` lines from 20 minutes earlier is unknown.
@@ -587,6 +592,6 @@ Use the same speaker, the same story and the same 20-minute lock for both runs.
    | With YES, `sdk didSuspend reason=appBackgrounded` at `bg enter`, then `willResume` and `didResume`, then `status nonce=yes` within 5 s of `fg enter` | The designed path works |
    | With YES, no `didSuspend` at `bg enter` | The flag does nothing for an `audio`-mode app (the 4.6.1 rule) |
    | `didResume` but the first `status` has `nonce=no` or `player=idle` while the speaker audibly plays our story | A nonce or receiver-state problem |
-   | `launch` after the lock, a new process id, `kind=warm` | A cold launch; the relaunch path matters |
+   | `launch` after the lock (a new process id), `marker=yes` | The app was relaunched with a session to resume; the relaunch path matters |
 
    When the run is done, turn both switches off again.
