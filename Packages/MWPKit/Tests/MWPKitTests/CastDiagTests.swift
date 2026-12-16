@@ -150,6 +150,33 @@ import Testing
     )
   }
 
+  @Test func encodedWhitespaceQuotesAndBracketsInAUrlDoNotEndItEarly() {
+    for escape in ["%20", "%22", "%27", "%29", "%5D", "%3E", "%0A"] {
+      expectNothingIdentifying(
+        "session load https://cdn.example.zzzq/Moon\(escape)Story/e1.m4a?name=Emma\(escape)Dad"
+          + "&k=secret123")
+      expectNothingIdentifying(
+        "session load https://cdn.example.zzzq/e1.m4a?title=Moon\(escape)Story%3Fk%3Dsecret123")
+      expectNothingIdentifying(
+        "session load https%3A%2F%2Fcdn.example.zzzq%2FMoon\(escape)Story%2Fe1.m4a"
+          + "%3Fname%3DEmma\(escape)Dad%26k%3Dsecret123")
+      let bare = CastDiag.redact("session query abc\(escape)def%3Fk%3Dsecret123 tail")
+      #expect(!bare.contains("secret123"), "\(escape): \(bare)")
+    }
+  }
+
+  @Test func severalEncodedRunsInOneWordAreAllRemoved() {
+    let out = CastDiag.redact("session x%20y%3Fk%3Dsecret123%22z%3Fk%3Dsecret456 tail")
+    #expect(out == "session <url> tail")
+  }
+
+  @Test func aQuotedIdWithSpacesIsRemovedWhole() {
+    expectNothingIdentifying(#"device session ID = "7b2e9c1f Emma Dad" status ok "Moon Story""#)
+    expectNothingIdentifying("device session ID = '7b2e9c1f Emma Dad' next 'Moon Story'")
+    expectNothingIdentifying(#"device deviceId: "Emma’s Bedroom" and "Moon Story""#)
+    expectNothingIdentifying(#"device "sessionId" : "7b2e9c1f Emma" , "Moon Story""#)
+  }
+
   @Test func plainSessionTextSurvives() {
     let text = "session suspended, reason 2; heartbeat timeout after 10 s"
     #expect(CastDiag.redact(text) == text)

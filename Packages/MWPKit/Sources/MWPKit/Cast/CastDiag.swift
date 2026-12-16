@@ -131,9 +131,12 @@ public enum CastDiag {
         + "(?![\\p{L}\\p{N}])"
       text = Rule(pattern, "<speaker>", options: [.caseInsensitive]).apply(to: text)
     }
+    // URLs, hosts and queries first, while any `%20`, `%22`, `%27`, `%29` in them still keeps
+    // them in one piece; then the decoded text goes through every rule again.
+    for rule in urlRules { text = rule.apply(to: text) }
     text = percentDecoded(text)
     text = withoutStructures(text)
-    for rule in rules {
+    for rule in urlRules + rules {
       text = rule.apply(to: text)
     }
     text = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
@@ -142,19 +145,38 @@ public enum CastDiag {
   }
 
   /// `%3Fk%3D…` read as `?k=…`, twice over (a URL encoded inside a URL), so the URL and query
-  /// rules see it.
+  /// rules see it. A run that decodes to whitespace, a quote or a bracket would end such a match
+  /// early, so the whole word it is in (up to whitespace) becomes `<url>` instead.
   private static func percentDecoded(_ text: String) -> String {
     let encoded = Rule(#"(?:%[0-9A-Fa-f]{2})+"#, "")
+    let breaking = CharacterSet.whitespacesAndNewlines.union(
+      CharacterSet(charactersIn: "\"'`“”‘’()[]{}<>"))
     var result = text
     for _ in 0..<2 {
       let whole = NSRange(result.startIndex..., in: result)
       let matches = encoded.regex.matches(in: result, range: whole).reversed()
       guard !matches.isEmpty else { break }
+      // Matches are taken last first, so an index before `swallowedFrom` is still good; one at
+      // or after it was inside a word already replaced.
+      var swallowedFrom: String.Index?
       for match in matches {
-        guard let range = Range(match.range, in: result),
-          let decoded = String(result[range]).removingPercentEncoding
-        else { continue }
-        result.replaceSubrange(range, with: decoded)
+        guard let range = Range(match.range, in: result) else { continue }
+        if let swallowedFrom, range.upperBound > swallowedFrom { continue }
+        guard let decoded = String(result[range]).removingPercentEncoding else { continue }
+        guard decoded.unicodeScalars.contains(where: { breaking.contains($0) }) else {
+          result.replaceSubrange(range, with: decoded)
+          continue
+        }
+        var lower = range.lowerBound
+        while lower > result.startIndex, !result[result.index(before: lower)].isWhitespace {
+          lower = result.index(before: lower)
+        }
+        var upper = range.upperBound
+        while upper < result.endIndex, !result[upper].isWhitespace {
+          upper = result.index(after: upper)
+        }
+        result.replaceSubrange(lower..<upper, with: "<url>")
+        swallowedFrom = lower
       }
     }
     return result
@@ -207,9 +229,13 @@ public enum CastDiag {
 
   /// A value after `key =` or `key:`: a quoted string (it may hold an apostrophe), or what runs
   /// to the next delimiter.
+  /// An id's value: a whole quoted string (it may hold spaces), or a run up to a delimiter.
+  private static let idValue = #"("[^"\n]*"|'[^'\n]*'|[^\s;,>)\]}"']+)"#
+
   private static let keyValue = #"("[^"\n]*"|'.*?'(?=\s*(?:[,;>)\]}]|$))|[^,;>}\n]*)"#
 
-  private static let rules: [Rule] = [
+  /// URLs, hosts with their paths, and loose query strings.
+  private static let urlRules: [Rule] = [
     // Any URL, whatever the scheme (https, wss, cast): the audio key rides in its query.
     Rule(#"[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>)\]]*"#, "<url>"),
     // A host (any top-level domain) with its port and the path after it.
@@ -218,6 +244,9 @@ public enum CastDiag {
       "<host>"),
     // A query string or parameter left on its own (`?k=...`, `&token=...`).
     Rule(#"[?&][A-Za-z0-9_.\-]+=[^\s"'&]*"#, "<query>"),
+  ]
+
+  private static let rules: [Rule] = [
     // Fields that carry names, titles, status text, places: as `key = value`, `key: value` or
     // `"key": value`, whatever follows.
     Rule(
@@ -226,7 +255,7 @@ public enum CastDiag {
       options: [.caseInsensitive]),
     // Ids, as `session ID = ...`, `deviceId: ...`.
     Rule(
-      #"(?<![\p{L}\p{N}_])("?[A-Za-z]*[ _]?[A-Za-z]*id"?)(\s*[=:]\s*)([^\s;,>)\]}]+)"#,
+      #"(?<![\p{L}\p{N}_])("?[A-Za-z]*[ _]?[A-Za-z]*id"?)(\s*[=:]\s*)"# + idValue,
       "$1$2<redacted>", options: [.caseInsensitive]),
     // Keys, tokens and the like, as `name=value` or `name: value`.
     Rule(
