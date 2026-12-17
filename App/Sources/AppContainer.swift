@@ -145,7 +145,8 @@ import os
   var showsJoinYourFamily: Bool {
     sync.status == .notConnected
       && FirstRunJoin.shouldShow(
-        credentials: credentials.load(), owner: familyOwner.load(), hasListeners: !profiles.profiles.isEmpty,
+        credentials: credentials.load(), owner: familyOwner.load(),
+        hasListeners: !profiles.profiles.isEmpty,
         dismissed: joinYourFamilyDismissed)
   }
 
@@ -407,7 +408,15 @@ import os
     // A story the speaker already plays after a relaunch is adopted for whoever is selected.
     hooks.listeners = { [weak self] in self?.selection.selectedIds ?? [] }
     cast.hooks = hooks
-    castController = CastController(model: cast, volume: castVolume, bridge: castBridge)
+    let marker = UserDefaultsCastResumeMarker(defaults: defaults)
+    let probes = CastDiagProbes(
+      resumeMarkerAge: { marker.load().map { Date().timeIntervalSince($0) } },
+      audio: { [audio] in (audio.session.isActive, audio.session.isWatchingVolume) },
+      showsPause: { [engine] in engine.isPlaying })
+    castController = CastController(
+      model: cast, volume: castVolume, bridge: castBridge, probes: probes)
+    audio.nowPlaying.diagContext = { [weak self] in self?.castController?.diagCommandFields() ?? []
+    }
     phoneVolume = PhoneVolumeObserver { [castVolume] in castVolume.phoneVolumeButtonPressed() }
     // Activating the quiet session (also again after a call or voice search) can move the
     // reported volume: that is not a press.

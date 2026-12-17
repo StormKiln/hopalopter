@@ -49,6 +49,11 @@ import os
   private var heldPlay: Bool?
   private var heldSeek: Double?
   private var lastPlayerState: GCKMediaPlayerState = .unknown
+  /// The last command sent to the receiver, until a status arrives after it (diagnostics: when
+  /// the receiver confirms it).
+  private var unconfirmed: (kind: String, at: ContinuousClock.Instant)?
+  /// When the client last reported any media status (diagnostics: how stale the cached one is).
+  private var lastStatusAt: Date?
   /// A resumed session's receiver media hasn't been loaded, adopted or reported yet: its first
   /// playing or paused status is reported through `onUnclaimedMedia`.
   private var unclaimed = false
@@ -64,6 +69,7 @@ import os
     guard newClient !== client else { return }
     client?.remove(self)
     client = newClient
+    lastStatusAt = nil
     newClient?.add(self)
     if !resumed || newClient == nil { gate.reset() }
     loadRequest = nil
@@ -71,6 +77,19 @@ import os
     heldSeek = nil
     lastPlayerState = .unknown
     unclaimed = false
+  }
+
+  /// What the client holds, for a `cast-diag` line (#149): whether it is connected, its cached
+  /// status's player state, and how long ago a status last arrived.
+  func diagFields(now: Date) -> [(String, String)] {
+    [
+      ("remoteClient", client.map { CastDiag.flag($0.connected) } ?? "none"),
+      (
+        "player",
+        client?.mediaStatus.map { String(describing: Self.playerState($0.playerState)) } ?? "none"
+      ),
+      ("statusAge", CastDiag.seconds(since: lastStatusAt, now: now)),
+    ]
   }
 
   /// The session was suspended or is ending (until the next `attach`).
@@ -122,6 +141,7 @@ import os
     heldSeek = nil
     lastPlayerState = .unknown
     guard let client, !items.isEmpty else {
+      diagCommand("load", .failed)
       gate.onLoadFailed()
       report(.failed("No speaker is connected."), token: itemToken)
       return
@@ -147,6 +167,7 @@ import os
     let sent = client.loadMedia(with: request.build())
     sent.delegate = self
     loadRequest = sent
+    diagCommand("load", .sent)
   }
 
   private static func queueItem(
@@ -198,17 +219,52 @@ import os
   func play() {
     if loadRequest != nil {
       heldPlay = true
+      diagCommand("play", .held)
       return
     }
-    client?.play()
+    guard let client else { return diagCommand("play", .dropped) }
+    client.play()
+    diagCommand("play", .sent)
   }
 
   func pause() {
     if loadRequest != nil {
       heldPlay = false
+      diagCommand("pause", .held)
       return
     }
-    client?.pause()
+    guard let client else { return diagCommand("pause", .dropped) }
+    client.pause()
+    diagCommand("pause", .sent)
+  }
+
+  /// What became of a command (#149): `sent` to the receiver, `held` until the load in flight
+  /// completes, `dropped` (no client) or `failed` (the load was refused or aborted). The
+  /// delay is from the lock-screen or CarPlay command that caused it, when there was one; the
+  /// receiver's next status then confirms a sent one (`confirmCommand`).
+  private enum DiagOutcome: String { case sent, held, dropped, failed }
+
+  private func diagCommand(_ kind: String, _ outcome: DiagOutcome) {
+    CastDiag.note(
+      "command",
+      [
+        ("kind", kind), ("outcome", outcome.rawValue),
+        ("sinceRemote", CastDiag.sinceRemoteCommand()),
+      ])
+    if outcome == .sent { unconfirmed = (kind, .now) }
+  }
+
+  /// The receiver reported a status after a command was sent: it reached the receiver.
+  private func confirmCommand(player: String) {
+    guard let unconfirmed else { return }
+    self.unconfirmed = nil
+    CastDiag.note(
+      "command confirmed",
+      [
+        ("kind", unconfirmed.kind), ("player", player),
+        ("ms", CastDiag.milliseconds(ContinuousClock.now - unconfirmed.at)),
+        ("sinceRemote", CastDiag.sinceRemoteCommand()),
+      ])
   }
 
   func requestStatus() {
@@ -225,12 +281,15 @@ import os
   func seek(to seconds: Double) {
     if loadRequest != nil {
       heldSeek = seconds
+      diagCommand("seek", .held)
       return
     }
     let options = GCKMediaSeekOptions()
     options.interval = seconds
     options.resumeState = .unchanged
-    client?.seek(with: options)
+    guard let client else { return diagCommand("seek", .dropped) }
+    client.seek(with: options)
+    diagCommand("seek", .sent)
   }
 
   var position: Double {
@@ -333,6 +392,7 @@ import os
     guard let loadRequest, ObjectIdentifier(loadRequest) == request else { return }
     self.loadRequest = nil
     if failed {
+      diagCommand("load", .failed)
       gate.onLoadFailed()
       log.error("the speaker refused the story")
       report(.failed("The speaker couldn't play this story."), token: token)
@@ -354,6 +414,7 @@ import os
     if let play = heldPlay {
       heldPlay = nil
       if play { client?.play() } else { client?.pause() }
+      diagCommand(play ? "play" : "pause", client == nil ? .dropped : .sent)
     }
   }
 
@@ -374,6 +435,7 @@ import os
       return
     }
     log.error("the speaker load was aborted")
+    diagCommand("load", .failed)
     report(failure, token: token)
   }
 
@@ -394,8 +456,13 @@ extension GoogleCastBridge: GCKRemoteMediaClientListener {
   nonisolated func remoteMediaClient(
     _ client: GCKRemoteMediaClient, didUpdate mediaStatus: GCKMediaStatus?
   ) {
-    guard let mediaStatus else { return }
+    guard let mediaStatus else {
+      MainActor.assumeIsolated { CastDiag.note("status", [("status", "none")]) }
+      return
+    }
     let sessionID = mediaStatus.mediaSessionID
+    let queueIndex = Int(mediaStatus.queueIndex(forItemID: mediaStatus.currentItemID))
+    let queueCount = Int(mediaStatus.queueItemCount)
     let url = Self.currentURL(mediaStatus)
     let state = mediaStatus.playerState
     let reason = mediaStatus.idleReason
@@ -415,6 +482,18 @@ extension GoogleCastBridge: GCKRemoteMediaClientListener {
           position: position, queueContinues: false),
         item: item, hasNoMedia: empty, queueContinues: continues)
     MainActor.assumeIsolated {
+      lastStatusAt = Date()
+      confirmCommand(player: String(describing: Self.playerState(state)))
+      CastDiag.note(
+        "status",
+        [
+          ("player", String(describing: Self.playerState(state))),
+          ("idle", String(describing: Self.idleReason(reason))),
+          ("nonce", CastDiag.flag(gate.carriesOurNonce(item.nonce))),
+          ("item", queueIndex >= 0 ? String(queueIndex) : "none"),
+          ("of", String(queueCount)),
+          ("mediaSession", String(sessionID)),
+        ])
       statusChanged(
         sessionID: sessionID, contentURL: url, playerState: state, idleReason: reason, item: item,
         queueContinues: continues)
@@ -427,19 +506,29 @@ extension GoogleCastBridge: GCKRequestDelegate {
   @objc(requestDidComplete:)
   nonisolated func requestDidComplete(_ request: GCKRequest) {
     let id = ObjectIdentifier(request)
-    MainActor.assumeIsolated { loadFinished(id, failed: false) }
+    MainActor.assumeIsolated {
+      CastDiag.note("request", [("result", "complete")])
+      loadFinished(id, failed: false)
+    }
   }
 
   @objc(request:didFailWithError:)
   nonisolated func request(_ request: GCKRequest, didFailWithError error: GCKError) {
     let id = ObjectIdentifier(request)
-    MainActor.assumeIsolated { loadFinished(id, failed: true) }
+    let error = error as NSError
+    MainActor.assumeIsolated {
+      CastDiag.note("request", [("result", "failed")] + error.castDiagFields)
+      loadFinished(id, failed: true)
+    }
   }
 
   @objc(request:didAbortWithReason:)
   nonisolated func request(_ request: GCKRequest, didAbortWith abortReason: GCKRequestAbortReason) {
     let id = ObjectIdentifier(request)
     let reason: LoadAbortReason = abortReason == .replaced ? .replaced : .cancelled
-    MainActor.assumeIsolated { loadAborted(id, reason: reason) }
+    MainActor.assumeIsolated {
+      CastDiag.note("request", [("result", "aborted"), ("reason", String(describing: reason))])
+      loadAborted(id, reason: reason)
+    }
   }
 }
