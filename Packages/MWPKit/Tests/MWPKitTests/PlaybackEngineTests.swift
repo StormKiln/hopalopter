@@ -44,6 +44,8 @@ import Testing
   var loadError: (any Error)?
   /// Runs inside `load` (i.e. inside an engine command).
   var onLoad: (() -> Void)?
+  /// Runs inside `seek`, before the player is at the new place.
+  var onSeek: (() -> Void)?
   private var sink: AudioEventSink?
   /// The engine's handling of each emitted event, awaited by `drain()`.
   private var acknowledgements: [Task<Void, Never>] = []
@@ -70,6 +72,7 @@ import Testing
   }
 
   func seek(to seconds: Double) async {
+    onSeek?()
     seeks.append(seconds)
     currentTime = seconds
   }
