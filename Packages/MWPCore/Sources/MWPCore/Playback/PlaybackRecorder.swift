@@ -83,11 +83,8 @@ public actor PlaybackRecorder {
 
     let now = stamp()
     for id in unique {
-      if listenDone.contains(id),
-        try await store.state(profileId: id)?.lastEpisodeId == episode.id
-      {
-        continue
-      }
+      // Someone already credited keeps their state, whatever it is on (see `resumed`).
+      if listenDone.contains(id), try await store.state(profileId: id) != nil { continue }
       try await saveState(id, at: now)
     }
   }
@@ -101,7 +98,12 @@ public actor PlaybackRecorder {
     var changed = false
     let now = stamp()
     for id in listeners where !listenDone.contains(id) {
-      if try await store.state(profileId: id)?.lastEpisodeId == episode.id { continue }
+      // A state from a clock ahead of ours stays: the write would lose to it.
+      if let state = try await store.state(profileId: id),
+        state.lastEpisodeId == episode.id || state.updatedAt > now
+      {
+        continue
+      }
       try await saveState(id, at: now)
       changed = true
     }

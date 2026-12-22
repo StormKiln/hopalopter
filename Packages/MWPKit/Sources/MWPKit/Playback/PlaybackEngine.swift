@@ -891,6 +891,17 @@ public struct ListenerHandOver: Equatable, Sendable {
     return await doSwitchPlayer(localPlayer, .local, oldPlayerLost: speakerLost)
   }
 
+  /// Whether the listener's last story is this one, or not known.
+  private func wasLastOn(_ episodeId: String, _ profileId: String) async -> Bool {
+    do {
+      guard let state = try await store.state(profileId: profileId) else { return true }
+      return state.lastEpisodeId == episodeId
+    } catch {
+      log.error("reading the last played story failed: \(error)")
+      return true
+    }
+  }
+
   private func doAdoptRemote(
     _ episodeId: String, _ ids: [String], position: Double, playing: Bool, queueNonce: String?
   ) async -> Bool {
@@ -902,11 +913,14 @@ public struct ListenerHandOver: Equatable, Sendable {
     // that tick saves the place, so a saved place at or past 90% means credited. (It may have
     // been suspended with the phone locked and never got there: then nobody is credited yet,
     // and flushing at the speaker's place below credits those who are past 90% exactly once.)
+    // Not if they were last on another story: the speaker went on to this one by itself, and the
+    // place is from an earlier visit.
     var credited = Set<String>()
     if episode.durationSec > 0 {
       for id in ids {
         if let saved = await savedPosition(id, episode.id),
-          saved >= Self.finishedFraction * episode.durationSec
+          saved >= Self.finishedFraction * episode.durationSec,
+          await wasLastOn(episode.id, id)
         {
           credited.insert(id)
         }
