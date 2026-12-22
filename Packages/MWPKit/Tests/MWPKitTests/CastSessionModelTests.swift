@@ -62,6 +62,9 @@ import Testing
     /// Times the SDK was asked to reconnect a session whose receiver is silent.
     var reconnects = 0
     var carPlay = false
+    var mayReconnect = true
+    /// The SDK has a session to reconnect.
+    var holdsSession = true
 
     init(
       castPlayer custom: (any RemoteAudioPlayer)? = nil, receiverWait: Duration = .seconds(60),
@@ -118,7 +121,11 @@ import Testing
       hooks.refreshReceiver = { [weak self] in self?.refreshes += 1 }
       hooks.receiverMedia = { [weak self] in self?.remote.snapshot }
       hooks.receiverAnswers = { [weak self] in self?.receiverAnswers ?? false }
-      hooks.reconnectSession = { [weak self] in self?.reconnects += 1 }
+      hooks.reconnectSession = { [weak self] in
+        self?.reconnects += 1
+        return self?.holdsSession ?? false
+      }
+      hooks.mayReconnect = { [weak self] in self?.mayReconnect ?? true }
       hooks.isCarPlayConnected = { [weak self] in self?.carPlay ?? false }
       model.hooks = hooks
     }

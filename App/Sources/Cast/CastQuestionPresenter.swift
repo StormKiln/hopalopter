@@ -8,7 +8,7 @@ import UIKit
 /// view that presents nothing else.
 @MainActor final class CastQuestionPresenter {
   private let model: CastSessionModel
-  private weak var alert: UIAlertController?
+  private weak var alert: QuestionAlert?
   private var presenting: Task<Void, Never>?
 
   /// "phone" or "iPad", as the buttons call this device.
@@ -34,47 +34,55 @@ import UIKit
   }
 
   private func update() {
+    guard alert?.questionID != model.question?.id || model.question == nil else { return }
     presenting?.cancel()
     presenting = nil
-    guard let question = model.question else {
-      alert?.dismiss(animated: true)  // answered, or the app went away
-      return
-    }
-    guard alert == nil else { return }
+    // Answered, or out of date.
+    alert?.isSettled = true
+    alert?.dismiss(animated: true)
+    alert = nil
+    guard let question = model.question else { return }
     presenting = Task { [weak self] in
       // A sheet may be on its way in or out: wait for it, but never leave the tap waiting.
       for _ in 0..<20 {
-        if let top = Self.topmost() {
-          self?.present(question, on: top)
-          return
-        }
+        if let top = Self.topmost(), self?.present(question, on: top) == true { return }
         try? await Task.sleep(for: .milliseconds(150))
         if Task.isCancelled { return }
       }
-      self?.model.answer(.cancel)
+      self?.answer(.cancel, to: question.id)
     }
   }
 
-  private func present(_ question: CastSessionModel.Question, on top: UIViewController) {
+  private func answer(_ answer: CastSessionModel.Answer, to id: Int) {
+    alert?.isSettled = true
+    // A tap on an alert that is already out of date answers nothing.
+    if model.question?.id == id { model.answer(answer) }
+  }
+
+  /// False if UIKit refused (the screen is busy with another one).
+  private func present(_ question: CastSessionModel.Question, on top: UIViewController) -> Bool {
     let replaces = question.reconnectTo != nil && question.reconnectReplaces
-    let alert = UIAlertController(
+    let alert = QuestionAlert(
       title: question.text,
       message: replaces ? "Reconnecting replaces anything else playing there." : nil,
       preferredStyle: .alert)
-    if let speaker = question.reconnectTo {
+    alert.questionID = question.id
+    alert.onGone = { [weak self] in self?.answer(.cancel, to: question.id) }
+    func add(
+      _ title: String, _ style: UIAlertAction.Style, _ choice: CastSessionModel.Answer
+    ) {
       alert.addAction(
-        UIAlertAction(title: "Reconnect to \(speaker)", style: .default) { [model] _ in
-          model.answer(.reconnect)
+        UIAlertAction(title: title, style: style) { [weak self] _ in
+          self?.answer(choice, to: question.id)
         })
     }
-    alert.addAction(
-      UIAlertAction(title: "Play on this \(Self.deviceWord)", style: .default) { [model] _ in
-        model.answer(.playHere)
-      })
-    alert.addAction(
-      UIAlertAction(title: "Not now", style: .cancel) { [model] _ in model.answer(.cancel) })
-    self.alert = alert
+    if let speaker = question.reconnectTo { add("Reconnect to \(speaker)", .default, .reconnect) }
+    add("Play on this \(Self.deviceWord)", .default, .playHere)
+    add("Not now", .cancel, .cancel)
     top.present(alert, animated: true)
+    guard alert.presentingViewController != nil else { return false }
+    self.alert = alert
+    return true
   }
 
   /// The frontmost screen, nil while one is coming or going.
@@ -86,5 +94,22 @@ import UIKit
     else { return nil }
     while let next = top.presentedViewController { top = next }
     return top.isBeingPresented || top.isBeingDismissed ? nil : top
+  }
+}
+
+/// Says when it went away without an answer (the sheet under it was closed).
+private final class QuestionAlert: UIAlertController {
+  var questionID = 0
+  var isSettled = false
+  var onGone: (() -> Void)?
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard !isSettled, presentingViewController == nil || isBeingDismissed else { return }
+    // After the tapped action, which UIKit runs once the alert is gone.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !isSettled else { return }
+      onGone?()
+    }
   }
 }

@@ -381,6 +381,7 @@ import Testing
     let rig = try await casting()
     await lose(rig)
     let task = await start { await rig.h.engine.resume() }
+    try await waitFor { rig.model.isHoldingCommand }
     let pauses = rig.remote.pauseCount
     await rig.send(.starting)
     await rig.send(

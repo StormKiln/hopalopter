@@ -533,7 +533,6 @@ private struct PlayHereButton: View {
         .contentShape(Capsule())
     }
     .buttonStyle(SquishButtonStyle())
-    .accessibilityHint("The speaker is not stopped.")
     .accessibilityIdentifier("nowplaying.castPlayHere")
   }
 }

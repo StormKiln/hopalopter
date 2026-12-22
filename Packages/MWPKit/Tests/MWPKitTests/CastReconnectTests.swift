@@ -21,7 +21,7 @@ import Testing
     await rig.playLocally(at: 300)
     await rig.send(.started(deviceName: "Living Room", deviceID: living))
     await rig.report(.playing(410), item: rig.own(e01, 1))
-    rig.model.recordSpeakerStatusText("Casting: something recorded")
+    rig.model.recordSpeakerStatusText("Casting: \(try title(rig, e01))")
     return rig
   }
 
@@ -58,7 +58,7 @@ import Testing
   // MARK: Recognising our own queue
 
   /// The speaker moved on to the next story of our queue while the phone was locked, so its
-  /// status text names that one: still ours, joined on its own and followed.
+  /// Status text names that one: still ours, joined on its own and followed.
   @Test func aSpeakerNamingALaterStoryOfOurQueueIsJoinedAndFollowed() async throws {
     let rig = try await casting(commandHold: .seconds(60))
     rig.model.noteAppBackgrounded()
@@ -74,7 +74,7 @@ import Testing
   }
 
   /// Discovery sees the speaker right after the wake and the SDK gives the session up a few
-  /// seconds later: what was seen since the wake still counts.
+  /// Seconds later: what was seen since the wake still counts.
   @Test func aSightingFromBeforeTheLossButAfterTheWakeCounts() async throws {
     let clock = HandClock()
     let rig = try await casting(commandHold: .seconds(60), now: { clock.date })
@@ -82,7 +82,7 @@ import Testing
     clock.date += 900
     rig.model.noteAppForegrounded()
     clock.date += 1
-    see(rig, "Casting: something recorded", at: clock.date)
+    see(rig, "Casting: \(try title(rig, e01))", at: clock.date)
     clock.date += 5
     await lose(rig)
     await waitUntil("joined") { rig.sessionStarts == [living] }
@@ -179,7 +179,7 @@ import Testing
   }
 
   /// In the car the speaker at home is out of reach and nobody can answer on the phone: a tap on
-  /// the car's screen is the user's word to play there.
+  /// The car's screen is the user's word to play there.
   @Test func aCarPlayCommandPlaysWhenTheSpeakerIsOutOfReach() async throws {
     let rig = try await casting()
     rig.model.noteAppBackgrounded()
@@ -237,7 +237,7 @@ import Testing
   }
 
   /// Reconnect while the SDK still holds the suspended session: it is waited for again, and
-  /// its resume is followed.
+  /// Its resume is followed.
   @Test func reconnectOnASuspendedSessionWaitsForTheSdkAgain() async throws {
     let rig = try await casting(reconnectWait: .milliseconds(200))
     await rig.send(.suspendReported(.networkError))
@@ -259,7 +259,7 @@ import Testing
     await rig.send(.suspendReported(.networkError))
     await rig.send(.suspended)
     await waitUntil("given up") { rig.model.canPlayHere }
-    see(rig, "Casting: something recorded")
+    see(rig, "Casting: \(try title(rig, e01))")
     await rig.send(.ending)
     await rig.send(.ended)
     await waitUntil("joined") { rig.sessionStarts == [living] }
@@ -276,5 +276,257 @@ import Testing
     #expect(!rig.h.player.isPlaying)
     await rig.send(.startFailed)
     #expect(await play.value)
+  }
+
+  // MARK: Transitions while the user is asked, or after they chose
+
+  func foreign(_ id: String) -> ReceiverMedia {
+    ReceiverMedia(
+      url: nil, status: .playing(50), item: RemoteItem(episodeId: id, itemId: 9, nonce: "other"))
+  }
+
+  /// Suspended, given up, Play asked.
+  func asked(_ rig: Rig) async -> Task<Void, Never> {
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await waitUntil("given up") { rig.model.canPlayHere }
+    let play = Task { await rig.h.engine.togglePlayPause() }
+    await waitUntil("asks") { rig.model.question != nil }
+    return play
+  }
+
+  /// Play here during a join; the join then fails.
+  @Test func aJoinThatFailsAfterPlayHereSaysNothing() async throws {
+    let rig = try await casting(commandHold: .milliseconds(150))
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    see(rig, "Casting: \(try title(rig, e01))")
+    rig.model.noteAppForegrounded()
+    await waitUntil("joining") { rig.sessionStarts == [living] }
+    await rig.send(.starting)
+    let play = Task { await rig.h.engine.togglePlayPause() }
+    await waitUntil("asks") { rig.model.question != nil }
+    rig.model.answer(.playHere)
+    await play.value
+    #expect(rig.h.player.isPlaying)
+    #expect(rig.model.notice == nil)
+    await rig.send(.startFailed)
+    #expect(rig.model.notice == nil)
+    #expect(!rig.model.canPlayHere)
+    rig.model.noteAppBackgrounded()
+    // lock-screen Next while the story plays here
+    await rig.h.engine.next()
+    #expect(rig.h.engine.current?.id == e02)
+  }
+
+  /// SDK resume begins while the question is up; Play here; then it resumes on foreign media.
+  @Test(arguments: [true, false]) func aResumeAfterPlayHereNeverLoadsOverTheSpeaker(other: Bool)
+    async throws
+  {
+    let rig = try await casting(reconnectWait: .milliseconds(50))
+    let play = await asked(rig)
+    let loads = rig.remote.loads.count
+    await rig.send(.starting)
+    #expect(rig.model.question == nil)
+    rig.model.answer(.playHere)
+    await play.value
+    #expect(rig.h.player.isPlaying)
+    await rig.send(
+      .started(
+        deviceName: "Living Room",
+        receiver: other
+          ? foreign(e01)
+          : ReceiverMedia(url: nil, status: .playing(30), item: rig.own(e02, 2)),
+        resumed: true, deviceID: living))
+    await rig.h.engine.flush()
+    #expect(rig.remote.loads.count == loads)
+    #expect(rig.h.player.isPlaying)
+  }
+
+  /// Speaker back and followed while the question is up; Play here plays on the speaker.
+  @Test func aSpeakerThatComesBackSettlesTheQuestion() async throws {
+    let rig = try await casting(reconnectWait: .milliseconds(50))
+    let play = await asked(rig)
+    await joined(rig, on: e02, at: 30, itemId: 2)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(rig.model.question == nil)
+    await play.value
+    rig.model.answer(.playHere)  // a tap on the alert as it goes
+    await rig.model.send(.audioKeyChanged).value
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(!rig.h.player.isPlaying)
+  }
+
+  /// The SDK is resuming for longer than the hold: Play plays here unasked.
+  @Test func aResumeSlowerThanTheHoldAsks() async throws {
+    let rig = try await casting(reconnectWait: .milliseconds(50))
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await waitUntil("given up") { rig.model.canPlayHere }
+    await rig.send(.starting)
+    let play = Task { await rig.h.engine.togglePlayPause() }
+    await waitUntil("done or asked") { rig.model.question != nil || rig.h.player.isPlaying }
+    #expect(!rig.h.player.isPlaying)
+    #expect(rig.model.question != nil)
+    rig.model.answer(.cancel)
+    await play.value
+  }
+  @Test func aResumeSlowerThanTheHoldDropsALockScreenCommand() async throws {
+    let rig = try await casting(reconnectWait: .milliseconds(50))
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await waitUntil("given up") { rig.model.canPlayHere }
+    rig.model.noteAppBackgrounded()
+    await rig.send(.starting)
+    await rig.h.engine.next()
+    #expect(!rig.h.player.isPlaying)
+  }
+
+  /// Window passes, the user plays another story here, the SDK resumes.
+  @Test(arguments: ["legends-s1-e02", "legends-s1-e01"])
+  func aSpeakerTheSdkStillTriesIsNotForgottenAndIsFollowed(
+    speakerOn: String
+  ) async throws {
+    let rig = try await Rig(
+      commandHold: .milliseconds(150), lostWindow: .milliseconds(100),
+      reconnectWait: .milliseconds(50))
+    await rig.playLocally(at: 300)
+    await rig.send(.started(deviceName: "Living Room", deviceID: living))
+    await rig.report(.playing(410), item: rig.own(e01, 1))
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await waitUntil("given up") { rig.model.canPlayHere }
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(rig.model.canPlayHere)
+    let loads = rig.remote.loads.count
+    await joined(rig, on: speakerOn, at: 30, itemId: 2)
+    #expect(rig.h.engine.current?.id == speakerOn)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(rig.remote.loads.count == loads)
+  }
+
+  /// Status text of another app that contains a title.
+  @Test func aTitleInsideAnotherAppsTextIsNotOurs() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    see(rig, "YouTube: \(try title(rig, e02)) - full film")
+    rig.model.noteAppForegrounded()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(rig.sessionStarts.isEmpty)
+  }
+
+  /// A Play here whose join never reports, then a speaker the user picks.
+  @Test func aSpeakerPickedAfterPlayHereIsCastTo() async throws {
+    let rig = try await casting(commandHold: .milliseconds(150))
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    see(rig, "Casting: \(try title(rig, e01))")
+    rig.model.noteAppForegrounded()
+    await waitUntil("joining") { rig.sessionStarts == [living] }
+    let play = Task { await rig.h.engine.togglePlayPause() }
+    await waitUntil("asks") { rig.model.question != nil }
+    rig.model.answer(.playHere)
+    await play.value
+    await rig.send(.starting)
+    await rig.send(.started(deviceName: "Kitchen", deviceID: "kitchen"))
+    #expect(rig.stopCastingCalls + rig.disconnectCalls == 0)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+  }
+
+  /// Relaunch: the SDK's resume lands after the launch hold.
+  @Test func aLateResumeAfterARelaunchNeverLoadsOverAnotherSender() async throws {
+    let rig = try await Rig(
+      launchHold: .milliseconds(20),
+      resumeMarker: FakeResumeMarker(Date().addingTimeInterval(-7200)))
+    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    let loads = rig.remote.loads.count
+    await rig.send(.starting)
+    await rig.send(
+      .started(
+        deviceName: "Living Room", receiver: foreign(e02), resumed: true, deviceID: living))
+    #expect(rig.remote.loads.count == loads)
+  }
+
+  /// A headset toggle while the question is up cancels the command the user then answers.
+  @Test func pausingTakesBackTheQuestion() async throws {
+    let rig = try await casting(reconnectWait: .milliseconds(50))
+    let play = await asked(rig)
+    await rig.h.engine.togglePlayPause()
+    #expect(rig.model.question == nil)
+    await play.value
+    #expect(!rig.h.player.isPlaying)
+    #expect(rig.model.canPlayHere)
+    rig.model.answer(.playHere)
+    await waitUntil("plays here") { rig.h.player.isPlaying }
+  }
+
+  /// Two commands giving up together.
+  @Test func commandsGivingUpTogetherNeverRunOnTheDeadSpeaker() async throws {
+    for _ in 0..<15 {
+      let rig = try await casting(commandHold: .milliseconds(60))
+      await rig.send(.suspendReported(.networkError))
+      await rig.send(.suspended)
+      let loads = rig.remote.loads.count
+      let x = Task { await rig.h.engine.next() }
+      let y = Task { await rig.h.engine.next() }
+      await waitUntil("asks") { rig.model.question != nil }
+      #expect(rig.remote.loads.count == loads)
+      rig.model.answer(.cancel)
+      await x.value
+      await y.value
+    }
+  }
+
+  /// EndAskedFor left by Play here on a suspended session the SDK resumes elsewhere.
+  @Test func aNewCastAfterPlayHereIsNotEnded() async throws {
+    let rig = try await casting(reconnectWait: .milliseconds(50))
+    let play = await asked(rig)
+    rig.model.answer(.playHere)
+    await play.value
+    #expect(rig.disconnectCalls == 1)
+    // The SDK never says it ended (nothing to end); later the user casts again.
+    await rig.send(.starting)
+    await rig.send(.started(deviceName: "Living Room", deviceID: living))
+    #expect(rig.disconnectCalls + rig.stopCastingCalls == 1)
+  }
+
+  /// Play here during a join of our own queue stops the speaker.
+  @Test func aJoinThatLandsAfterPlayHereIsEnded() async throws {
+    let rig = try await casting(commandHold: .milliseconds(150))
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    see(rig, "Casting: \(try title(rig, e01))")
+    rig.model.noteAppForegrounded()
+    await waitUntil("joining") { rig.sessionStarts == [living] }
+    await waitUntil("offer") { rig.model.canPlayHere }
+    rig.model.answer(.playHere)
+    await waitUntil("plays") { rig.h.player.isPlaying }
+    await joined(rig, on: e02, at: 30, itemId: 2)
+    #expect(rig.stopCastingCalls + rig.disconnectCalls == 1)
+    #expect(rig.h.player.isPlaying)
+  }
+
+  /// A child is asked without the speaker: it is the grown-ups' to take over.
+  @Test func inKidModeReconnectIsNotOffered() async throws {
+    let rig = try await casting(reconnectWait: .milliseconds(50))
+    rig.mayReconnect = false
+    let play = await asked(rig)
+    #expect(rig.model.question?.reconnectTo == nil)
+    rig.model.answer(.playHere)
+    await play.value
+    #expect(rig.h.player.isPlaying)
+  }
+
+  @Test func aSilentSpeakerWithoutAnSdkSessionIsLost() async throws {
+    let rig = try await casting()
+    rig.receiverAnswers = false
+    rig.holdsSession = false
+    rig.model.noteAppBackgrounded()
+    rig.model.noteAppForegrounded()
+    await waitUntil("lost") { rig.model.notice == lostNotice }
+    #expect(rig.model.state == .idle)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(!rig.h.engine.isPlaying)
   }
 }

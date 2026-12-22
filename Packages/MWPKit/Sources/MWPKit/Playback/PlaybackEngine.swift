@@ -188,7 +188,13 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// Counts commands that start playback, to find the latest of those held.
   @ObservationIgnored private var startRequests = 0
   /// Bumped by pause, stop and unload: a start held before it is dropped.
-  @ObservationIgnored private(set) var holdEpoch = 0
+  @ObservationIgnored private(set) var holdEpoch = 0 {
+    didSet { if heldStarts > 0 { onHeldStartsCancelled?() } }
+  }
+  /// Told when a pause or a stop cancels starts held in `beforeStartingPlayback`.
+  @ObservationIgnored var onHeldStartsCancelled: (@MainActor () -> Void)?
+  /// Counts the starts `beforeStartingPlayback` dropped: nothing plays for them.
+  @ObservationIgnored public private(set) var droppedStarts = 0
   /// Commands waiting in `beforeStartingPlayback` now.
   @ObservationIgnored private var heldStarts = 0
 
@@ -396,7 +402,9 @@ public struct ListenerHandOver: Equatable, Sendable {
     case .held:
       // Only a wait can have let something else in.
       return mine == startRequests && epoch == holdEpoch ? true : nil
-    case .dropped: return nil
+    case .dropped:
+      droppedStarts += 1
+      return nil
     }
   }
 

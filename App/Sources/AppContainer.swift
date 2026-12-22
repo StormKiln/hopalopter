@@ -407,7 +407,12 @@ import os
     hooks.receiverAnswers = { [weak self] in
       await self?.castController?.receiverAnswers() ?? true
     }
-    hooks.reconnectSession = { [weak self] in self?.castController?.reconnectSession() }
+    hooks.reconnectSession = { [weak self] in
+      self?.castController?.reconnectSession() ?? false
+    }
+    hooks.activateLocalAudio = { [audio] in await audio.session.activate() }
+    // The speaker is the grown-ups' to take over, never a child's.
+    hooks.mayReconnect = { [weak self] in self?.selection.kidMode.isOn != true }
     hooks.isCarPlayConnected = { [weak self] in self?.isCarPlayConnected ?? false }
     hooks.deactivateLocalAudio = { [audio] in await audio.session.deactivateIfIdle() }
     hooks.savePoint = { [weak self] in self?.requestSync(.savePoint) }

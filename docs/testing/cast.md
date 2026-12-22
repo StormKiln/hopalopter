@@ -262,8 +262,8 @@ this manual run on real hardware before each release that touches Cast or playba
       the result: they tell which way the SDK went after the lock.
    8b. **Status text.** Cast, and change story three times (Next from the phone, then from the
       lock screen, then let one end on its own). The app takes a
-      text for ours when it is the one recorded while we cast, or contains the title of the story
-      or of a later one in the queue. After each change record the speaker's status text from the `cast` Console lines ("status text known", and the text in a debugger
+      text for ours when it is the one recorded while we cast, or the same text with the title of
+      a later story of the queue in it. After each change record the speaker's status text from the `cast` Console lines ("status text known", and the text in a debugger
       watch of `GCKDevice.statusText`; never write a name down). If it changes with
       the story but doesn't contain its title, the automatic join never fires after a story change
       (every wake is a question): note what it contains instead. Note also what it reads when
