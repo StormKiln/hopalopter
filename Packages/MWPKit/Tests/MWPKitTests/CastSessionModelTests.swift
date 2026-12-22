@@ -57,11 +57,20 @@ import Testing
     var refreshes = 0
     /// Times the model said it left a speaker (its volume is gone).
     var speakerLefts = 0
+    /// What the receiver does when asked whether it is still there (`receiverAnswers`).
+    var receiverAnswers = true
+    /// Times the SDK was asked to reconnect a session whose receiver is silent.
+    var reconnects = 0
+    var carPlay = false
+    var mayReconnect = true
+    /// The SDK has a session to reconnect.
+    var holdsSession = true
 
     init(
       castPlayer custom: (any RemoteAudioPlayer)? = nil, receiverWait: Duration = .seconds(60),
       commandHold: Duration = .seconds(60), rejoinRetry: Duration = .milliseconds(10),
       lostWindow: Duration = .seconds(300), launchHold: Duration = .milliseconds(1),
+      reconnectWait: Duration = .seconds(60),
       resumeMarker: (any CastResumeMarking)? = nil,
       now: @escaping @MainActor () -> Date = { Date() },
       bedtimeStore: (any BedtimeRunStoring)? = nil,
@@ -78,7 +87,8 @@ import Testing
         endpoint: provider, catalog: h.catalog, receiverWait: receiverWait,
         moveRetryDelay: .seconds(60),  // tests send `.moveRetryElapsed` themselves
         commandHold: commandHold, rejoinRetry: rejoinRetry, lostWindow: lostWindow,
-        launchHold: launchHold, resumeMarker: resumeMarker ?? FakeResumeMarker(), now: now)
+        launchHold: launchHold, resumeMarker: resumeMarker ?? FakeResumeMarker(),
+        reconnectWait: reconnectWait, now: now)
       // Weak: a join or a wait the model's tasks still run when a test ends must not reach a
       // rig that is gone.
       hooks.endSession = { [weak self] in
@@ -110,6 +120,13 @@ import Testing
       hooks.speakerSighting = { [weak self] _ in self?.sighting }
       hooks.refreshReceiver = { [weak self] in self?.refreshes += 1 }
       hooks.receiverMedia = { [weak self] in self?.remote.snapshot }
+      hooks.receiverAnswers = { [weak self] in self?.receiverAnswers ?? false }
+      hooks.reconnectSession = { [weak self] in
+        self?.reconnects += 1
+        return self?.holdsSession ?? false
+      }
+      hooks.mayReconnect = { [weak self] in self?.mayReconnect ?? true }
+      hooks.isCarPlayConnected = { [weak self] in self?.carPlay ?? false }
       model.hooks = hooks
     }
 
@@ -737,10 +754,10 @@ import Testing
   }
 
   @Test func relaunchWithNobodySelectedAdoptsNothing() async throws {
-    let rig = try await Rig()
+    let rig = try await relaunchedRig()
     rig.listeners = []
     let receiver = ReceiverMedia(
-      url: e02CDN, status: .playing(120), item: item("legends-s1-e02", 2))
+      url: e02CDN, status: .playing(120), item: ourOld("legends-s1-e02", 2))
     await rig.send(.started(deviceName: "Kitchen", receiver: receiver, resumed: true))
     #expect(rig.h.engine.current == nil)
     #expect(rig.remote.loads.isEmpty)

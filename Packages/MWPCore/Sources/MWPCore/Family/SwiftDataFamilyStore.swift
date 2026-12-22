@@ -152,6 +152,14 @@ import SwiftData
         predicate: #Predicate { $0.profileId == profileId && $0.episodeId == episodeId }))
   }
 
+  public func lastListen(profileId: String, episodeId: String) async throws -> Date? {
+    var latest = FetchDescriptor<ListenRecord>(
+      predicate: #Predicate { $0.profileId == profileId && $0.episodeId == episodeId },
+      sortBy: [SortDescriptor(\.completedAt, order: .reverse)])
+    latest.fetchLimit = 1
+    return try modelContext.fetch(latest).first?.completedAt
+  }
+
   public func removeAll() async throws {
     do {
       try modelContext.delete(model: ProfileRecord.self)

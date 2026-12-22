@@ -43,6 +43,7 @@ extension PlayRequest {
     let action = PlayMediaAction.decide(
       plan, selectionEmpty: !container.who.canListen,
       loadedEpisodeId: engine.isLoaded ? engine.current?.id : nil, isPlaying: engine.isPlaying)
+    let dropped = engine.droppedStarts
     switch action {
     case .askWhoIsListening:
       container.needsWhoListening = true
@@ -64,7 +65,8 @@ extension PlayRequest {
     case .previous:
       await container.audio.previous()
     }
-    guard engine.isLoaded else { return .unavailable }
+    // Dropped: the speaker that was casting can't be reached, and nothing plays here unasked.
+    guard engine.isLoaded, engine.droppedStarts == dropped else { return .unavailable }
     await container.carPlayActions?.showNowPlaying()
     return .playing(title: engine.current?.title)
   }

@@ -684,7 +684,7 @@ import Testing
     await h.engine.previous()  // past 5 s: restarts the story
     #expect(h.player.volume == 1)
 
-    await h.send(.time(870))
+    await h.send(.time(4), .time(870))
     #expect(h.player.volume == 0.25)
     await h.engine.next()  // another story starts
     #expect(h.player.volume == 1)

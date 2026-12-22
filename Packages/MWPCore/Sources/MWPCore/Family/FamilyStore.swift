@@ -53,6 +53,8 @@ public protocol FamilyStore: Sendable {
   /// Idempotent by `id`.
   func insert(_ e: ListenEvent) async throws
   func listenCount(profileId: String, episodeId: String) async throws -> Int
+  /// When the profile last heard the story (the latest `completedAt`); nil if it never has.
+  func lastListen(profileId: String, episodeId: String) async throws -> Date?
   /// Deletes everything the store holds (profiles with their tombstones, places, states,
   /// favourites and listen events), as one change where the store can. For a device that leaves
   /// one family for another: nothing of the old one may take part in a later merge.

@@ -87,6 +87,7 @@ import os
   let castVolume = CastVolumeModel()
   @ObservationIgnored private let castBridge: GoogleCastBridge
   @ObservationIgnored private var castController: CastController?
+  @ObservationIgnored private var castQuestion: CastQuestionPresenter?
   @ObservationIgnored private var castVolumeHUD: CastVolumeHUD?
   @ObservationIgnored private var phoneVolume: PhoneVolumeObserver?
   /// Counts the changes of whether the phone's volume is watched, so a slow one that finishes
@@ -145,7 +146,8 @@ import os
   var showsJoinYourFamily: Bool {
     sync.status == .notConnected
       && FirstRunJoin.shouldShow(
-        credentials: credentials.load(), owner: familyOwner.load(), hasListeners: !profiles.profiles.isEmpty,
+        credentials: credentials.load(), owner: familyOwner.load(),
+        hasListeners: !profiles.profiles.isEmpty,
         dismissed: joinYourFamilyDismissed)
   }
 
@@ -402,12 +404,31 @@ import os
     hooks.rescanFinished = { [weak self] in self?.castController?.rescanFinished() }
     hooks.refreshReceiver = { [weak self] in self?.castController?.refreshReceiver() }
     hooks.receiverMedia = { [weak self] in self?.castController?.receiverMedia() }
+    hooks.receiverAnswers = { [weak self] in
+      await self?.castController?.receiverAnswers() ?? true
+    }
+    hooks.reconnectSession = { [weak self] in
+      self?.castController?.reconnectSession() ?? false
+    }
+    hooks.activateLocalAudio = { [audio] in await audio.session.activate() }
+    // The speaker is the grown-ups' to take over, never a child's.
+    hooks.mayReconnect = { [weak self] in self?.selection.kidMode.isOn != true }
+    hooks.isCarPlayConnected = { [weak self] in self?.isCarPlayConnected ?? false }
     hooks.deactivateLocalAudio = { [audio] in await audio.session.deactivateIfIdle() }
     hooks.savePoint = { [weak self] in self?.requestSync(.savePoint) }
     // A story the speaker already plays after a relaunch is adopted for whoever is selected.
     hooks.listeners = { [weak self] in self?.selection.selectedIds ?? [] }
     cast.hooks = hooks
-    castController = CastController(model: cast, volume: castVolume, bridge: castBridge)
+    let marker = UserDefaultsCastResumeMarker(defaults: defaults)
+    let probes = CastDiagProbes(
+      resumeMarkerAge: { marker.load().map { Date().timeIntervalSince($0) } },
+      audio: { [audio] in (audio.session.isActive, audio.session.isWatchingVolume) },
+      showsPause: { [engine] in engine.isPlaying })
+    castController = CastController(
+      model: cast, volume: castVolume, bridge: castBridge, probes: probes)
+    castQuestion = CastQuestionPresenter(model: cast)
+    audio.nowPlaying.diagContext = { [weak self] in self?.castController?.diagCommandFields() ?? []
+    }
     phoneVolume = PhoneVolumeObserver { [castVolume] in castVolume.phoneVolumeButtonPressed() }
     // Activating the quiet session (also again after a call or voice search) can move the
     // reported volume: that is not a press.
@@ -946,7 +967,9 @@ import os
     guard !isPairing else { return }
     if !selection.selectedIds.isEmpty { holdEmptySelection = false }  // as `play(_:)`
     let outcome = await home.playFavourites { [audio, weak self] ids, shuffled, listeners in
+      let dropped = audio.engine.droppedStarts
       await audio.play(list: ids, shuffled: shuffled, listeners: listeners)
+      guard audio.engine.droppedStarts == dropped else { return }  // nothing started
       self?.releaseKidHold()  // a list is a different story from the held one
     }
     if outcome == .needsListeners { needsWhoListening = true }

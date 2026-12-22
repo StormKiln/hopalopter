@@ -113,12 +113,22 @@ public struct RemoteSessionGate: Sendable, Equatable {
   /// Like `accept`, and remembers which item the receiver is on. A later item of the queue under
   /// a newer session id is followed, if the status carries our `nonce`: that session becomes
   /// the accepted one. After a load that completed on the replaced session, the first status of
-  /// an item of the queue that carries our `nonce` locks its session.
+  /// an item of the queue that carries our `nonce` locks its session. In the accepted session an
+  /// item that isn't known yet is ours if it carries our `nonce`: it joins the queue.
   public mutating func observe(
     sessionID reported: Int, url reportedURL: URL?, nonce reportedNonce: String? = nil
   ) -> Bool {
     if accept(sessionID: reported, url: reportedURL) {
       if let reportedURL { url = reportedURL }
+      return true
+    }
+    // The receiver lists only a part of a long queue, and after a rejoin that part is all we know
+    // of ours: a later item in the accepted session is ours by its nonce.
+    if !loading, let sessionID, reported == sessionID, let nonce, reportedNonce == nonce,
+      let reportedURL
+    {
+      queue.append(reportedURL)
+      url = reportedURL
       return true
     }
     if !loading, sessionID == nil, replaced != nil, let nonce, reportedNonce == nonce,

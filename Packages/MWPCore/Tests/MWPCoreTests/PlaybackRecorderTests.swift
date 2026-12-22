@@ -74,6 +74,9 @@ private actor CountingStore: FamilyStore {
   func listenCount(profileId: String, episodeId: String) async throws -> Int {
     try await inner.listenCount(profileId: profileId, episodeId: episodeId)
   }
+  func lastListen(profileId: String, episodeId: String) async throws -> Date? {
+    try await inner.lastListen(profileId: profileId, episodeId: episodeId)
+  }
   func removeAll() async throws { try await inner.removeAll() }
 }
 
@@ -411,5 +414,47 @@ private struct Rig {
     try await r.tick(position: 850)
     #expect(await r.creditedListeners == ["p1", "p2"])
     #expect(await r.hasCreditedListen)
+  }
+
+  @Test func aCreditedListenersPlayThroughKeepsItsStartTime() async throws {
+    let rig = Rig()
+    _ = try await rig.recorder(["p1"])
+    rig.clock.set(1800)
+    _ = try await rig.recorder(["p1", "p2"], alreadyCredited: ["p1"])
+    let p1 = try await rig.store.state(profileId: "p1")
+    let p2 = try await rig.store.state(profileId: "p2")
+    #expect(p1?.updatedAt == Date(timeIntervalSince1970: 1000))
+    #expect(p2?.updatedAt == Date(timeIntervalSince1970: 1800))
+  }
+
+  @Test func resumingWritesTheStateOnlyWhenAnotherStoryTookItsPlace() async throws {
+    let rig = Rig()
+    let r = try await rig.recorder(["p1", "p2"])
+    #expect(try await r.resumed() == false)
+    try await rig.store.upsert(
+      ProfileState(
+        profileId: "p1", lastEpisodeId: "other",
+        updatedAt: Date(timeIntervalSince1970: 1500), deviceId: "ipad"))
+    rig.clock.set(2000)
+    #expect(try await r.resumed())
+    #expect(try await rig.store.state(profileId: "p1")?.lastEpisodeId == "e900")
+    let states = await rig.outbox.appended.filter { if case .state = $0 { true } else { false } }
+    #expect(states.count == 3)  // two at the start, one for p1 on resuming
+  }
+
+  /// Restamping would put the start after the listen, and the finished story would be offered
+  /// again (`PlaybackRules.isFinished`).
+  @Test func resumingAfterTheListenWasCreditedLeavesTheStateAlone() async throws {
+    let rig = Rig()
+    let r = try await rig.recorder(["p1"])
+    rig.clock.set(1800)
+    try await r.flush(position: 850)  // past 90%: credited
+    let other = ProfileState(
+      profileId: "p1", lastEpisodeId: "other",
+      updatedAt: Date(timeIntervalSince1970: 1900), deviceId: "ipad")
+    try await rig.store.upsert(other)
+    rig.clock.set(2000)
+    #expect(try await r.resumed() == false)
+    #expect(try await rig.store.state(profileId: "p1") == other)
   }
 }

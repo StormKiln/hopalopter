@@ -129,10 +129,10 @@ this manual run on real hardware before each release that touches Cast or playba
      the second one more, each from 0:00, and the phone stays quiet the whole time. (If it went
      on by itself during the lock, Next goes on from there.) Now Playing says "Playing on <device>" (or "Reconnecting to <device>…" for a
      moment first) and the Cast tile is filled in. A story that starts on the phone while the
-     speaker plays on **blocks the build**. This holds when discovery has seen our application
-     on the speaker again (the status text recorded while casting). If it can't tell (no
-     answer within 8 s, or a status it can't read), Next plays on the phone, no session is
-     started, and "Reconnect to <device>" is offered (see 8c): note which of the two you got.
+     speaker plays on **blocks the build**. If the app can't tell that the speaker still has our
+     queue (no answer within 8 s, or a status it can't read), Next asks: "Reconnect to <device>",
+     "Play on this phone" or "Not now", and the story asked for plays where you say. Note which
+     of the two you got.
    - The first Next may take a few seconds (it waits up to 8 s for the session to come back or
      be joined again, or for discovery to answer): the Play button shows a spinner and Now Playing says "Reconnecting to
      <device>…" meanwhile. Pressing Next several times skips once. Pause cancels the wait.
@@ -150,7 +150,7 @@ this manual run on real hardware before each release that touches Cast or playba
    - Repeat with the speaker's power cut during the lock, and switch it back on after waking:
      the app says "Couldn't reach <device>. It may still be playing." or, with a "Reconnect to
      <device>" button, "Lost connection to <device>." (the app joins a lost speaker again by
-     itself only when it is sure what runs there is ours, see 8c), the next story then plays on
+     itself only when it is sure what runs there is ours, see 8c), tapping Next asks before anything plays on
      the phone, and the Cast tile is not filled in. Note which outcome you got and how long the
      wake took.
    - Repeat once with the app force-quit during the lock: after relaunch, tap a story at once.
@@ -229,16 +229,15 @@ this manual run on real hardware before each release that touches Cast or playba
          was the only sender, note it).
       b. During the lock, **start YouTube or Spotify on the speaker** (it runs another
          application now), wake the phone: the app must **not** start a session or launch our
-         receiver over it. Until the speaker's status text is known to be stable (see "Status
-         text" below) a text that differs from the one recorded while we cast is **not** taken
-         as proof it is another application's, so whatever discovery says (re-seen with another
-         text, no text, or not re-seen), the phone shows "Lost connection to <device>." with
-         **Reconnect to <device>**, and tapping Play or Next plays the story **on the phone**
-         (no session is started, check the Console: no "joining the lost speaker"). The offer's
+         receiver over it. The phone shows "Lost connection to
+         <device>." with **Reconnect to <device>** and **Play on this phone**. Tapping Play, Next
+         or a story asks the same two things (an alert); nothing plays, on the phone or the
+         speaker, before the answer (check the Console: no "joining the lost speaker"). Answer
+         "Not now": nothing plays. Answer "Play on this phone": what was tapped plays there. The offer's
          tap asks "Cast the story to <device>? This replaces what's playing
-         there." and only then starts a session. Play, Next and the lock screen's controls
-         **never start a session** on a speaker that isn't known to be ours: they play on the
-         phone. **A speaker whose YouTube or Spotify playback is stopped or replaced without
+         there." and only then starts a session. Play, Next and the lock screen's controls **never
+         start a session** on a speaker that isn't known to be ours, and **never play on the
+         phone by themselves**. **A speaker whose YouTube or Spotify playback is stopped or replaced without
          that question blocks the build.**
       c. With "Hey Google, stop" during the lock: "<device> stopped. The story is paused here."
          and no Reconnect button.
@@ -262,17 +261,24 @@ this manual run on real hardware before each release that touches Cast or playba
       queue" or "speaker not followed: <reason>; ending its session: true/false". Record them with
       the result: they tell which way the SDK went after the lock.
    8b. **Status text.** Cast, and change story three times (Next from the phone, then from the
-      lock screen, then let one end on its own). After each change record the speaker's status
-      text from the `cast` Console lines ("status text known", and the text in a debugger
-      watch of `GCKDevice.statusText`; never write a name down). If it changes with the story,
-      the automatic join never fires (every wake is an offer); if it stays the same, note
-      that, and what it reads when YouTube or Spotify runs there. The rule "a different text is
-      not another application" can only be made firmer from this.
+      lock screen, then let one end on its own). The app takes a
+      text for ours when it is the one recorded while we cast, or the same text with the title of
+      a later story of the queue in it. After each change record the speaker's status text from the `cast` Console lines ("status text known", and the text in a debugger
+      watch of `GCKDevice.statusText`; never write a name down). If it changes with
+      the story but doesn't contain its title, the automatic join never fires after a story change
+      (every wake is a question): note what it contains instead. Note also what it reads when
+      YouTube or Spotify runs there.
    8c. **L1: a command from the background.** With the app in the background (the phone
-      locked), after a loss, press Play or Next on the lock screen or CarPlay: the story plays
-      **on the phone** after about 8 s unless discovery re-sees the speaker with the recorded
-      text in that time (discovery may not run in the background). Note which happened; it is
-      by design, not a failure.
+      locked), after a loss, press Play or Next on the lock screen: within about 8 s
+      the speaker follows (if discovery sees our queue on it) or nothing happens, and the notice
+      and its two buttons are there when the app is opened. **The story starting on the phone
+      blocks the build.** With CarPlay connected and the speaker out of reach, Play on the car's
+      screen plays in the car after about 8 s.
+   8d. **A dead connection.** Cast, lock for 20 minutes, wake: if the SDK still says connected
+      but the speaker doesn't answer within 3 s, the phone says "Reconnecting to <device>…"
+      (Console: "did not answer after the wake: reconnecting") and then follows the speaker.
+      Within about 15 s of the wake it either follows it or says "Couldn't reach <device>. It may
+      still be playing." with the two buttons. It never stays on "Reconnecting".
    9. **Stop while rejoining.** Wake after a loss and tap Stop casting while "Reconnecting"
       shows. When it lands on our queue the speaker stops; when it lands on someone else's
       media it is left without stopping that media (Console: "leaving it without stopping").
@@ -469,3 +475,130 @@ this manual run on real hardware before each release that touches Cast or playba
 
 Write down the device model, iOS version, receiver model and firmware, and the result of each
 step in the release notes or PR.
+
+## Diagnostics runs (#149): the 0a and 0b captures
+
+Why a long lock loses the speaker, or whether the app only reads it wrong, is decided from one
+device run, not from the code ([design](../design/cast-background.md), "Instrumentation plan").
+Needs a Mac with `idevicesyslog` (`brew install libimobiledevice`), the iPhone plugged in and
+trusted, one speaker, and a story with at least two stories after it. **Launch the app from the
+Home Screen, not from Xcode**: an attached debugger keeps it from being suspended. Nothing in a
+capture file is attached to an issue unfiltered: keep the files on the Mac.
+
+### The two hidden switches (0b)
+
+Both are off by default, which is how the app always behaved. They are read **only when the app
+starts**: change them, then swipe the app away and open it again. The `launch` line of a capture
+says which ones were on.
+
+| Switch | Off (default) | On |
+|---|---|---|
+| **Cast SDK log** (`CastDiagSdkLogs`) | The SDK logs nothing (its log can hold media URLs, which carry the audio key, and speaker names) | The SDK's session, socket, heartbeat, resume, suspend and device messages go to `cast-diag gck …` through an allowlist (`CastDiag.allowlisted`): only the SDK's own vocabulary words, integers of up to six digits and error domain constants are kept; every other word shows as `…` |
+| **Suspend Cast in background** (`CastDiagSuspendInBackground`) | `suspendSessionsWhenBackgrounded = NO` | `YES`: the SDK is told when the app goes to the background and resumes the session on return |
+
+**On a TestFlight build (no Xcode):** open the iPhone's **Settings app**, scroll down to
+**Magic Woods** (in the list of apps), and under **Cast diagnostics (for the owner)** flip
+**Cast SDK log** and/or **Suspend Cast in background**. Then force-quit Magic Woods and open it
+from the Home Screen. The switches are the app's page in Settings (`Settings.bundle`), not
+anything in the app's screens, so a child using the app never sees them. Anyone who has the
+phone can see the page in Settings, so turn both off after the run. The page is for internal
+TestFlight builds only: it must come out before any App Store build (#156;
+`make app-build-release APP_STORE=1` fails while it is in the app).
+
+**From Xcode or the Simulator:** a launch argument sets the same key, for example
+`-CastDiagSdkLogs YES -CastDiagSuspendInBackground YES` (scheme arguments, or
+`make app-run SIM_ID=<udid> ARGS="-CastDiagSdkLogs YES"`).
+
+### What the lines are
+
+Every line starts with `cast-diag` (subsystem `MagicWoods`, category `cast-diag`, at `notice` so
+`idevicesyslog` relays it; the SDK's are category `gck`). A line carries booleans, enums, counts,
+seconds, and a speaker only as a short stable hash (`speaker=3fa2c1d0`, the same speaker in every
+run). **Never** a URL, key, token, host, speaker, family or listener name.
+
+| Line | When | Main fields |
+|---|---|---|
+| `launch` | Every launch | `marker` (`yes`: a session was live when the app last went to the background, so the SDK may resume it; `no`: nothing to resume), `app` (active, inactive or background), `sdkSession`, `markerAge` (s), both switches |
+| `bg enter` / `fg enter` | Backgrounded (`didEnterBackground`) / back in front (`willEnterForeground`) | `model`, `connectionState` (0 disconnected, 1 connecting, 2 connected, 3 disconnecting), `sessionConnected`, `remoteClient` (media client connected), `player` and `statusAge` (the cached media status's state, and seconds since the last status), `discovery`, `devices`, `speaker`, `speakerListed`, `audioActive`, `volumeWatch`, `audioCategory`, `bgRemaining` (bg only), `away` (s, fg only) |
+| `bg tick n=N` | Every 10 s while backgrounded; stops in the foreground | `bgRemaining`. The last tick before a gap dates the suspension from inside the app |
+| `fg snapshot +1s`, `+3s`, `+10s`, `+30s`, `+60s` | After `fg enter` | The `fg enter` fields, plus `shows=pause` or `play` (what the play button shows) |
+| `sdk <callback>` | Every session manager callback: `willStart`, `didStart`, `didFailToStart`, `willResume`, `didResume`, `willEnd`, `didEnd`, `didSuspend`, `didUpdateDevice`, `didReceiveDeviceStatus`, `didReceiveDeviceVolume` | `speaker`; `reason=` (suspend) or `errDomain` / `errCode` (and `underDomain` / `underCode`) for errors, including `didFailToStart` |
+| `discovery didInsert`, `didUpdate`, `didUpdateAndMove`, `didRemove` | Discovery listener callbacks | `speaker`, `idle`, `busy`, `textKnown` |
+| `status` | Every media status | `player`, `idle` (reason), `nonce=yes` (the status is our queue), `item` (index in the queue) `of` (queue length), `mediaSession` |
+| `request` | A load request's end | `result` (complete, failed, aborted), error domain and code |
+| `remote command` | A lock-screen, Control Center, headphone or CarPlay command arrives | `command` (play, pause, nextTrack, ...), `app` (active, inactive or background), `connectionState`, `remoteClient`, `casting` |
+| `remote command result`, `remote command finished` | The command was handed to the engine (`outcome=accepted`) or refused at once (`failed`, `dropped`), then the engine's work ended | `command`, `ms` since the command arrived (a command held for the Cast session finishes late) |
+| `command held`, `command released` | A command that starts playback waits for the Cast session to settle, then goes ahead | `outcome` (settled, gaveUp), `ms`, `sinceRemote` |
+| `command` | A command reaches the speaker's client | `kind` (play, pause, seek, load), `outcome` (`sent`, `held` behind a load in flight, `dropped` without a client, `failed` a refused or aborted load), `sinceRemote` (ms since the remote command that caused it, within 30 s) |
+| `command confirmed` | The next media status after a `sent` command | `kind`, `player`, `ms` since it was sent, `sinceRemote` |
+| `now-playing published` | Now Playing info is published while casting | `item` (index in the play list only: no title, album or artwork), `playing`, `position`, `artwork` |
+| `audio <event>` | The audio session changes: `activate`, `deactivate`, `volume watch started` / `stopped`, `listening began`, `interruption began` / `ended`, `route lost`, `media services reset` (and their failures, with the error domain and code) | `active`, `volumeWatch`, `listening`, `casting`, `category`, `otherAudioPlaying`, and `reason` where there is one |
+| `model change=<old>-><new>` | Every `CastSessionModel.state` change | |
+| `gck <message>` | SDK log, only with the SDK switch on | The allowlisted message (vocabulary words, small integers, error domains, `…`) |
+
+The SDK switch is an allowlist, not a filter: a speaker's name, a title, a URL, a host, an address,
+an id or a key cannot appear, whatever shape the SDK message has, because only vocabulary words,
+small integers and error domains pass. What it costs is detail: most values show as `…`. A speaker
+whose name is itself one of the vocabulary words (for example "Session") would show as that word.
+It is off by default; turn it off when the run is done.
+`bg tick` writes only while a Cast session exists or the model isn't idle.
+
+### 0a: the current build, no switches
+
+1. Plug in the phone. Start the raw capture before casting:
+
+   ```sh
+   make cast-diag-capture-raw OUT=$HOME/Desktop/cast-0a.log
+   ```
+
+   (`idevicesyslog --no-colors -o <file>`: everything the phone relays, including the
+   `runningboardd` lines. It overwrites the file; Ctrl-C stops it.)
+2. Reproduce, writing down the wall-clock time of each step: **T0** cast a story with at least
+   two stories after it; **T0 + 1 min** lock; wait **20 min**; unlock and open the app and do
+   nothing for 60 s, noting what the player shows at about 0, 5, 15 and 60 s; tap Play once and
+   note where it plays; Ctrl-C the capture.
+3. Filter:
+
+   ```sh
+   grep -E 'MagicWoodsPlayer' $HOME/Desktop/cast-0a.log > $HOME/Desktop/cast-0a-app.log
+   grep -i -E 'runningboardd.*magicwoodsplayer|magicwoodsplayer.*(suspend|socket|jetsam|memorystatus|terminat)' $HOME/Desktop/cast-0a.log > $HOME/Desktop/cast-0a-os.log
+   ```
+
+   Read the design's "What to read" for the suspension, the SDK's path at the wake and a cold
+   launch.
+
+### 0b: the diagnostics build, NO then YES
+
+Use the same speaker, the same story and the same 20-minute lock for both runs.
+
+1. **Run NO.** Leave **Suspend Cast in background** off; turn **Cast SDK log** on if the SDK's
+   own lines are wanted. Force-quit and reopen the app, then:
+
+   ```sh
+   make cast-diag-capture OUT=$HOME/Desktop/cast-0b-NO.log
+   ```
+
+   (`idevicesyslog --no-colors -p MagicWoodsPlayer -m cast-diag -o <file>`: the app's own
+   `cast-diag` lines only.) In a second terminal also run
+   `make cast-diag-capture-raw OUT=$HOME/Desktop/cast-0b-NO-raw.log` for the `runningboardd` lines.
+   Do the 0a steps 2 to 3 of the protocol above, then Ctrl-C both.
+2. **Run YES.** Turn **Suspend Cast in background** on in Settings, force-quit and reopen the app,
+   confirm the capture's `launch` line says `suspendInBackground=yes`, and repeat with
+   `OUT=$HOME/Desktop/cast-0b-YES.log`.
+3. Backstop, right after a run: `idevicesyslog archive $HOME/Desktop/cast-0b.tar --age-limit 3600`,
+   unpack it and open it with
+   `log show --archive <dir> --info --predicate 'subsystem == "MagicWoods" OR subsystem == "MWPKit"'`.
+   Whether the archive still holds `info` lines from 20 minutes earlier is unknown.
+4. Read the two files against the design's table:
+
+   | Observation | Means |
+   |---|---|
+   | `bg tick` stops within about 30 s of `bg enter`; `runningboardd` shows suspended | The app is suspended in the background (Q1 steps 2-3 confirmed) |
+   | With NO, `fg enter` shows `connectionState=2`, `remoteClient=yes`, `statusAge` about 1200, then nothing for 10 s or more | A stale "connected" session: the wake path read a dead socket |
+   | With NO, `sdk didSuspend reason=networkError` then `sdk didResume` within a few seconds | The SDK recovers by itself; the failure is the model's gate |
+   | With YES, `sdk didSuspend reason=appBackgrounded` at `bg enter`, then `willResume` and `didResume`, then `status nonce=yes` within 5 s of `fg enter` | The designed path works |
+   | With YES, no `didSuspend` at `bg enter` | The flag does nothing for an `audio`-mode app (the 4.6.1 rule) |
+   | `didResume` but the first `status` has `nonce=no` or `player=idle` while the speaker audibly plays our story | A nonce or receiver-state problem |
+   | `launch` after the lock (a new process id), `marker=yes` | The app was relaunched with a session to resume; the relaunch path matters |
+
+   When the run is done, turn both switches off again.

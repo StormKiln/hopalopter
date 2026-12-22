@@ -119,6 +119,18 @@ import Testing
     #expect(gate.sessionID == 5)
   }
 
+  /// After a rejoin the gate knows only the part of the queue the receiver listed; its nonce
+  /// says the stories after that are ours too.
+  @Test func anAdoptedQueueIsFollowedPastTheWindowTheReceiverListed() {
+    var gate = RemoteSessionGate()
+    gate.adopt(sessionID: 5, urls: [url(2), url(3)], current: url(3), nonce: "ours")
+    let foreign = gate.observe(sessionID: 5, url: url(4), nonce: "theirs")
+    let past = gate.observe(sessionID: 5, url: url(4), nonce: "ours")
+    #expect(!foreign)
+    #expect(past)
+    #expect(gate.accept(sessionID: 5, url: url(4)))
+  }
+
   @Test func anOlderSessionIsNeverFollowedEvenWithOurNonce() {
     var gate = RemoteSessionGate()
     gate.onLoadSent(urls: [url(1), url(2), url(3)], nonce: "ours")

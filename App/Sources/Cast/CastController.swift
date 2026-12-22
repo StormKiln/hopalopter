@@ -1,6 +1,7 @@
 import Foundation
 import GoogleCast
 import MWPKit
+import UIKit
 import os
 
 /// Google Cast setup and session events: sets up `GCKCastContext` once at launch, then turns
@@ -11,23 +12,34 @@ import os
   private let volume: CastVolumeModel
   private let bridge: GoogleCastBridge
   private let sightings = CastSightings()
+  private var diagMonitor: CastDiagMonitor?
   /// Domains, codes and reasons only (never URLs or names): to tell on a device which way a
   /// session was lost (#101).
   private let log = Logger(subsystem: "MagicWoods", category: "cast")
 
+  /// The hidden diagnostics switches (#149), read once, at launch: a Settings app toggle or a
+  /// launch argument (`CastDiagSwitches`). Both off is the shipped behaviour.
+  static let diagSwitches = CastDiagSwitches(defaults: .standard)
+
   /// Once, from `application(_:didFinishLaunchingWithOptions:)`: the Default Media Receiver,
   /// none of the SDK's own media UI (the app has its own Now Playing), SDK logging off (it can
-  /// print media URLs, which carry the audio key).
+  /// print media URLs, which carry the audio key) unless the diagnostics switch relays it through the allowlist.
   static func setUpContext() {
     guard !GCKCastContext.isSharedInstanceInitialized() else { return }
-    // Logging off before the context exists, so setup logs nothing either.
-    GCKLogger.sharedInstance().loggingEnabled = false
-    GCKLogger.sharedInstance().consoleLoggingEnabled = false
+    // Logging off before the context exists, so setup logs nothing either. The diagnostics
+    // switch instead sends it, through an allowlist, to `MagicWoods` / `gck` (`CastSDKLogRelay`).
+    if diagSwitches.sdkLogs {
+      CastSDKLogRelay.shared.install()
+    } else {
+      GCKLogger.sharedInstance().loggingEnabled = false
+      GCKLogger.sharedInstance().consoleLoggingEnabled = false
+    }
     let criteria = GCKDiscoveryCriteria(applicationID: kGCKDefaultMediaReceiverApplicationID)
     let options = GCKCastOptions(discoveryCriteria: criteria)
     // Keep the session while the app is in the background (the speaker keeps playing). Any
     // suspension leaves playback alone; only the SDK's final end brings the story back here.
-    options.suspendSessionsWhenBackgrounded = false
+    // The hidden diagnostics switch can turn this on for an A/B run (`CastDiagSwitches`).
+    options.suspendSessionsWhenBackgrounded = diagSwitches.suspendInBackground
     // The phone's volume buttons change only the phone's volume, as in any other app (the SDK
     // would turn them into steps on the speaker). While casting, the app notices a press as a
     // change of the phone's output volume (`PhoneVolumeObserver`) and shows the speaker's
@@ -42,7 +54,10 @@ import os
   }
 
   /// Nil when the Cast context wasn't set up (it must be, at launch).
-  init?(model: CastSessionModel, volume: CastVolumeModel, bridge: GoogleCastBridge) {
+  init?(
+    model: CastSessionModel, volume: CastVolumeModel, bridge: GoogleCastBridge,
+    probes: CastDiagProbes = CastDiagProbes()
+  ) {
     guard GCKCastContext.isSharedInstanceInitialized() else { return nil }
     self.model = model
     self.volume = volume
@@ -56,6 +71,7 @@ import os
     volume.hooks.setMuted = { [weak sessions] muted in
       _ = sessions?.currentCastSession?.setDeviceMuted(muted)
     }
+    bridge.onNoStatus = { [weak model] in model?.send(.receiverHadNoStatus) }
     bridge.onUnclaimedMedia = { [weak model] media in _ = model?.send(.receiverReported(media)) }
     // What our own application shows on the speaker (its status text) while our session is
     // connected: a lost speaker is joined again on its own only when it shows the same.
@@ -66,6 +82,15 @@ import os
     sightings.onConnectedStatusText = { [weak model] text in model?.recordSpeakerStatusText(text) }
     sightings.start()  // listens only: discovery starts once a session exists or existed
     sessions.add(self)
+    let monitor = CastDiagMonitor(
+      probes: probes,
+      hasSession: { [weak self] in
+        guard let self else { return false }
+        return sessions.hasConnectedCastSession() || self.model.state != .idle
+      },
+      snapshot: { [weak self] in self?.diagSnapshot() ?? [] })
+    diagMonitor = monitor
+    monitor.start(switches: Self.diagSwitches, sdkHoldsSession: sessions.hasConnectedCastSession())
     // A session the SDK already holds at launch (resumed after a relaunch).
     if let session = sessions.currentCastSession, sessions.hasConnectedCastSession() {
       started(
@@ -117,6 +142,52 @@ import os
         resumed: resumed, deviceID: deviceID))
   }
 
+  /// What the SDK, the bridge and the model hold right now, as `cast-diag` fields (#149): the
+  /// state of the connection, the receiver's last status and how old it is, discovery.
+  private func diagSnapshot() -> [(String, String)] {
+    let context = GCKCastContext.sharedInstance()
+    let sessions = context.sessionManager
+    let discovery = context.discoveryManager
+    let deviceID = sessions.currentCastSession?.device.uniqueID
+    var fields: [(String, String)] = [
+      ("casting", CastDiag.flag(model.statusLine != nil)),
+      ("model", model.state.diagName),
+      ("detached", CastDiag.flag(model.isDetached)),
+      ("rejoining", CastDiag.flag(model.isRejoining)),
+      ("connectionState", String(sessions.connectionState.rawValue)),
+      ("sessionConnected", CastDiag.flag(sessions.hasConnectedCastSession())),
+    ]
+    fields += bridge.diagFields(now: Date())
+    fields += [
+      ("discovery", CastDiag.flag(discovery.discoveryActive)),
+      ("devices", String(discovery.deviceCount)),
+      ("speaker", CastDiag.speakerHash(deviceID)),
+      (
+        "speakerListed",
+        deviceID.map { CastDiag.flag(discovery.device(withUniqueID: $0) != nil) } ?? "none"
+      ),
+    ]
+    return fields
+  }
+
+  /// What a lock-screen or CarPlay command's line adds (#149): the app's state, the SDK's
+  /// connection state and whether the remote media client is connected.
+  func diagCommandFields() -> [(String, String)] {
+    let sessions = GCKCastContext.sharedInstance().sessionManager
+    let client = sessions.currentCastSession?.remoteMediaClient
+    return [
+      ("app", CastDiagMonitor.name(of: UIApplication.shared.applicationState)),
+      ("connectionState", String(sessions.connectionState.rawValue)),
+      ("remoteClient", client.map { CastDiag.flag($0.connected) } ?? "none"),
+    ]
+  }
+
+  /// One line for a session manager callback: which one, the speaker as a short hash, and the
+  /// reason or the error's domain and code.
+  private func diag(_ callback: String, speaker id: String?, _ extra: [(String, String)] = []) {
+    CastDiag.note("sdk \(callback)", [("speaker", CastDiag.speakerHash(id))] + extra)
+  }
+
   private func ended(error: Error?) {
     if let error {
       let nsError = error as NSError
@@ -157,6 +228,17 @@ import os
     }
   }
 
+  /// The suspend reason as a word (the SDK's raw values are not self-explanatory in a log).
+  private nonisolated static func diagReasonName(_ reason: GCKConnectionSuspendReason) -> String {
+    switch reason {
+    case .appBackgrounded: "appBackgrounded"
+    case .networkError: "networkError"
+    case .networkNotReachable: "networkNotReachable"
+    case .appTerminated: "appTerminated"
+    default: "other\(reason.rawValue)"
+    }
+  }
+
   private static func displayName(_ friendlyName: String?) -> String {
     let name = friendlyName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return name.isEmpty ? "a speaker" : name
@@ -168,7 +250,11 @@ import os
 extension CastController: GCKSessionManagerListener {
   @objc(sessionManager:willStartCastSession:)
   nonisolated func sessionManager(_ manager: GCKSessionManager, willStart session: GCKCastSession) {
-    MainActor.assumeIsolated { _ = model.send(.starting) }
+    let deviceID = session.device.uniqueID
+    MainActor.assumeIsolated {
+      diag("willStart", speaker: deviceID)
+      _ = model.send(.starting)
+    }
   }
 
   @objc(sessionManager:didStartCastSession:)
@@ -179,6 +265,7 @@ extension CastController: GCKSessionManagerListener {
     let statusText = session.device.statusText
     nonisolated(unsafe) let session = session
     MainActor.assumeIsolated {
+      diag("didStart", speaker: deviceID)
       started(
         client, deviceName: name, deviceID: deviceID, deviceStatusText: statusText, resumed: false)
       volumeStarted(session)
@@ -189,14 +276,25 @@ extension CastController: GCKSessionManagerListener {
   nonisolated func sessionManager(
     _ manager: GCKSessionManager, didFailToStart session: GCKCastSession, withError error: Error
   ) {
-    MainActor.assumeIsolated { _ = model.send(.startFailed) }
+    // The error was dropped before #149's diagnostics: only its domain and code are kept.
+    let deviceID = session.device.uniqueID
+    let error = error as NSError
+    MainActor.assumeIsolated {
+      diag("didFailToStart", speaker: deviceID, error.castDiagFields)
+      _ = model.send(.startFailed)
+    }
   }
 
   @objc(sessionManager:willResumeCastSession:)
   nonisolated func sessionManager(
     _ manager: GCKSessionManager, willResumeCastSession session: GCKCastSession
   ) {
-    MainActor.assumeIsolated { _ = model.send(.starting) }
+    let deviceID = session.device.uniqueID
+    let name = session.device.friendlyName
+    MainActor.assumeIsolated {
+      diag("willResume", speaker: deviceID)
+      _ = model.send(.resuming(deviceName: Self.displayName(name), deviceID: deviceID))
+    }
   }
 
   @objc(sessionManager:didResumeCastSession:)
@@ -209,6 +307,7 @@ extension CastController: GCKSessionManagerListener {
     let statusText = session.device.statusText
     nonisolated(unsafe) let session = session
     MainActor.assumeIsolated {
+      diag("didResume", speaker: deviceID)
       started(
         client, deviceName: name, deviceID: deviceID, deviceStatusText: statusText, resumed: true)
       volumeStarted(session)
@@ -217,7 +316,9 @@ extension CastController: GCKSessionManagerListener {
 
   @objc(sessionManager:willEndCastSession:)
   nonisolated func sessionManager(_ manager: GCKSessionManager, willEnd session: GCKCastSession) {
+    let deviceID = session.device.uniqueID
     MainActor.assumeIsolated {
+      diag("willEnd", speaker: deviceID)
       bridge.sessionWasInterrupted()
       _ = model.send(.ending)
     }
@@ -228,7 +329,11 @@ extension CastController: GCKSessionManagerListener {
     _ manager: GCKSessionManager, didEnd session: GCKCastSession, withError error: Error?
   ) {
     let error = error as NSError?
-    MainActor.assumeIsolated { ended(error: error) }
+    let deviceID = session.device.uniqueID
+    MainActor.assumeIsolated {
+      diag("didEnd", speaker: deviceID, error?.castDiagFields ?? [("error", "none")])
+      ended(error: error)
+    }
   }
 
   @objc(sessionManager:didSuspendCastSession:withReason:)
@@ -238,7 +343,9 @@ extension CastController: GCKSessionManagerListener {
   ) {
     // Whatever the reason, nothing moves until the SDK resumes or ends the session.
     let mapped = Self.suspendReason(reason)
+    let deviceID = session.device.uniqueID
     MainActor.assumeIsolated {
+      diag("didSuspend", speaker: deviceID, [("reason", Self.diagReasonName(reason))])
       log.error("session suspended, reason \(reason.rawValue, privacy: .public)")
       bridge.sessionWasInterrupted()
       _ = model.send(.suspendReported(mapped))
@@ -254,7 +361,31 @@ extension CastController: GCKSessionManagerListener {
     _ manager: GCKSessionManager, castSession session: GCKCastSession,
     didReceiveDeviceVolume volume: Float, muted: Bool
   ) {
-    MainActor.assumeIsolated { self.volume.received(volume: volume, muted: muted) }
+    MainActor.assumeIsolated {
+      CastDiag.note("sdk didReceiveDeviceVolume", [("muted", CastDiag.flag(muted))])
+      self.volume.received(volume: volume, muted: muted)
+    }
+  }
+
+  // Observed only (#149): nothing in the app reacts to these.
+  @objc(sessionManager:castSession:didReceiveDeviceStatus:)
+  nonisolated func sessionManager(
+    _ manager: GCKSessionManager, castSession session: GCKCastSession,
+    didReceiveDeviceStatus statusText: String?
+  ) {
+    let deviceID = session.device.uniqueID
+    let known = statusText?.isEmpty == false
+    MainActor.assumeIsolated {
+      diag("didReceiveDeviceStatus", speaker: deviceID, [("textKnown", CastDiag.flag(known))])
+    }
+  }
+
+  @objc(sessionManager:session:didUpdateDevice:)
+  nonisolated func sessionManager(
+    _ manager: GCKSessionManager, session: GCKSession, didUpdate device: GCKDevice
+  ) {
+    let deviceID = device.uniqueID
+    MainActor.assumeIsolated { diag("didUpdateDevice", speaker: deviceID) }
   }
 }
 
@@ -313,6 +444,21 @@ extension CastController {
   func speakerLeft() { volume.sessionEnded() }
 
   func receiverMedia() -> ReceiverMedia? { bridge.receiverMedia() }
+
+  /// How long a connected receiver has to answer after a wake.
+  private static let answerLimit = Duration.seconds(3)
+
+  func receiverAnswers() async -> Bool {
+    await bridge.receiverAnswers(within: Self.answerLimit)
+  }
+
+  /// The session's connection is dead though the SDK calls it connected: suspended for a network
+  /// error, the SDK reconnects it as it does when it finds that out itself.
+  func reconnectSession() -> Bool {
+    let started = GCKCastContext.sharedInstance().sessionManager.suspendSession(with: .networkError)
+    CastDiag.note("reconnect session", [("started", CastDiag.flag(started))])
+    return started
+  }
 
   /// Starts a session with the discovered speaker `deviceID` (its `GCKDevice.uniqueID`). False
   /// when it isn't discovered (any more), or the SDK refused (a session still exists).

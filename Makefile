@@ -55,6 +55,8 @@ app-check-plist:
 
 # Release build for the simulator (unsigned). Fails if the app bundles DevContent or
 # UITestContent, or links the DEBUG-only DevContentEndpointProvider or fake speech recogniser.
+# APP_STORE=1 (use it before any App Store build, not TestFlight) also fails while the app carries
+# Settings.bundle, the Cast diagnostics page (#156).
 # RELEASE_REQUIRE_HOSTS=1 (use it before TestFlight; see infra/README.md) also fails when the
 # built app's MWPAllowedAPIHosts is empty, i.e. it would refuse every pairing link. Off by
 # default so CI, which has no API host, still builds. With it on, `make config-pull` runs first
@@ -71,6 +73,8 @@ app-build-release: app-generate $(if $(filter 1,$(RELEASE_REQUIRE_HOSTS)),config
 	@if grep -q -e DebugFakeSpeechRecognizer -e FakeSpeechHold -e RouteDebugLog -e nowplaying.routes.invoked -e SeedFavourites -e SeedProfiles -e KidModeOneFingerHold -e KidModeAskToLeave -e LowDiskSpace -e NoAutoDownload -e FixtureLinkLog -e ShowFirstRunJoin -e FakeFamilies -e FakeFamilyAOffline -e SeedFamilyOwner -e DebugFakeFamilyProtocol "$(APP_RELEASE_PRODUCT)/MagicWoodsPlayer"; then \
 		echo "Release app links DEBUG-only test hooks (fake speech recogniser, route probe, seed or kid-mode arguments)" >&2; exit 1; fi
 	@scripts/check-plist-keys.sh "$(APP_RELEASE_PRODUCT)/Info.plist" $(VOICE_PLIST_KEYS)
+	@if [ "$(APP_STORE)" = 1 ] && [ -e "$(APP_RELEASE_PRODUCT)/Settings.bundle" ]; then \
+		echo "Release app carries Settings.bundle (the Cast diagnostics page, internal TestFlight only): remove it before an App Store build (#156)" >&2; exit 1; fi
 	@if /usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity' "$(APP_RELEASE_PRODUCT)/Info.plist" >/dev/null 2>&1; then \
 		echo "Release Info.plist carries NSAppTransportSecurity (Debug only)" >&2; exit 1; fi
 	@if [ "$(RELEASE_REQUIRE_HOSTS)" = 1 ]; then scripts/check-release-hosts.sh "$(APP_RELEASE_PRODUCT)/Info.plist"; fi
@@ -177,6 +181,28 @@ kit-test-one:
 
 kit-lint:
 	swift format lint -r --strict Packages/MWPKit
+
+.PHONY: cast-diag-capture cast-diag-capture-raw
+
+# Cast diagnostics from a plugged-in, trusted iPhone (docs/testing/cast.md, "Diagnostics runs"):
+#   make cast-diag-capture OUT=$HOME/Desktop/cast-0b-NO.log      only the app's `cast-diag` lines
+#   make cast-diag-capture-raw OUT=$HOME/Desktop/cast-0a.log     the whole device syslog (run 0a)
+# A leading `~/` in OUT is turned into $HOME (zsh leaves it alone after `OUT=`).
+# Start the app from the Home Screen, not from Xcode (a debugger keeps it from being suspended).
+# Ctrl-C stops the capture. idevicesyslog (brew install libimobiledevice) overwrites OUT. The
+# syslog relay prints neither subsystem nor category, so every diagnostics line starts with
+# `cast-diag`, which `-m` keeps (the app's own `cast` lines are in the raw capture).
+CAST_DIAG_OUT = $(patsubst ~/%,$(HOME)/%,$(OUT))
+
+cast-diag-capture:
+	@test -n "$(OUT)" || { echo "usage: make cast-diag-capture OUT=<file>" >&2; exit 2; }
+	@command -v idevicesyslog >/dev/null || { echo "idevicesyslog missing: brew install libimobiledevice" >&2; exit 2; }
+	idevicesyslog --no-colors -p MagicWoodsPlayer -m cast-diag -o "$(CAST_DIAG_OUT)"
+
+cast-diag-capture-raw:
+	@test -n "$(OUT)" || { echo "usage: make cast-diag-capture-raw OUT=<file>" >&2; exit 2; }
+	@command -v idevicesyslog >/dev/null || { echo "idevicesyslog missing: brew install libimobiledevice" >&2; exit 2; }
+	idevicesyslog --no-colors -o "$(CAST_DIAG_OUT)"
 
 .PHONY: core-test core-lint core-frozen-guard
 
