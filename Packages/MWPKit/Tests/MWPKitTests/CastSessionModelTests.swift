@@ -754,10 +754,10 @@ import Testing
   }
 
   @Test func relaunchWithNobodySelectedAdoptsNothing() async throws {
-    let rig = try await Rig()
+    let rig = try await relaunchedRig()
     rig.listeners = []
     let receiver = ReceiverMedia(
-      url: e02CDN, status: .playing(120), item: item("legends-s1-e02", 2))
+      url: e02CDN, status: .playing(120), item: ourOld("legends-s1-e02", 2))
     await rig.send(.started(deviceName: "Kitchen", receiver: receiver, resumed: true))
     #expect(rig.h.engine.current == nil)
     #expect(rig.remote.loads.isEmpty)

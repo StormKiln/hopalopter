@@ -105,11 +105,10 @@ private final class QuestionAlert: UIAlertController {
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
-    guard !isSettled, presentingViewController == nil || isBeingDismissed else { return }
-    // After the tapped action, which UIKit runs once the alert is gone.
-    DispatchQueue.main.async { [weak self] in
-      guard let self, !isSettled else { return }
-      onGone?()
+    // Kept until then: nobody else holds an alert that has gone. Looked at after the tapped
+    // action, which UIKit runs once the alert is gone, and after whatever closed it is done.
+    DispatchQueue.main.async { [self] in
+      if !isSettled, viewIfLoaded?.window == nil { onGone?() }
     }
   }
 }

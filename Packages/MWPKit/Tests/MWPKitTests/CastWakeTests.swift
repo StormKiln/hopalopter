@@ -504,8 +504,10 @@ import Testing
   @Test func relaunchedAStoryChosenBeforeTheResumeWaitsForItAndPlaysOnTheSpeaker() async throws {
     // The app was killed while casting: nothing is loaded, the SDK resumes the session a moment
     // after the user is in the app.
-    let rig = try await Rig()
-    await rig.send(.starting)  // willResumeCastSession
+    let marker = FakeResumeMarker(Date().addingTimeInterval(-600))
+    marker.nonce = "ours"
+    let rig = try await Rig(resumeMarker: marker)
+    await rig.send(.resuming(deviceName: "Living Room", deviceID: living))  // willResumeCastSession
     let play = await start {
       await rig.h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
     }
@@ -517,7 +519,7 @@ import Testing
         deviceName: "Living Room",
         receiver: ReceiverMedia(
           url: nil, status: .playing(500),
-          item: RemoteItem(episodeId: e01, itemId: 1, nonce: "someone's")),
+          item: RemoteItem(episodeId: e01, itemId: 1, nonce: "ours")),
         resumed: true, deviceID: living))
     await play.value
     #expect(rig.h.engine.activePlayerKind == .remote)
@@ -648,19 +650,20 @@ import Testing
 
   @Test func aTapBeforeTheSdkSaysAnythingWaitsWhenASessionWasLive() async throws {
     let marker = FakeResumeMarker(Date().addingTimeInterval(-60))
+    marker.nonce = "ours"
     let rig = try await Rig(launchHold: .seconds(60), resumeMarker: marker)
     let play = await start {
       await rig.h.engine.play(episodeId: "legends-s2-e01", listeners: [a], reason: .userSelected)
     }
     #expect(rig.h.player.loads.isEmpty, "before willResume: still nothing on the phone")
     #expect(rig.model.isHoldingCommand)
-    await rig.send(.starting)
+    await rig.send(.resuming(deviceName: "Living Room", deviceID: living))
     await rig.send(
       .started(
         deviceName: "Living Room",
         receiver: ReceiverMedia(
           url: nil, status: .playing(500),
-          item: RemoteItem(episodeId: e01, itemId: 1, nonce: "someone's")),
+          item: RemoteItem(episodeId: e01, itemId: 1, nonce: "ours")),
         resumed: true, deviceID: living))
     await play.value
     #expect(rig.h.engine.activePlayerKind == .remote)

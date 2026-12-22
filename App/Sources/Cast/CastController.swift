@@ -289,9 +289,10 @@ extension CastController: GCKSessionManagerListener {
     _ manager: GCKSessionManager, willResumeCastSession session: GCKCastSession
   ) {
     let deviceID = session.device.uniqueID
+    let name = session.device.friendlyName
     MainActor.assumeIsolated {
       diag("willResume", speaker: deviceID)
-      _ = model.send(.starting)
+      _ = model.send(.resuming(deviceName: Self.displayName(name), deviceID: deviceID))
     }
   }
 

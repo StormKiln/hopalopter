@@ -967,7 +967,9 @@ import os
     guard !isPairing else { return }
     if !selection.selectedIds.isEmpty { holdEmptySelection = false }  // as `play(_:)`
     let outcome = await home.playFavourites { [audio, weak self] ids, shuffled, listeners in
+      let dropped = audio.engine.droppedStarts
       await audio.play(list: ids, shuffled: shuffled, listeners: listeners)
+      guard audio.engine.droppedStarts == dropped else { return }  // nothing started
       self?.releaseKidHold()  // a list is a different story from the held one
     }
     if outcome == .needsListeners { needsWhoListening = true }

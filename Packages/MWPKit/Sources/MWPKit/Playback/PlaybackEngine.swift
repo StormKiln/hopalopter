@@ -339,11 +339,15 @@ public struct ListenerHandOver: Equatable, Sendable {
       return
     }
     var held = false
+    // The button showed Pause for a story on the speaker: if the story has come back here by the
+    // time the tap runs (paused), it must not start this device.
+    let pausesSpeaker = isPlaying && activePlayerKind == .remote
     if !isPlaying {
       guard let wasHeld = await admitStart() else { return }
       held = wasHeld
     }
     await enqueue {
+      if pausesSpeaker && self.activePlayerKind == .local { return await self.doPause() }
       if self.isPlaying && !held { await self.doPause() } else { await self.doResume() }
     }.value
   }

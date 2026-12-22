@@ -529,4 +529,146 @@ import Testing
     #expect(rig.h.engine.activePlayerKind == .local)
     #expect(!rig.h.engine.isPlaying)
   }
+
+  /// Tapped again while it waits: there is nothing to ask about when the wait ends.
+  @Test func aCommandTakenBackBeforeTheQuestionIsNotAskedAbout() async throws {
+    let rig = try await casting(
+      commandHold: .milliseconds(200), reconnectWait: .milliseconds(5000))
+    await rig.h.engine.pause()
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    let play = Task { await rig.h.engine.togglePlayPause() }
+    await waitUntil("held") { rig.model.isHoldingCommand }
+    #expect(rig.model.question == nil)
+    await rig.h.engine.togglePlayPause()  // takes it back
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(rig.model.question == nil)
+    await play.value
+    #expect(!rig.h.player.isPlaying)
+  }
+
+  /// The SDK had no session to reconnect, then resumes one after all.
+  @Test func aResumeAfterTheAppGaveTheSessionUpLoadsNothing() async throws {
+    let rig = try await casting()
+    rig.receiverAnswers = false
+    rig.holdsSession = false
+    rig.startSessionResult = false
+    rig.model.noteAppBackgrounded()
+    rig.model.noteAppForegrounded()
+    await waitUntil("lost") { rig.model.notice != nil }
+    let loads = rig.remote.loads.count
+    await joined(rig, on: e02, at: 30, itemId: 2)
+    #expect(rig.remote.loads.count == loads)
+  }
+
+  /// The SDK said after a relaunch that it is resuming: until it has, the speaker may be playing.
+  @Test func aRelaunchWhoseResumeIsSlowerThanTheHoldAsks() async throws {
+    let rig = try await Rig(
+      commandHold: .milliseconds(100), launchHold: .seconds(60),
+      resumeMarker: FakeResumeMarker(Date().addingTimeInterval(-7200)))
+    await rig.send(.resuming(deviceName: "Living Room", deviceID: living))
+    let t = Task { await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected) }
+    await waitUntil("plays or asks") { rig.model.question != nil || rig.h.player.isPlaying }
+    #expect(!rig.h.player.isPlaying)
+    #expect(rig.model.question?.reconnectTo == "Living Room")
+    rig.model.answer(.cancel)
+    _ = await t.value
+  }
+
+  /// Stop casting with the resume already on its way.
+  @Test func aResumeAlreadyUnderWayAtAStopIsNotALoss() async throws {
+    let rig = try await casting()
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    rig.model.send(.stopRequested)
+    rig.model.send(
+      .started(
+        deviceName: "Living Room",
+        receiver: ReceiverMedia(url: nil, status: .playing(30), item: rig.own(e02, 2)),
+        resumed: true, deviceID: living))
+    rig.model.send(.ending)
+    await rig.send(.ended)
+    #expect(rig.model.notice == nil)
+  }
+
+  /// Held at a relaunch, and the speaker turns out to play another sender's queue.
+  @Test func aTapHeldAtARelaunchNeverLoadsOverAnotherSender() async throws {
+    let rig = try await Rig(
+      launchHold: .seconds(60), resumeMarker: FakeResumeMarker(Date().addingTimeInterval(-7200)))
+    let t = Task { await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected) }
+    await waitUntil("held") { rig.model.isHoldingCommand }
+    await rig.send(.starting)
+    await rig.send(
+      .started(
+        deviceName: "Living Room", receiver: foreign(e02), resumed: true, deviceID: living))
+    await waitUntil("asks") { rig.model.question != nil }
+    #expect(rig.model.question?.text == "Living Room is playing something else.")
+    #expect(rig.model.question?.reconnectTo == nil, "it is not ours to take over")
+    rig.model.answer(.playHere)
+    _ = await t.value
+    #expect(rig.h.player.isPlaying)
+    #expect(rig.remote.loads.isEmpty)
+  }
+
+  /// The same with a status that comes later: the tap waits for it.
+  @Test func aTapHeldAtARelaunchWaitsForTheReceiversStatus() async throws {
+    let rig = try await Rig(
+      launchHold: .seconds(60), resumeMarker: FakeResumeMarker(Date().addingTimeInterval(-7200)))
+    let t = Task { await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected) }
+    await waitUntil("held") { rig.model.isHoldingCommand }
+    await rig.send(.starting)
+    await rig.send(
+      .started(
+        deviceName: "Living Room", receiver: nil, resumed: true, deviceID: living))
+    for _ in 0..<50 { await Task.yield() }
+    #expect(rig.model.isHoldingCommand)
+    #expect(rig.remote.loads.isEmpty)
+    await rig.send(.receiverReported(foreign(e02)))
+    await waitUntil("asks") { rig.model.question != nil }
+    #expect(rig.model.question?.text == "Living Room is playing something else.")
+    #expect(rig.model.question?.reconnectTo == nil, "it is not ours to take over")
+    rig.model.answer(.playHere)
+    _ = await t.value
+    #expect(rig.h.player.isPlaying)
+    #expect(rig.remote.loads.isEmpty)
+  }
+
+  /// Relaunch, a story started here, then the SDK finds our own queue further on.
+  @Test(arguments: [true, false]) func aResumeUnderAStoryStartedHereLeavesBothPlaying(late: Bool)
+    async throws
+  {
+    let marker = FakeResumeMarker(Date().addingTimeInterval(-7200))
+    marker.nonce = "ours"
+    let rig = try await Rig(launchHold: .milliseconds(10), resumeMarker: marker)
+    try await Task.sleep(for: .milliseconds(40))
+    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    let media = ReceiverMedia(
+      url: nil, status: .playing(50), item: RemoteItem(episodeId: e02, itemId: 9, nonce: "ours"))
+    await rig.send(.starting)
+    await rig.send(
+      .started(
+        deviceName: "Living Room", receiver: late ? nil : media, resumed: true, deviceID: living))
+    if late { await rig.send(.receiverReported(media)) }
+    #expect(rig.remote.loads.isEmpty)
+    #expect(rig.h.player.isPlaying)
+    #expect(rig.model.notice != nil)
+    #expect(rig.model.reconnectOffer == "Living Room")
+  }
+
+  /// The button showed Pause: the tap is a pause, wherever the story is by the time it runs.
+  @Test func aPauseTappedAsTheStoryComesBackNeverStartsThePhone() async throws {
+    var hits: [Int] = []
+    for yields in 0..<40 {
+      let rig = try await casting()
+      await rig.send(.suspendReported(.networkError))
+      await rig.send(.suspended)
+      rig.model.send(.ended)
+      for _ in 0..<yields { await Task.yield() }
+      guard rig.h.engine.isPlaying else { continue }  // the button shows Pause
+      await rig.h.engine.togglePlayPause()
+      await rig.model.send(.audioKeyChanged).value
+      if rig.h.player.isPlaying { hits.append(yields) }
+    }
+    #expect(hits.isEmpty)
+  }
 }
