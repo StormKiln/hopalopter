@@ -671,4 +671,151 @@ import Testing
     }
     #expect(hits.isEmpty)
   }
+
+  // MARK: Relaunched, and a session that was left
+
+  func relaunched(
+    hold: Duration = .milliseconds(100), wait: Duration = .seconds(60),
+    launch: Duration = .seconds(60)
+  ) async throws -> Rig {
+    let marker = FakeResumeMarker(Date().addingTimeInterval(-7200))
+    marker.nonce = "ours"
+    return try await Rig(
+      receiverWait: wait, commandHold: hold, launchHold: launch, resumeMarker: marker)
+  }
+  func media(_ nonce: String) -> ReceiverMedia {
+    ReceiverMedia(
+      url: nil, status: .playing(50), item: RemoteItem(episodeId: e02, itemId: 9, nonce: nonce))
+  }
+  func resumed(_ rig: Rig, _ m: ReceiverMedia?) async {
+    await rig.send(.resuming(deviceName: "Living Room", deviceID: living))
+    await rig.send(
+      .started(deviceName: "Living Room", receiver: m, resumed: true, deviceID: living))
+  }
+
+  /// The speaker said nothing after a relaunch: Reconnect asks it again, and the tap waits.
+  @Test func reconnectAfterASilentRelaunchAsksTheSpeakerAgain() async throws {
+    let rig = try await relaunched(hold: .milliseconds(300))
+    await resumed(rig, nil)
+    let t = Task { await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected) }
+    await waitUntil("asks") { rig.model.question != nil }
+    let refreshes = rig.refreshes
+    rig.model.answer(.reconnect)
+    await waitUntil("asked the speaker") { rig.refreshes == refreshes + 1 }
+    await rig.send(.receiverReported(media("ours")))
+    _ = await t.value
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(rig.h.engine.current?.id == e01, "the story tapped, on our own queue's speaker")
+    #expect(!rig.h.player.isPlaying)
+  }
+
+  /// Its status comes only after the app stopped waiting.
+  @Test func ourOwnQueueReportedLateIsStillAdopted() async throws {
+    let rig = try await relaunched(wait: .milliseconds(50))
+    await resumed(rig, nil)
+    await waitUntil("silent") { rig.model.isDetached }
+    await rig.send(.receiverReported(media("ours")))
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(rig.model.notice == nil)
+  }
+
+  /// The story plays here and the speaker is someone else's: its connection is of no concern.
+  @Test(arguments: [true, false]) func aSlowResumeOfASpeakerWeLeftNeverStopsThePhonesCommands(
+    slowOnly: Bool
+  ) async throws {
+    let rig = try await relaunched(launch: .milliseconds(5))
+    try await Task.sleep(for: .milliseconds(30))
+    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    await resumed(rig, foreign(e02))
+    #expect(rig.model.isDetached)
+    #expect(rig.h.player.isPlaying)
+    rig.model.noteAppBackgrounded()
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await rig.send(.resuming(deviceName: "Living Room", deviceID: living))
+    await rig.h.engine.next()  // lock screen, the story plays here
+    #expect(rig.h.engine.current?.id == e02)
+    if !slowOnly {
+      await rig.send(
+        .started(deviceName: "Living Room", receiver: foreign(e02), resumed: true, deviceID: living)
+      )
+      let was = rig.h.engine.current?.id
+      await rig.h.engine.next()
+      #expect(rig.h.engine.current?.id != was)
+      print("P2b canPlayHere \(rig.model.canPlayHere) notice \(rig.model.notice ?? "-")")
+    }
+  }
+
+  /// The same after Play on this phone on a speaker that said nothing.
+  @Test func aSlowResumeAfterPlayHereNeverStopsThePhonesCommands() async throws {
+    let rig = try await relaunched()
+    await resumed(rig, nil)
+    let t = Task { await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected) }
+    await waitUntil("asks") { rig.model.question != nil }
+    rig.model.answer(.playHere)
+    _ = await t.value
+    #expect(rig.h.player.isPlaying)
+    rig.model.noteAppBackgrounded()
+    await rig.send(.suspended)
+    await rig.send(.resuming(deviceName: "Living Room", deviceID: living))
+    await rig.h.engine.next()
+    #expect(rig.h.engine.current?.id == e02)
+  }
+
+  /// A story started here after a relaunch, then Reconnect to the speaker with our queue.
+  @Test func reconnectAfterARelaunchFollowsOurOwnQueue() async throws {
+    let rig = try await relaunched(launch: .milliseconds(5))
+    try await Task.sleep(for: .milliseconds(30))
+    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    await resumed(rig, media("ours"))
+    #expect(rig.model.reconnectOffer == "Living Room")
+    await rig.send(.reconnectRequested)
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(!rig.h.player.isPlaying)
+  }
+
+  /// Nothing loaded, and the session drops and resumes onto another sender's media.
+  @Test func aSessionThatDropsWhileWaitingNeverLoadsOverAnotherSender() async throws {
+    let rig = try await relaunched(hold: .seconds(5))
+    await resumed(rig, nil)
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    let t = Task { await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected) }
+    await waitUntil("held") { rig.model.isHoldingCommand }
+    await resumed(rig, foreign(e02))
+    await waitUntil("asks or loads") { rig.model.question != nil || !rig.remote.loads.isEmpty }
+    #expect(rig.remote.loads.isEmpty)
+    rig.model.answer(.cancel)
+    _ = await t.value
+  }
+
+  /// An idle speaker may answer without a status: the tap waiting after a relaunch goes there.
+  @Test func aRelaunchOntoAnIdleSpeakerCastsTheTap() async throws {
+    let rig = try await relaunched(hold: .seconds(5))
+    await resumed(rig, nil)
+    let t = Task {
+      await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    }
+    await waitUntil("held") { rig.model.isHoldingCommand }
+    await rig.send(.receiverHadNoStatus)
+    #expect(await t.value)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(rig.remote.loads.count == 1)
+  }
+
+  /// With a story on the speaker that answer is no reason to end anything.
+  @Test func anAnswerWithoutAStatusNeverEndsAStorysSession() async throws {
+    let rig = try await casting(commandHold: .seconds(5))
+    await rig.send(.suspended)
+    await rig.send(.resuming(deviceName: "Living Room", deviceID: living))
+    await rig.send(
+      .started(deviceName: "Living Room", receiver: nil, resumed: true, deviceID: living))
+    await rig.send(.receiverHadNoStatus)
+    #expect(rig.endSessionCalls + rig.stopCastingCalls + rig.disconnectCalls == 0)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+  }
 }

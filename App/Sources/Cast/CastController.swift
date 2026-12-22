@@ -71,6 +71,7 @@ import os
     volume.hooks.setMuted = { [weak sessions] muted in
       _ = sessions?.currentCastSession?.setDeviceMuted(muted)
     }
+    bridge.onNoStatus = { [weak model] in model?.send(.receiverHadNoStatus) }
     bridge.onUnclaimedMedia = { [weak model] media in _ = model?.send(.receiverReported(media)) }
     // What our own application shows on the speaker (its status text) while our session is
     // connected: a lost speaker is joined again on its own only when it shows the same.
