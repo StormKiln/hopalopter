@@ -86,6 +86,11 @@ public actor InMemoryFamilyStore: FamilyStore {
     events.values.filter { $0.profileId == profileId && $0.episodeId == episodeId }.count
   }
 
+  public func lastListen(profileId: String, episodeId: String) async throws -> Date? {
+    events.values.filter { $0.profileId == profileId && $0.episodeId == episodeId }
+      .map(\.completedAt).max()
+  }
+
   public func removeAll() async throws {
     profilesByID = [:]
     progressByKey = [:]

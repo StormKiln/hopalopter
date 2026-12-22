@@ -322,6 +322,23 @@ private func expectKinds(
   }
 
   @Test(arguments: storeFactories)
+  func theLastListenIsTheLatestOfTheProfilesOwn(make: StoreFactory) async throws {
+    let s = try make()
+    func heard(_ profile: String, _ episode: String, _ at: Double) async throws {
+      try await s.insert(
+        ListenEvent(
+          id: UUID(), profileId: profile, episodeId: episode, completedAt: t(at), deviceId: "a"))
+    }
+    #expect(try await s.lastListen(profileId: "p1", episodeId: "e1") == nil)
+    try await heard("p1", "e1", 5)
+    try await heard("p1", "e1", 9)
+    try await heard("p1", "e1", 7)
+    try await heard("p1", "e2", 20)
+    try await heard("p2", "e1", 30)
+    #expect(try await s.lastListen(profileId: "p1", episodeId: "e1") == t(9))
+  }
+
+  @Test(arguments: storeFactories)
   func applyingSameOpTwiceIsNoOp(make: StoreFactory) async throws {
     let s = try make()
     let ev = event(id: fixedUUID)

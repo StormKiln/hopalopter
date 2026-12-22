@@ -1,3 +1,4 @@
+import Foundation
 import MWPCore
 import Testing
 
@@ -27,5 +28,17 @@ import Testing
   @Test func unknownDurationReturnsEarliestClampedNonNegative() {
     #expect(start(.userSelected, [300, 120], duration: 0) == 120)
     #expect(start(.userSelected, [-5], duration: -1) == 0)
+  }
+
+  @Test func aStoryIsFinishedOnlyByAListenSinceItWasStarted() {
+    let start = Date(timeIntervalSince1970: 100)
+    func finished(_ position: Double, _ listen: Date?) -> Bool {
+      PlaybackRules.isFinished(position: position, lastListen: listen, startedAt: start)
+    }
+    #expect(finished(0, start + 60))
+    #expect(finished(0, start))
+    #expect(!finished(0, start - 60))  // heard before, started again
+    #expect(!finished(0, nil))
+    #expect(!finished(12, start + 60))  // past 90%, not yet at the end
   }
 }
