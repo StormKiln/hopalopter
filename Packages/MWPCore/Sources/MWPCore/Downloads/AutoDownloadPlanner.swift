@@ -14,17 +14,17 @@ import Foundation
 /// Each profile's window starts where `PlaybackEngine.continueTarget` would resume that profile
 /// alone:
 /// - no place at all (never played): the first story of the library;
-/// - the story it was on, unless it was heard to the end (a listen recorded and the saved place
-///   back at 0:00), when the window starts at the story after it, as Continue does;
+/// - the story it was on, unless it was heard to the end (`PlaybackRules.isFinished`), when the window
+///   starts at the story after it, as Continue does;
 /// - a story that has left the catalog, or has no place in the library order, gives nothing to
 ///   anchor on, so the profile contributes nothing (Home shows no Continue card for it either);
 /// - heard to the end of the library's last story: nothing is left, so nothing is planned.
 ///
 /// One exception to "as `continueTarget` would": when several listeners play together, Continue
 /// takes the story the most recent of them was on and resumes it at the earliest saved place
-/// among them (it counts as finished only if one of them has heard it and none has a place in it). The
-/// planner judges each profile on its own, so it never mixes one listener's finish with
-/// another's place.
+/// among them (it counts as finished only if one of them heard it to the end this time and none
+/// has a place in it). The planner judges each profile on its own, so it never mixes one
+/// listener's finish with another's place.
 ///
 /// The window runs on in library order across seasons and into the next collection, as playback
 /// does, and stops at the library's end. A story that left the catalog is skipped without
@@ -45,18 +45,22 @@ public enum AutoDownloadPlanner {
     public var episodeId: String
     /// The saved position in that story, in seconds (0 when none is saved).
     public var positionSec: Double
-    /// Whether the profile has a listen recorded for that story.
-    public var hasListened: Bool
+    /// `ProfileState.updatedAt`: when the profile started the story.
+    public var startedAt: Date
+    /// When the profile last heard the story; nil if it never has.
+    public var lastListen: Date?
 
-    public init(episodeId: String, positionSec: Double, hasListened: Bool) {
+    public init(episodeId: String, positionSec: Double, startedAt: Date, lastListen: Date?) {
       self.episodeId = episodeId
       self.positionSec = positionSec
-      self.hasListened = hasListened
+      self.startedAt = startedAt
+      self.lastListen = lastListen
     }
 
-    /// Heard to the end: the finished story saves position 0 and records a listen (the rule
-    /// `PlaybackEngine.continueTarget` uses).
-    var isFinished: Bool { hasListened && positionSec <= 0 }
+    /// Heard to the end (the rule `PlaybackEngine.continueTarget` uses).
+    var isFinished: Bool {
+      PlaybackRules.isFinished(position: positionSec, lastListen: lastListen, startedAt: startedAt)
+    }
   }
 
   /// The story ids to keep on the device, in the order they will be needed, each once.

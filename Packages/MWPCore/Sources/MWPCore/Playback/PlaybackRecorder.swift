@@ -36,7 +36,8 @@ public enum RecorderError: Error, Equatable { case noListeners }
 /// ones are clamped to `0...durationSec` (or `>= 0` when the duration is unknown).
 ///
 /// `alreadyCredited` carries listeners over from an earlier recorder of the same play-through
-/// (e.g. the listener set changed past the listen threshold): they get no second listen.
+/// (e.g. the listener set changed past the listen threshold): they get no second listen, and
+/// their `ProfileState` keeps the time that play-through began (`PlaybackRules.isFinished`).
 public actor PlaybackRecorder {
   /// How often `tick` saves the place while playing. A save is a transaction in the store and
   /// one in the outbox, so this is most of what playing costs the app in the background; pause,
@@ -82,11 +83,36 @@ public actor PlaybackRecorder {
 
     let now = stamp()
     for id in unique {
-      let state = ProfileState(
-        profileId: id, lastEpisodeId: episode.id, updatedAt: now, deviceId: deviceId)
-      try await store.upsert(state)
-      try await outbox.append(.state(state))
+      if listenDone.contains(id),
+        try await store.state(profileId: id)?.lastEpisodeId == episode.id
+      {
+        continue
+      }
+      try await saveState(id, at: now)
     }
+  }
+
+  /// The story is played on after a pause: it is what the listeners were last on again, if
+  /// something else has been since (another device's story, synced in). A listener already
+  /// credited is left alone: a later start time would make their listen look like an earlier
+  /// play-through's (`PlaybackRules.isFinished`). Returns whether any listener's state changed.
+  @discardableResult public func resumed() async throws -> Bool {
+    guard !isFinished else { return false }
+    var changed = false
+    let now = stamp()
+    for id in listeners where !listenDone.contains(id) {
+      if try await store.state(profileId: id)?.lastEpisodeId == episode.id { continue }
+      try await saveState(id, at: now)
+      changed = true
+    }
+    return changed
+  }
+
+  private func saveState(_ id: String, at now: Date) async throws {
+    let state = ProfileState(
+      profileId: id, lastEpisodeId: episode.id, updatedAt: now, deviceId: deviceId)
+    try await store.upsert(state)
+    try await outbox.append(.state(state))
   }
 
   /// Listeners credited with a listen for this play-through, including `alreadyCredited`.

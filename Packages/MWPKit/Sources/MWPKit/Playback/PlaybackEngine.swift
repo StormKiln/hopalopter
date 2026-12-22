@@ -595,9 +595,9 @@ public struct ListenerHandOver: Equatable, Sendable {
   }
 
   /// The story the current listeners were most recently on, at the place a list tap would
-  /// resume. If everyone finished it (saved place 0 and someone has a listen), the next story
-  /// from 0:00 instead (the first story of the next collection, if that was its last), or nil
-  /// after the library's last story.
+  /// resume. If they finished it (`PlaybackRules.isFinished`: a listen since it was last started,
+  /// and nobody has a place in it), the next story from 0:00 instead (the first story of the next
+  /// collection, if that was its last), or nil after the library's last story.
   public func continueTarget() async -> (episode: Episode, position: Double)? {
     await enqueue { await self.computeContinueTarget() }.value.map { ($0.episode, $0.position) }
   }
@@ -760,6 +760,11 @@ public struct ListenerHandOver: Equatable, Sendable {
     // Resuming inside a bedtime's last minute starts at the volume for that place.
     applyFade(at: currentTime)
     player.play()
+    if let recorder {
+      do {
+        if try await recorder.resumed() { onPlaceChanged?() }
+      } catch { log.error("saving the resumed story as last played failed: \(error)") }
+    }
   }
 
   private func doSkip(_ seconds: Double) async {
@@ -1104,12 +1109,18 @@ public struct ListenerHandOver: Equatable, Sendable {
     }
     guard let latest, let episode = index.episode(latest.lastEpisodeId) else { return nil }
     var saved: [Double?] = []
-    var listened = false
+    var finished = false
     for id in listeners {
-      saved.append(await savedPosition(id, episode.id))
-      if await listenCount(id, episode.id) > 0 { listened = true }
+      let position = await savedPosition(id, episode.id)
+      saved.append(position)
+      if PlaybackRules.isFinished(
+        position: position ?? 0, lastListen: await lastListen(id, episode.id),
+        startedAt: latest.updatedAt)
+      {
+        finished = true
+      }
     }
-    if listened, saved.allSatisfy({ ($0 ?? 0) == 0 }) {
+    if finished, saved.allSatisfy({ ($0 ?? 0) <= 0 }) {
       return index.nextEpisode(after: episode.id).map { ContinueTarget(episode: $0, position: 0) }
     }
     let position = PlaybackRules.startPosition(
@@ -1701,10 +1712,10 @@ public struct ListenerHandOver: Equatable, Sendable {
     }
   }
 
-  private func listenCount(_ profileId: String, _ episodeId: String) async -> Int {
-    do { return try await store.listenCount(profileId: profileId, episodeId: episodeId) } catch {
-      log.error("listen count read failed: \(error)")
-      return 0
+  private func lastListen(_ profileId: String, _ episodeId: String) async -> Date? {
+    do { return try await store.lastListen(profileId: profileId, episodeId: episodeId) } catch {
+      log.error("last listen read failed: \(error)")
+      return nil
     }
   }
 

@@ -62,6 +62,9 @@ final class FlakyStore: FamilyStore, @unchecked Sendable {
   func listenCount(profileId: String, episodeId: String) async throws -> Int {
     try await inner.listenCount(profileId: profileId, episodeId: episodeId)
   }
+  func lastListen(profileId: String, episodeId: String) async throws -> Date? {
+    try await inner.lastListen(profileId: profileId, episodeId: episodeId)
+  }
   func removeAll() async throws { try await inner.removeAll() }
 }
 
@@ -178,9 +181,20 @@ final class FlakyStore: FamilyStore, @unchecked Sendable {
     try await s.store.insert(
       ListenEvent(
         id: UUID(), profileId: "ivy", episodeId: "s05",
-        completedAt: Date(timeIntervalSince1970: 6), deviceId: "d"))
+        completedAt: Date(timeIntervalSince1970: s.env.clock + 1), deviceId: "d"))
     await s.downloader.run()
     #expect(s.queue.requests == [["s06", "s07", "s08"]])
+  }
+
+  @Test func aStoryHeardBeforeAndStartedAgainStaysInTheWindow() async throws {
+    let s = try await make()
+    try await place(s, "ivy", on: "s05", at: 0)
+    try await s.store.insert(
+      ListenEvent(
+        id: UUID(), profileId: "ivy", episodeId: "s05",
+        completedAt: Date(timeIntervalSince1970: 6), deviceId: "d"))
+    await s.downloader.run()
+    #expect(s.queue.requests == [["s05", "s06", "s07"]])
   }
 
   @Test func storiesAlreadyOnTheDeviceAreNotAskedFor() async throws {
