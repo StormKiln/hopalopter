@@ -818,4 +818,96 @@ import Testing
     #expect(rig.endSessionCalls + rig.stopCastingCalls + rig.disconnectCalls == 0)
     #expect(rig.h.engine.activePlayerKind == .remote)
   }
+
+  /// Play on this phone was chosen, and only then does the silent speaker report our old queue.
+  @Test func aLateStatusNeverOverridesPlayHere() async throws {
+    for yields in 0..<20 {
+      let rig = try await relaunched()
+      await resumed(rig, nil)
+      let t = Task {
+        await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+      }
+      await waitUntil("asks") { rig.model.question != nil }
+      rig.model.answer(.playHere)
+      for _ in 0..<yields { await Task.yield() }
+      await rig.send(.receiverReported(media("ours")))
+      _ = await t.value
+      await rig.h.engine.flush()
+      #expect(rig.h.player.isPlaying, "after \(yields) yields")
+      #expect(rig.remote.loads.isEmpty)
+    }
+  }
+
+  /// Reconnect to our old queue when there is nothing on it to follow: the phone's story stays.
+  @Test(arguments: ["ended", "buffering", "nobody"])
+  func reconnectNeverTradesThePhonesStoryForNothing(kind: String) async throws {
+    let rig = try await relaunched(launch: .milliseconds(5))
+    try await Task.sleep(for: .milliseconds(30))
+    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    let ours = media("ours")
+    await resumed(rig, ours)
+    let status: RemoteStatus =
+      kind == "ended" ? .ended : kind == "buffering" ? .buffering : .playing(50)
+    rig.remote.cache(status, item: ours.item)
+    if kind == "nobody" { rig.listeners = [] }
+    await rig.send(.reconnectRequested)
+    await rig.h.engine.flush()
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(rig.h.player.isPlaying)
+    #expect(rig.model.notice?.contains("Living Room") == true)
+    #expect(rig.model.reconnectOffer == "Living Room")
+    #expect(rig.remote.loads.isEmpty)
+  }
+
+  /// The last story ended on the speaker, and someone else plays there when the session is back.
+  @Test(arguments: [true, false])
+  func playAfterAFinishedStoryNeverLoadsOverAnotherSender(late: Bool) async throws {
+    let rig = try await Rig(commandHold: .milliseconds(300))
+    await rig.h.engine.play(list: [e01], shuffled: false, listeners: [a])
+    await rig.send(.started(deviceName: "Living Room", deviceID: living))
+    await rig.report(.playing(410), item: rig.own(e01, 1))
+    await rig.report(.ended, item: rig.own(e01, 1))
+    #expect(!rig.h.engine.isLoaded)
+    await rig.send(.suspended)
+    let loads = rig.remote.loads.count
+    await resumed(rig, late ? nil : foreign(e02))
+    if late { await rig.send(.receiverReported(foreign(e02))) }
+    let t = Task { await rig.h.engine.togglePlayPause() }
+    await waitUntil("asks, loads or plays") {
+      rig.model.question != nil || rig.remote.loads.count > loads || rig.h.player.isPlaying
+    }
+    #expect(rig.remote.loads.count == loads)
+    rig.model.answer(.cancel)
+    _ = await t.value
+  }
+
+  /// The same, but the speaker still shows our own finished queue: it is still ours.
+  @Test func aFinishedQueueOfOursIsNotSomeoneElses() async throws {
+    let rig = try await Rig(commandHold: .milliseconds(300))
+    await rig.h.engine.play(list: [e01], shuffled: false, listeners: [a])
+    await rig.send(.started(deviceName: "Living Room", deviceID: living))
+    await rig.report(.playing(410), item: rig.own(e01, 1))
+    await rig.report(.ended, item: rig.own(e01, 1))
+    await rig.send(.suspended)
+    await resumed(rig, ReceiverMedia(url: nil, status: .ended, item: rig.own(e01, 1)))
+    #expect(!rig.model.isDetached)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+  }
+
+  /// Reconnect tapped while a story is starting here never hands it over another sender's media.
+  @Test func reconnectWhileAStoryStartsNeverLoadsOverAnotherSender() async throws {
+    for yields in 0..<30 {
+      let rig = try await relaunched(hold: .milliseconds(200))
+      await resumed(rig, foreign(e02))
+      let t = Task {
+        await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+      }
+      for _ in 0..<yields { await Task.yield() }
+      await rig.send(.reconnectRequested)
+      _ = await t.value
+      await rig.h.engine.flush()
+      #expect(rig.remote.loads.isEmpty, "after \(yields) yields")
+    }
+  }
 }

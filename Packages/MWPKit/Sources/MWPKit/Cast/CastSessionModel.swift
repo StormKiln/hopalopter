@@ -439,6 +439,8 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   @ObservationIgnored private var takenBack = 0
   /// An event is being acted on (one at a time): the state is half changed.
   @ObservationIgnored private var isHandlingEvent = false
+  /// The user chose this device over the session's speaker: only they bring the speaker back.
+  @ObservationIgnored private var leftByChoice = false
   /// The SDK is resuming a session it had: the speaker may be playing our queue.
   @ObservationIgnored private var isResuming = false
   /// The user asked to reconnect to the lost speaker, and it hasn't come to anything yet.
@@ -713,7 +715,9 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     case .audioKeyChanged:
       await reloadOnSpeaker()
     case .receiverReported(let media):
-      if case .connected = state, isDetached, !engine.isLoaded, isQueueSentLast(media.item) {
+      if case .connected = state, isDetached, !leftByChoice, !engine.isLoaded,
+        isQueueSentLast(media.item)
+      {
         // It said nothing in time, and now turns out to play our queue: nothing is here instead.
         withdrawQuestion()
         await followWithNothingLoaded(media)
@@ -790,7 +794,10 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       await reconnectRequested()
     case .playHereRequested(let resume):
       // The speaker came back before the answer did: it is followed, and says so.
-      if case .connected = state, engine.activePlayerKind == .remote { return }
+      if case .connected = state, engine.activePlayerKind == .remote {
+        leftByChoice = false
+        return
+      }
       await letSpeakerGo()
       await hooks.activateLocalAudio()
       if resume { await engine.resumeAfterHandover() }
@@ -1038,8 +1045,18 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   private func followDetachedSpeaker() async {
     guard case .connected = state else { return }
     log.info("following the speaker's session again at the user's request")
+    await engine.flush()  // a story on its way to being loaded here counts
     let media = hooks.receiverMedia()
-    if engine.isLoaded, isQueueSentLast(media?.item), !castPlayer.owns(media?.item) {
+    if engine.isLoaded, let media, isQueueSentLast(media.item), !castPlayer.owns(media.item) {
+      guard canAdopt(media) else {
+        // Nothing would replace the story here.
+        if let speaker {
+          speakerOutcomes += 1
+          notice = "Couldn\u{2019}t pick up the story on \(speaker.name)."
+          expireLossLater()
+        }
+        return
+      }
       // Our queue from before a relaunch: it is adopted in place of the story started here since,
       // which keeps its place.
       await engine.unloadKeepingPlace()
@@ -1059,7 +1076,16 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     await resumeOnSpeaker(hooks.receiverMedia())
   }
 
+  /// The speaker is in the middle of a story, and somebody is selected to hear it.
+  private func canAdopt(_ media: ReceiverMedia) -> Bool {
+    switch media.status {
+    case .playing, .paused: return episode(for: media) != nil && !hooks.listeners().isEmpty
+    case .buffering, .itemFinished, .ended, .failed, nil: return false
+    }
+  }
+
   private func followWithNothingLoaded(_ media: ReceiverMedia?) async {
+    leftByChoice = false
     isDetached = false
     clearLoss()
     resumedSession = true
@@ -1081,7 +1107,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   /// The item is of the queue this app sent last, also before a relaunch.
   private func isQueueSentLast(_ item: RemoteItem?) -> Bool {
     guard let tag = item?.nonce else { return false }
-    return tag == resumeMarker?.loadQueueNonce()
+    return castPlayer.owns(item) || tag == resumeMarker?.loadQueueNonce()
       || tag == engine.sleepTimer.pendingRun?.queueNonce
   }
 
@@ -1178,6 +1204,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     joinPending = nil
     isDetached = false
     endAskedFor = false  // it was for an earlier session
+    leftByChoice = false
     let stop = stopAfterStart
     stopAfterStart = nil
     if let stop, stop.covers(deviceID, resumed: resumed, now: now()) {
@@ -1438,6 +1465,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
     question = nil
     lastAnswer = answer
     answerCount += 1
+    if answer == .playHere { leftByChoice = true }  // from the tap on, before the event is handled
     let waiters = questionWaiters
     questionWaiters = []
     Task {
@@ -1460,6 +1488,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   /// The user chose this device: nothing brings the story back to the speaker by itself.
   private func letSpeakerGo() async {
     hereChoices += 1
+    leftByChoice = true
     // A session that starts, or that the SDK resumes, after this is ended, never followed.
     if isRejoining || state == .connecting { stopAfterStart = pendingStop(playsHere: true) }
     rejoining = false
@@ -1659,7 +1688,7 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
   /// nobody selected nothing may play or be recorded, and a speaker that is buffering, ended or
   /// failed gives no place to adopt.
   private func adoptSpeakersStory(_ receiver: ReceiverMedia?) async {
-    guard engine.current == nil, let receiver, let status = receiver.status else { return }
+    guard !engine.isLoaded, let receiver, let status = receiver.status else { return }
     // Only the queue this app sent last (its tag was kept with the resume marker, or with a saved
     // bedtime run): another sender's story of the same catalog is not ours to load over.
     guard isQueueSentLast(receiver.item) else {
@@ -1672,7 +1701,8 @@ extension CastAudioPlayer: RemoteQueueUpdating {}
       }
       return
     }
-    guard let episode = episode(for: receiver) else { return }
+    // A story that ended here stays the current one: Play starts it again.
+    guard engine.current == nil, let episode = episode(for: receiver) else { return }
     let place: (position: Double, playing: Bool)
     switch status {
     case .playing(let position): place = (position, true)
