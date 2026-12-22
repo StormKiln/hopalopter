@@ -71,6 +71,7 @@ import os
     volume.hooks.setMuted = { [weak sessions] muted in
       _ = sessions?.currentCastSession?.setDeviceMuted(muted)
     }
+    bridge.onNoStatus = { [weak model] in model?.send(.receiverHadNoStatus) }
     bridge.onUnclaimedMedia = { [weak model] media in _ = model?.send(.receiverReported(media)) }
     // What our own application shows on the speaker (its status text) while our session is
     // connected: a lost speaker is joined again on its own only when it shows the same.
@@ -289,9 +290,10 @@ extension CastController: GCKSessionManagerListener {
     _ manager: GCKSessionManager, willResumeCastSession session: GCKCastSession
   ) {
     let deviceID = session.device.uniqueID
+    let name = session.device.friendlyName
     MainActor.assumeIsolated {
       diag("willResume", speaker: deviceID)
-      _ = model.send(.starting)
+      _ = model.send(.resuming(deviceName: Self.displayName(name), deviceID: deviceID))
     }
   }
 
@@ -442,6 +444,21 @@ extension CastController {
   func speakerLeft() { volume.sessionEnded() }
 
   func receiverMedia() -> ReceiverMedia? { bridge.receiverMedia() }
+
+  /// How long a connected receiver has to answer after a wake.
+  private static let answerLimit = Duration.seconds(3)
+
+  func receiverAnswers() async -> Bool {
+    await bridge.receiverAnswers(within: Self.answerLimit)
+  }
+
+  /// The session's connection is dead though the SDK calls it connected: suspended for a network
+  /// error, the SDK reconnects it as it does when it finds that out itself.
+  func reconnectSession() -> Bool {
+    let started = GCKCastContext.sharedInstance().sessionManager.suspendSession(with: .networkError)
+    CastDiag.note("reconnect session", [("started", CastDiag.flag(started))])
+    return started
+  }
 
   /// Starts a session with the discovered speaker `deviceID` (its `GCKDevice.uniqueID`). False
   /// when it isn't discovered (any more), or the SDK refused (a session still exists).

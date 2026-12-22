@@ -184,12 +184,17 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// Play. Pause, `stop()` and `unload()` cancel every command waiting (`holdEpoch`), and a
   /// play/pause toggle while one waits is a pause. A toggle remembers at the tap whether it
   /// meant play.
-  /// Returns whether it held the command (false: it ran straight away).
-  @ObservationIgnored public var beforeStartingPlayback: (@MainActor () async -> Bool)?
+  @ObservationIgnored public var beforeStartingPlayback: (@MainActor () async -> StartAdmission)?
   /// Counts commands that start playback, to find the latest of those held.
   @ObservationIgnored private var startRequests = 0
   /// Bumped by pause, stop and unload: a start held before it is dropped.
-  @ObservationIgnored private(set) var holdEpoch = 0
+  @ObservationIgnored private(set) var holdEpoch = 0 {
+    didSet { if heldStarts > 0 { onHeldStartsCancelled?() } }
+  }
+  /// Told when a pause or a stop cancels starts held in `beforeStartingPlayback`.
+  @ObservationIgnored var onHeldStartsCancelled: (@MainActor () -> Void)?
+  /// Counts the starts `beforeStartingPlayback` dropped: nothing plays for them.
+  @ObservationIgnored public private(set) var droppedStarts = 0
   /// Commands waiting in `beforeStartingPlayback` now.
   @ObservationIgnored private var heldStarts = 0
 
@@ -289,7 +294,8 @@ public struct ListenerHandOver: Equatable, Sendable {
 
   /// `.userSelected` resumes the earliest saved place among `listeners`; `.startOver` and
   /// `.sequentialAdvance` start at 0:00. Returns false when the command was cancelled while held
-  /// for the Cast session (a pause, or a later start, came in first): nothing was started. True
+  /// for the Cast session (a pause, or a later start, came in first; or the speaker couldn't be
+  /// reached and the user did not choose this device): nothing was started. True
   /// means it ran, not that the story started: a failure is in `lastError` and `errorCount`.
   @discardableResult
   public func play(episodeId: String, listeners ids: [String], reason: StartReason) async -> Bool {
@@ -333,11 +339,15 @@ public struct ListenerHandOver: Equatable, Sendable {
       return
     }
     var held = false
+    // The button showed Pause for a story on the speaker: if the story has come back here by the
+    // time the tap runs (paused), it must not start this device.
+    let pausesSpeaker = isPlaying && activePlayerKind == .remote
     if !isPlaying {
       guard let wasHeld = await admitStart() else { return }
       held = wasHeld
     }
     await enqueue {
+      if pausesSpeaker && self.activePlayerKind == .local { return await self.doPause() }
       if self.isPlaying && !held { await self.doPause() } else { await self.doResume() }
     }.value
   }
@@ -382,7 +392,8 @@ public struct ListenerHandOver: Equatable, Sendable {
   func resumeAfterHandover() async { await enqueue { await self.doResume() }.value }
 
   /// Waits in `beforeStartingPlayback`, then says whether the command still runs: not if a later
-  /// start or a pause came in meanwhile (nil). Otherwise whether it waited.
+  /// start or a pause came in meanwhile, or the gate dropped it (nil). Otherwise whether it
+  /// waited.
   private func admitStart() async -> Bool? {
     startRequests += 1
     let mine = startRequests
@@ -390,10 +401,15 @@ public struct ListenerHandOver: Equatable, Sendable {
     guard let gate = beforeStartingPlayback else { return false }
     heldStarts += 1
     defer { heldStarts -= 1 }
-    let waited = await gate()
-    // Only a wait can have let something else in.
-    if waited && (mine != startRequests || epoch != holdEpoch) { return nil }
-    return waited
+    switch await gate() {
+    case .atOnce: return false
+    case .held:
+      // Only a wait can have let something else in.
+      return mine == startRequests && epoch == holdEpoch ? true : nil
+    case .dropped:
+      droppedStarts += 1
+      return nil
+    }
   }
 
   /// Seeks relative to the current position, clamped to the story.
@@ -1737,4 +1753,14 @@ public struct ListenerHandOver: Equatable, Sendable {
     var seen = Set<String>()
     return ids.filter { seen.insert($0).inserted }
   }
+}
+
+/// What `PlaybackEngine.beforeStartingPlayback` did with a command that starts playback.
+public enum StartAdmission: Sendable, Equatable {
+  /// It runs now: nothing was waited for.
+  case atOnce
+  /// It waited, and runs unless something else came in meanwhile.
+  case held
+  /// It must not run.
+  case dropped
 }

@@ -255,7 +255,7 @@ import Testing
 
   /// Busy with a status text that differs from the one we recorded is not proof it is another
   /// application's: our own text may change with the story. Until that is known it is an unknown
-  /// verdict like any other (offer, play on the phone), never "left alone" for good.
+  /// verdict like any other (offer, and Play asks), never "left alone" for good.
   @Test func aDifferentStatusTextIsOnlyUnknown() async throws {
     let rig = try await casting()
     rig.model.noteAppBackgrounded()
@@ -268,17 +268,21 @@ import Testing
     #expect(rig.model.reconnectOffer == "Living Room")
     #expect(rig.h.engine.activePlayerKind == .local)
 
-    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
-    await settle(rig)
+    let play = Task {
+      await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    }
+    await waitUntil("Play asks") { rig.model.question != nil }
     #expect(rig.sessionStarts.isEmpty, "Play is not consent to replace what runs there")
-    #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(rig.h.player.isPlaying)
+    #expect(rig.model.question?.reconnectReplaces == true)
+    rig.model.answer(.cancel)
+    #expect(await play.value == false)
+    #expect(!rig.h.player.isPlaying)
     #expect(!rig.receiverStopped)
   }
 
   /// A status we can't read is not a verdict that ours runs there: a command that starts playback
-  /// (Play, Next, the lock screen's) plays on the phone and never starts a session; only the
-  /// confirmed tap on the offer joins.
+  /// (Play, Next, the lock screen's) neither plays on the phone nor starts a session on its own:
+  /// it asks, and only the user's answer does either.
   @Test(arguments: [(nil, true), ("Casting", false), ("YouTube", true)])
   func aCommandNeverJoinsASpeakerWeCantRead(text: String?, busy: Bool) async throws {
     let rig = try await casting()
@@ -287,22 +291,27 @@ import Testing
     seen(rig, busy: busy, text: text)
     wake(rig)
     await settle(rig)
-    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
-    await settle(rig)
+    let play = Task {
+      await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    }
+    await waitUntil("Play asks") { rig.model.question != nil }
     #expect(rig.sessionStarts.isEmpty, "Play is not the confirmed question")
-    #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(rig.h.engine.isPlaying)
+    #expect(!rig.h.engine.isPlaying)
     #expect(rig.model.reconnectOffer == "Living Room")
     #expect(!rig.receiverStopped)
 
-    await rig.send(.reconnectRequested)  // the confirmed tap is the consent
+    rig.model.answer(.reconnect)  // the answer is the consent
     await waitForJoin(rig)
     #expect(rig.sessionStarts == [living])
+    await joined(rig, speakerPlaying(rig, at: 1200))
+    #expect(await play.value)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(!rig.h.player.isPlaying)
   }
 
   /// Discovery hasn't answered when the command comes (a lock-screen Next): it waits for the
-  /// hold, then plays here with the offer, still without a session.
-  @Test func aCommandBeforeAnySightingWaitsThenPlaysHereWithoutAJoin() async throws {
+  /// hold, then is dropped, with the offer for the next wake.
+  @Test func aLockScreenCommandBeforeAnySightingWaitsThenIsDropped() async throws {
     let rig = try await casting(commandHold: .milliseconds(150))
     rig.model.noteAppBackgrounded()
     await lose(rig)
@@ -310,11 +319,12 @@ import Testing
     await settle(rig)
     #expect(rig.sessionStarts.isEmpty)
     #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(rig.h.engine.isPlaying)
+    #expect(!rig.h.engine.isPlaying, "never on the phone by itself")
+    #expect(rig.model.question == nil, "nobody is looking")
     #expect(rig.model.reconnectOffer == "Living Room")
   }
 
-  /// Idle is the same: nothing of ours runs there, so Play plays on the phone.
+  /// Idle: nothing of ours runs there and the app has said the story is here, so Play plays here.
   @Test func playAfterAnIdleSpeakerPlaysHereWithoutAJoin() async throws {
     let rig = try await casting()
     rig.model.noteAppBackgrounded()
@@ -565,8 +575,13 @@ import Testing
     let pauses = rig.remote.pauseCount
     let loads = rig.remote.loads.count
 
-    await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
-    await settle(rig)
+    let play = Task {
+      await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    }
+    await waitUntil("Play asks") { rig.model.question != nil }
+    rig.model.answer(.cancel)
+    #expect(await play.value == false)
+    #expect(!rig.h.player.isPlaying)
     #expect(rig.model.notice == silentNotice)
     #expect(rig.endSessionCalls == 0)
     #expect(!rig.receiverStopped)

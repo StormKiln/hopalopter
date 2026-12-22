@@ -37,6 +37,8 @@ import os
   /// nothing of ours is loaded on it (a resumed session: its status may arrive after the
   /// session did).
   var onUnclaimedMedia: (@MainActor (ReceiverMedia) -> Void)?
+  /// The receiver answered a status request without a status (nothing claimed since).
+  var onNoStatus: (@MainActor () -> Void)?
 
   private var client: GCKRemoteMediaClient?
   private let log = Logger(subsystem: "MagicWoods", category: "cast")
@@ -60,6 +62,10 @@ import os
   /// The session is suspended or ending: a load the SDK cancels now isn't a failure
   /// (`RemoteStatusMapping.loadAborted`).
   private var sessionInterrupted = false
+  /// The last status request of `requestStatus`, until it is answered.
+  private var statusRequest: GCKRequest?
+  /// The status request of `receiverAnswers`, and who waits for its outcome.
+  private var answerCheck: (request: GCKRequest, waiter: CheckedContinuation<Bool, Never>)?
 
   /// Follows the current Cast session's media client (nil when there is none). A new session
   /// knows nothing of earlier loads; a `resumed` one (the SDK's new client for the session we
@@ -67,6 +73,7 @@ import os
   func attach(_ newClient: GCKRemoteMediaClient?, resumed: Bool = false) {
     sessionInterrupted = false
     guard newClient !== client else { return }
+    settleAnswerCheck(false)
     client?.remove(self)
     client = newClient
     lastStatusAt = nil
@@ -268,7 +275,50 @@ import os
   }
 
   func requestStatus() {
-    client?.requestStatus()
+    let request = client?.requestStatus()
+    request?.delegate = self
+    statusRequest = request
+  }
+
+  /// The receiver answered a status request. With nothing loaded it may have no status to send:
+  /// that answer is then the only sign of it.
+  fileprivate func statusAnswered(_ request: ObjectIdentifier) {
+    guard let asked = statusRequest, ObjectIdentifier(asked) == request else { return }
+    statusRequest = nil
+    guard unclaimed, let client else { return }
+    Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(500))  // the status itself may come just after
+      guard let self, unclaimed, self.client === client, client.mediaStatus == nil else { return }
+      onNoStatus?()
+    }
+  }
+
+  /// Whether the receiver answers a status request within `limit`. After a long lock the SDK can
+  /// call a session connected whose socket died meanwhile (#149).
+  func receiverAnswers(within limit: Duration) async -> Bool {
+    settleAnswerCheck(false)
+    guard let client else { return false }
+    let request = client.requestStatus()
+    request.delegate = self
+    let timeout = Task { [weak self] in
+      try? await Task.sleep(for: limit)
+      guard !Task.isCancelled else { return }
+      self?.answered(ObjectIdentifier(request), false)
+    }
+    defer { timeout.cancel() }
+    return await withCheckedContinuation { answerCheck = (request, $0) }
+  }
+
+  fileprivate func answered(_ request: ObjectIdentifier, _ answered: Bool) {
+    guard let answerCheck, ObjectIdentifier(answerCheck.request) == request else { return }
+    settleAnswerCheck(answered)
+  }
+
+  private func settleAnswerCheck(_ answered: Bool) {
+    guard let check = answerCheck else { return }
+    answerCheck = nil
+    CastDiag.note("receiver answers", [("answered", CastDiag.flag(answered))])
+    check.waiter.resume(returning: answered)
   }
 
   var liveStatus: RemoteStatus? {
@@ -509,6 +559,8 @@ extension GoogleCastBridge: GCKRequestDelegate {
     MainActor.assumeIsolated {
       CastDiag.note("request", [("result", "complete")])
       loadFinished(id, failed: false)
+      answered(id, true)
+      statusAnswered(id)
     }
   }
 
@@ -519,6 +571,7 @@ extension GoogleCastBridge: GCKRequestDelegate {
     MainActor.assumeIsolated {
       CastDiag.note("request", [("result", "failed")] + error.castDiagFields)
       loadFinished(id, failed: true)
+      answered(id, false)
     }
   }
 
@@ -529,6 +582,7 @@ extension GoogleCastBridge: GCKRequestDelegate {
     MainActor.assumeIsolated {
       CastDiag.note("request", [("result", "aborted"), ("reason", String(describing: reason))])
       loadAborted(id, reason: reason)
+      answered(id, false)
     }
   }
 }

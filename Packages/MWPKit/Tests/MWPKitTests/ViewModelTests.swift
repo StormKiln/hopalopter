@@ -2702,7 +2702,7 @@ private final class StepClock: WallClock, @unchecked Sendable {
   {
     h.engine.beforeStartingPlayback = {
       await gate.pass()
-      return true
+      return .held
     }
     let tap = Task { @MainActor in
       await m.startBedtime(
