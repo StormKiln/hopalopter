@@ -231,6 +231,9 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// Everyone credited with a listen in the current play-through, across listener changes (so
   /// someone who leaves and rejoins isn't credited twice). Reset when a new play-through starts.
   @ObservationIgnored private var creditedThisPlayThrough: Set<String> = []
+  /// A replay has begun and the player hasn't reported a place in it: an event may still bring one
+  /// from before the jump, which must not count as hearing it again.
+  @ObservationIgnored private var replayBegins = false
   /// The story stopped because it failed (playback error, failed handover): who had been
   /// credited by then. Resuming that story continues the same play-through, so they get no
   /// second listen. Cleared when another play-through starts or the story is left.
@@ -681,11 +684,13 @@ public struct ListenerHandOver: Equatable, Sendable {
     }
     let startAt = PlaybackRules.startPosition(
       reason: reason, savedPositions: saved, duration: episode.durationSec)
+    let carriedOn = await self.alreadyCredited(
+      episode, startAt: startAt, saved: Array(zip(ids, saved)).map { (id: $0, place: $1) })
     // Another story, for listeners asked for: not the hand-over's carrying on.
     if listenerHandOver?.storyId != episodeId { listenerHandOver = nil }
     await start(
       episode, at: startAt, reason: reason, listeners: ids, index: index,
-      alreadyCredited: alreadyCredited)
+      alreadyCredited: alreadyCredited.union(carriedOn))
   }
 
   private func doPlayList(_ episodeIds: [String], shuffled: Bool, _ ids: [String]) async {
@@ -716,9 +721,12 @@ public struct ListenerHandOver: Equatable, Sendable {
     for id in ids { saved.append(await savedPosition(id, first.id)) }
     let startAt = PlaybackRules.startPosition(
       reason: .userSelected, savedPositions: saved, duration: first.durationSec)
+    let carriedOn = await alreadyCredited(
+      first, startAt: startAt, saved: Array(zip(ids, saved)).map { (id: $0, place: $1) })
     listenerHandOver = nil  // a list for listeners asked for
     await start(
-      first, at: startAt, reason: .userSelected, listeners: ids, index: index, list: list)
+      first, at: startAt, reason: .userSelected, listeners: ids, index: index,
+      alreadyCredited: carriedOn, list: list)
   }
 
   private func doNext() async {
@@ -1243,6 +1251,7 @@ public struct ListenerHandOver: Equatable, Sendable {
 
     recorder = fresh
     creditedThisPlayThrough = alreadyCredited.intersection(ids)
+    replayBegins = false
     interruptedPlayThrough = nil
     sleepTimer.storyStarted(episode.id, steps: runSteps)
     current = episode
@@ -1288,6 +1297,10 @@ public struct ListenerHandOver: Equatable, Sendable {
     switch event {
     case .time(let t):
       guard t.isFinite else { return }
+      if replayBegins {
+        guard t - currentTime <= Self.previousRestartThreshold else { return }
+        replayBegins = false
+      }
       if livePosition || announceNextTick || abs(t - announcedPosition) >= Self.quietPositionStep
         || isBehindAnnouncement(t)
       {
@@ -1554,7 +1567,9 @@ public struct ListenerHandOver: Equatable, Sendable {
   }
 
   private func performSeek(to seconds: Double) async {
+    if seconds <= Self.previousRestartThreshold { await doFlush() }  // may be past 90% by now
     await player.seek(to: seconds)
+    if seconds <= Self.previousRestartThreshold { await beginReplayIfHeard() }
     position = seconds
     // Back to full volume, unless the new place is itself inside a bedtime's last minute.
     applyFade(at: seconds)
@@ -1565,6 +1580,34 @@ public struct ListenerHandOver: Equatable, Sendable {
         log.error("save after seek failed: \(error)")
       }
     }
+  }
+
+  /// Back at the start of a story heard past 90%: hearing it again is another listen, and the
+  /// story counts as started again. Before 90% it stays the same play-through.
+  private func beginReplayIfHeard() async {
+    guard let episode = current, !itemEnded, let recorder,
+      !(await recorder.creditedListeners.isEmpty)
+    else { return }
+    do {
+      self.recorder = try await makeRecorder(episode, listeners)
+      creditedThisPlayThrough = []
+      replayBegins = true
+    } catch { log.error("starting a replay failed; it is not counted: \(error)") }
+  }
+
+  /// Who has this listen already when a story starts at `startAt`: the 90% tick credits and saves
+  /// the place, so a place saved past it, on the story they were last on, is a listen that is
+  /// carried on (the app was closed since).
+  private func alreadyCredited(
+    _ episode: Episode, startAt: Double, saved: [(id: String, place: Double?)]
+  ) async -> Set<String> {
+    let mark = Self.finishedFraction * episode.durationSec
+    guard episode.durationSec > 0, startAt >= mark else { return [] }
+    var credited = Set<String>()
+    for (id, place) in saved where (place ?? 0) >= mark {
+      if await wasLastOn(episode.id, id) { credited.insert(id) }
+    }
+    return credited
   }
 
   // MARK: - Quiet position
