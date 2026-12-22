@@ -1,6 +1,17 @@
 # Cast across a long lock (#149, #101): design
 
-Status: draft, revision 3 · 2026-12-16 · Refs #149 (follows #101 and PR #150)
+Status: revision 4 · 2026-12-22 · Refs #149 (follows #101 and PR #150)
+
+| Phase | State |
+|---|---|
+| 0a, 0b runs and the Spotify check | The diagnostics are in the app (#155). No results are recorded on #149 yet |
+| 1. Resume-first wake (B) | Shipped in #159 (TestFlight builds 52 and 53), **not yet confirmed on a device**. It differs from the plan: see "Phase 1 as built" |
+| 2. Spike | Proposed. Not started |
+| 3-6. Receiver, relay, app and extension, device verification | Proposed. They depend on the spike and on the open questions below. **Not approved work** |
+
+Until a later phase ships, the lock screen and CarPlay are not expected to control the speaker after a long lock (owner decision 2 is not met).
+
+Changes in revision 4: the status above, "Phase 1 as built", and the task list. "Context" and "Q1" describe the app as it was on 2026-12-16, before #159.
 
 Changes in revision 3, following the owner's decisions of 2026-12-16:
 
@@ -329,12 +340,12 @@ Total: **under $1/month**.
 
 ## Phases
 
-0. **Diagnose (now).**
+0. **Diagnose.** (The diagnostics build is done; the device runs are not.)
    - 0a on the current build, with lock-screen taps at 5 and 20 minutes (this tests W).
    - The Spotify empirical check (Q2).
    - 0b diagnostics runs with the setting `NO` and `YES`.
    - (The keep-alive switch and the battery run are dropped.)
-1. **Ship B on the DMR path.**
+1. **Ship B on the DMR path.** (Shipped in #159; the last point below was not done, see "Phase 1 as built".)
    - Resume-first wake model.
    - "Lost connection" with Reconnect / Play on this phone.
    - Held commands are dropped.
@@ -383,6 +394,25 @@ Total: **under $1/month**.
 **Lock-screen and CarPlay commands in phase 1** (no S yet): take a background task, and follow steps 2 to 5 with a 3 s hold. If the speaker can't be reached, drop the command and show the notice at the next wake. Never play on the phone.
 
 **Deleted:** `wakeVerdict`, `rejoinOnWake`'s automatic join, status-text recording, `rescanSpeakers` / `rescanFinished`, and "Play plays on the phone when unsure".
+
+### Phase 1 as built (#159)
+
+What the app does now. `docs/testing/cast.md` 8a, 8c and 8d are the device checks.
+
+- **On wake,** a connected speaker is asked for its status and has 3 s to answer. If it doesn't, the SDK is told to drop the connection and reconnect, and the app says "Reconnecting to <speaker>" for up to 12 s.
+- **Ours:** the phone follows it, on whatever story it has reached. **Not ours:** the app stops following and sends it nothing. **Can't tell:** the notice has "Reconnect to <speaker>" and "Play on this phone".
+- **Play, Next or a story** tapped meanwhile waits up to 8 s, then asks the same two things. With the phone locked it is dropped. It never starts the phone unasked, except as listed below.
+
+It differs from the plan above:
+
+- **The automatic join stays,** with `wakeVerdict`, the status-text record and the rescan. It joins on its own only when the speaker's status text is the one recorded while casting, or the same text with the title of a later story of the queue. Anything else asks.
+- **No projected place on the first frame.** The app shows the last known place until the speaker answers.
+- **No background task for lock-screen commands.** They wait up to 8 s, not 3 s, if iOS lets the app run at all.
+- **CarPlay:** when the speaker can't be reached, Play in the car plays in the car.
+- **Kid mode:** the question offers only "Play on this phone" and "Not now", so a child can't take a speaker over.
+- **Play still reaches the phone without a question** after a relaunch in which the SDK says nothing for 5 s, and five minutes after a loss with the app open.
+
+Not confirmed on a device: that the SDK reconnects by itself after `suspendSession`, and that the speaker's status text contains the story's title.
 
 ## Performance and operations
 
@@ -531,10 +561,10 @@ Also do an unfiltered capture for the system lines.
 
 ## Task breakdown
 
-1. **Owner, today:** 0a with the lock-screen block, plus the Spotify check. Post the filtered logs and timings on #149.
-2. **`feat/cast-diag`:** finish 0b without the keep-alive setting. `make kit-test`, `make app-build`, the redactor unit test.
+1. **Owner:** 0a with the lock-screen block, plus the Spotify check. Post the filtered logs and timings on #149.
+2. **Done (#155):** 0b, without the keep-alive setting.
 3. **Owner:** 0b runs with `NO` and `YES`. Decision note on #149.
-4. **Phase 1 (B on DMR):**
+4. **Phase 1 (B on DMR): shipped in #159,** as described in "Phase 1 as built". Left: the 20-minute lock test on a device. The original plan:
    - `CastSessionModel` wake model, the snapshot and projection, the Lost-connection notice, background command handling;
    - deleting the sightings, status-text and rescan code in `CastController.swift` / `CastSightings.swift`;
    - views;
