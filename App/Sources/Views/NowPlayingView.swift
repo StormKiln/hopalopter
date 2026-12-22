@@ -107,6 +107,7 @@ struct NowPlayingView: View {
               // is the user's own word (as the Cast button is): it never does this on its own.
               ReconnectButton(speaker: speaker, replaces: app.cast.reconnectReplacesWhatPlays)
             }
+            if app.cast.canPlayHere { PlayHereButton() }
           }
           // The story's own words, under its title; a new story starts folded again.
           if let description = np.storyDescription {
@@ -510,6 +511,30 @@ private struct ReconnectButton: View {
     } message: {
       Text("This replaces what's playing there.")
     }
+  }
+}
+
+/// Under the same notice: the story plays on this device, which it never does by itself while the
+/// speaker may still be playing it.
+private struct PlayHereButton: View {
+  @Environment(AppContainer.self) private var app
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    Button {
+      app.cast.answer(.playHere)
+    } label: {
+      Label("Play on this \(CastQuestionPresenter.deviceWord)", systemImage: "play.fill")
+        .font(.sans(13, .semibold, .footnote))
+        .foregroundStyle(palette.ink)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
+        .background(Capsule().fill(palette.surface).padding(.vertical, 6))
+        .contentShape(Capsule())
+    }
+    .buttonStyle(SquishButtonStyle())
+    .accessibilityHint("The speaker is not stopped.")
+    .accessibilityIdentifier("nowplaying.castPlayHere")
   }
 }
 

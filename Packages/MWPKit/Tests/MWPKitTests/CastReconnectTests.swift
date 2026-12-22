@@ -1,0 +1,280 @@
+import Foundation
+import Testing
+
+@testable import MWPKit
+
+/// #149, phase 1 (resume first): unlocking the phone reconnects to the speaker and follows it. When
+/// that fails the app says so and asks; it never starts playing on the phone by itself.
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct CastReconnectTests {
+  typealias Rig = CastSessionModelTests.Rig
+  let e01 = "legends-s1-e01"
+  let e02 = "legends-s1-e02"
+  let living = "living-room-id"
+  let lostNotice = "Lost connection to Living Room."
+  let unreachableNotice = "Couldn\u{2019}t reach Living Room. It may still be playing."
+
+  func casting(
+    commandHold: Duration = .milliseconds(150), reconnectWait: Duration = .seconds(60),
+    now: @escaping @MainActor () -> Date = { Date() }
+  ) async throws -> Rig {
+    let rig = try await Rig(commandHold: commandHold, reconnectWait: reconnectWait, now: now)
+    await rig.playLocally(at: 300)
+    await rig.send(.started(deviceName: "Living Room", deviceID: living))
+    await rig.report(.playing(410), item: rig.own(e01, 1))
+    rig.model.recordSpeakerStatusText("Casting: something recorded")
+    return rig
+  }
+
+  func lose(_ rig: Rig) async {
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await rig.send(.ending)
+    await rig.send(.ended)
+  }
+
+  func waitUntil(_ what: String, _ condition: @MainActor () -> Bool) async {
+    for _ in 0..<600 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+    #expect(condition(), "\(what)")
+  }
+
+  func title(_ rig: Rig, _ id: String) throws -> String {
+    try #require(rig.h.catalog.index?.episode(id)).title
+  }
+
+  func see(_ rig: Rig, _ text: String?, at: Date = Date().addingTimeInterval(60)) {
+    rig.sighting = SpeakerSighting(at: at, isIdle: false, isBusy: true, statusText: text)
+  }
+
+  func joined(_ rig: Rig, on id: String, at position: Double, itemId: Int = 1) async {
+    await rig.send(.starting)
+    await rig.send(
+      .started(
+        deviceName: "Living Room",
+        receiver: ReceiverMedia(url: nil, status: .playing(position), item: rig.own(id, itemId)),
+        resumed: true, deviceID: living))
+    await rig.h.engine.flush()  // behind what the adopted status told the engine
+  }
+
+  // MARK: Recognising our own queue
+
+  /// The speaker moved on to the next story of our queue while the phone was locked, so its
+  /// status text names that one: still ours, joined on its own and followed.
+  @Test func aSpeakerNamingALaterStoryOfOurQueueIsJoinedAndFollowed() async throws {
+    let rig = try await casting(commandHold: .seconds(60))
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    see(rig, "Casting: \(try title(rig, e02))")
+    rig.model.noteAppForegrounded()
+    await waitUntil("joined") { rig.sessionStarts == [living] }
+    await joined(rig, on: e02, at: 30, itemId: 2)
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.isPlaying)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(!rig.h.player.isPlaying)
+  }
+
+  /// Discovery sees the speaker right after the wake and the SDK gives the session up a few
+  /// seconds later: what was seen since the wake still counts.
+  @Test func aSightingFromBeforeTheLossButAfterTheWakeCounts() async throws {
+    let clock = HandClock()
+    let rig = try await casting(commandHold: .seconds(60), now: { clock.date })
+    rig.model.noteAppBackgrounded()
+    clock.date += 900
+    rig.model.noteAppForegrounded()
+    clock.date += 1
+    see(rig, "Casting: something recorded", at: clock.date)
+    clock.date += 5
+    await lose(rig)
+    await waitUntil("joined") { rig.sessionStarts == [living] }
+  }
+
+  // MARK: Play asks, and does what the answer says
+
+  @Test func playAfterTheOfferAsksInsteadOfPlayingHere() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    see(rig, nil)
+    rig.model.noteAppForegrounded()
+    await waitUntil("offered") { rig.model.canPlayHere }
+    let play = Task { await rig.h.engine.togglePlayPause() }
+    await waitUntil("asks") { rig.model.question != nil }
+    #expect(rig.model.question?.text == lostNotice)
+    #expect(rig.model.question?.reconnectTo == "Living Room")
+    #expect(!rig.h.player.isPlaying)
+    rig.model.answer(.playHere)
+    await play.value
+    #expect(rig.h.player.isPlaying)
+    #expect(rig.model.question == nil)
+    #expect(rig.model.notice == nil)
+    #expect(!rig.model.canPlayHere)
+  }
+
+  /// Discovery finds our queue only after the offer was made: Play then reconnects by itself.
+  @Test func playAfterTheOfferReconnectsOnceTheSpeakerIsRecognised() async throws {
+    let rig = try await casting(commandHold: .seconds(5))
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    see(rig, nil)
+    rig.model.noteAppForegrounded()
+    await waitUntil("offered") { rig.model.canPlayHere }
+    see(rig, "Casting: \(try title(rig, e02))")
+    let play = Task { await rig.h.engine.togglePlayPause() }
+    await waitUntil("joined") { rig.sessionStarts == [living] }
+    await joined(rig, on: e02, at: 30, itemId: 2)
+    await play.value
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.isPlaying)
+    #expect(!rig.h.player.isPlaying)
+  }
+
+  @Test func aReconnectThatFailsDropsTheCommand() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    see(rig, nil)
+    rig.model.noteAppForegrounded()
+    await waitUntil("offered") { rig.model.canPlayHere }
+    let play = Task { await rig.h.engine.togglePlayPause() }
+    await waitUntil("asks") { rig.model.question != nil }
+    rig.model.answer(.reconnect)
+    await waitUntil("joining") { rig.sessionStarts == [living] }
+    await rig.send(.starting)
+    await rig.send(.startFailed)
+    await play.value
+    #expect(!rig.h.player.isPlaying)
+    #expect(rig.model.question == nil, "asked once per tap")
+    #expect(rig.model.notice == unreachableNotice)
+    #expect(rig.model.canPlayHere)
+  }
+
+  /// Locking the phone with the question open is no answer: the command is gone.
+  @Test func goingAwayDropsAnOpenQuestion() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    see(rig, nil)
+    rig.model.noteAppForegrounded()
+    await waitUntil("offered") { rig.model.canPlayHere }
+    let play = Task { await rig.h.engine.togglePlayPause() }
+    await waitUntil("asks") { rig.model.question != nil }
+    rig.model.noteAppBackgrounded()
+    await play.value
+    #expect(rig.model.question == nil)
+    #expect(!rig.h.player.isPlaying)
+  }
+
+  @Test func thePlayHereButtonPlaysTheStoryOnThePhone() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    await lose(rig)
+    see(rig, nil)
+    rig.model.noteAppForegrounded()
+    await waitUntil("offered") { rig.model.canPlayHere }
+    rig.model.answer(.playHere)  // the button under the notice: no command waits
+    await waitUntil("plays here") { rig.h.player.isPlaying }
+    #expect(rig.h.engine.position == 410)
+    #expect(rig.model.notice == nil)
+    #expect(rig.sessionStarts.isEmpty)
+  }
+
+  /// In the car the speaker at home is out of reach and nobody can answer on the phone: a tap on
+  /// the car's screen is the user's word to play there.
+  @Test func aCarPlayCommandPlaysWhenTheSpeakerIsOutOfReach() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    rig.carPlay = true
+    await rig.send(.suspendReported(.networkNotReachable))
+    await rig.send(.suspended)
+    await rig.h.engine.togglePlayPause()  // the engine still shows it playing: a pause
+    await rig.h.engine.togglePlayPause()
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(rig.h.player.isPlaying)
+    #expect(rig.model.notice == nil)
+  }
+
+  // MARK: Deadlines
+
+  /// The SDK says connected but the receiver doesn't answer: the socket is dead.
+  @Test func aConnectedSpeakerThatDoesNotAnswerAfterAWakeIsReconnected() async throws {
+    let rig = try await casting(reconnectWait: .milliseconds(100))
+    rig.receiverAnswers = false
+    rig.model.noteAppBackgrounded()
+    rig.model.noteAppForegrounded()
+    await waitUntil("asked the SDK to reconnect") { rig.reconnects == 1 }
+    #expect(rig.model.state == .suspended(deviceName: "Living Room"))
+    #expect(rig.model.statusLine == "Reconnecting to Living Room…")
+    // It never comes back: the app says so, with the choice.
+    await waitUntil("says so") { rig.model.notice == unreachableNotice }
+    #expect(rig.model.canPlayHere)
+    #expect(rig.model.reconnectOffer == "Living Room")
+    #expect(rig.h.engine.activePlayerKind == .local)
+    #expect(!rig.h.engine.isPlaying)
+    #expect(!rig.receiverStopped)
+  }
+
+  @Test func aConnectedSpeakerThatAnswersIsLeftConnected() async throws {
+    let rig = try await casting()
+    rig.model.noteAppBackgrounded()
+    rig.model.noteAppForegrounded()
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(rig.reconnects == 0)
+    #expect(rig.model.state == .connected(deviceName: "Living Room"))
+    #expect(rig.h.engine.isPlaying)
+  }
+
+  /// The time to reconnect counts from the wake, not from a suspension while locked.
+  @Test func theReconnectDeadlineCountsOnlyInFront() async throws {
+    let rig = try await casting(reconnectWait: .milliseconds(80))
+    rig.model.noteAppBackgrounded()
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    try await Task.sleep(for: .milliseconds(250))
+    #expect(rig.model.notice == nil)
+    #expect(rig.model.statusLine == "Reconnecting to Living Room…")
+    rig.model.noteAppForegrounded()
+    await waitUntil("given up") { rig.model.notice == unreachableNotice }
+  }
+
+  /// Reconnect while the SDK still holds the suspended session: it is waited for again, and
+  /// its resume is followed.
+  @Test func reconnectOnASuspendedSessionWaitsForTheSdkAgain() async throws {
+    let rig = try await casting(reconnectWait: .milliseconds(200))
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await waitUntil("given up") { rig.model.canPlayHere }
+    let loads = rig.remote.loads.count
+    await rig.send(.reconnectRequested)
+    #expect(rig.model.notice == nil)
+    #expect(rig.model.statusLine == "Reconnecting to Living Room…")
+    await joined(rig, on: e02, at: 30, itemId: 2)
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.h.engine.activePlayerKind == .remote)
+    #expect(rig.remote.loads.count == loads)
+  }
+
+  /// The SDK gives up after the app did: a speaker that shows our queue is joined.
+  @Test func theSdkEndingAfterTheGiveUpJoinsASpeakerThatIsOurs() async throws {
+    let rig = try await casting(commandHold: .seconds(60), reconnectWait: .milliseconds(50))
+    await rig.send(.suspendReported(.networkError))
+    await rig.send(.suspended)
+    await waitUntil("given up") { rig.model.canPlayHere }
+    see(rig, "Casting: something recorded")
+    await rig.send(.ending)
+    await rig.send(.ended)
+    await waitUntil("joined") { rig.sessionStarts == [living] }
+  }
+
+  /// The app was killed during a long lock: the SDK's resume is still waited for.
+  @Test func aRelaunchAfterALongLockWaitsForTheSdksResume() async throws {
+    let rig = try await Rig(
+      launchHold: .seconds(60), resumeMarker: FakeResumeMarker(Date().addingTimeInterval(-7200)))
+    let play = Task {
+      await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
+    }
+    await waitUntil("held") { rig.model.isHoldingCommand }
+    #expect(!rig.h.player.isPlaying)
+    await rig.send(.startFailed)
+    #expect(await play.value)
+  }
+}

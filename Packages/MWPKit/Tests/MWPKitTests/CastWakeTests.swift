@@ -120,9 +120,10 @@ import Testing
     #expect(rig.h.player.loads.count == 2)  // the story and its return here: never e02
   }
 
-  /// #101 with a speaker whose status can't be read: Next from the lock screen plays on the phone
-  /// and starts no session (it is not the answer to "this replaces what's playing there").
-  @Test func nextAfterALostSessionOnASpeakerNotKnownToBeOursPlaysHereWithTheOffer() async throws {
+  /// #101 with a speaker whose status can't be read: Next from the lock screen is dropped. It
+  /// never plays on the phone, and starts no session (it is not the answer to "this replaces
+  /// what's playing there").
+  @Test func nextAfterALostSessionOnASpeakerNotKnownToBeOursIsDroppedWithTheOffer() async throws {
     let rig = try await casting()
     rig.sighting = SpeakerSighting(
       at: Date().addingTimeInterval(3600), isIdle: false, isBusy: true, statusText: nil)
@@ -131,8 +132,8 @@ import Testing
     await rig.h.engine.next()
     #expect(rig.sessionStarts.isEmpty)
     #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(rig.h.engine.current?.id == e02)
-    #expect(rig.h.player.isPlaying)
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(!rig.h.player.isPlaying)
     #expect(rig.model.reconnectOffer == "Living Room")
     #expect(rig.model.notice == lostNotice)
   }
@@ -375,7 +376,7 @@ import Testing
   }
 
   /// A command that joined the speaker again finds another sender's queue on it: that is left
-  /// alone (never loaded over), and the command plays here.
+  /// alone (never loaded over), and the command is dropped (the phone is locked).
   @Test func joiningAgainNeverLoadsOverASpeakerThatIsNotOurs() async throws {
     let rig = try await casting()
     await lose(rig)
@@ -394,7 +395,7 @@ import Testing
     #expect(rig.remote.queues.count == 1, "nothing loaded over theirs")
     #expect(rig.remote.pauseCount == pauses, "theirs is not paused")
     #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(rig.h.player.isPlaying, "the command plays here")
+    #expect(!rig.h.player.isPlaying, "never on the phone by itself")
   }
 
   @Test func ifTheSpeakerIsNotFoundYetItIsTriedAgainWithinTheHold() async throws {
@@ -417,22 +418,23 @@ import Testing
     #expect(rig.h.engine.current?.id == e02)
   }
 
-  @Test func ifTheSpeakerIsNeverFoundTheStoryPlaysHereAndSaysSo() async throws {
+  @Test func ifTheSpeakerIsNeverFoundTheCommandIsDroppedAndSaysSo() async throws {
     let rig = try await casting(commandHold: .milliseconds(150))
     await lose(rig)
     rig.startSessionResult = false
     await rig.h.engine.next()
     #expect(rig.sessionStarts.count > 1)
     #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(rig.h.engine.current?.id == e02)
-    #expect(rig.h.player.isPlaying)
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(!rig.h.player.isPlaying)
     #expect(rig.model.notice == unreachableNotice)
     let tries = rig.sessionStarts.count
-    await rig.h.engine.next()  // asked no more
-    #expect(rig.sessionStarts.count == tries)
+    await rig.h.engine.next()  // the next tap tries again: our queue still shows there
+    #expect(rig.sessionStarts.count > tries)
+    #expect(!rig.h.player.isPlaying)
   }
 
-  @Test func ifJoiningFailsTheStoryPlaysHere() async throws {
+  @Test func ifJoiningFailsTheCommandIsDropped() async throws {
     let rig = try await casting()
     await lose(rig)
     let next = await start { await rig.h.engine.next() }
@@ -441,19 +443,19 @@ import Testing
     await rig.send(.startFailed)
     await next.value
     #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(rig.h.player.isPlaying)
+    #expect(!rig.h.player.isPlaying)
     #expect(rig.model.notice == unreachableNotice)
   }
 
-  @Test func ifJoiningNeverAnswersTheStoryPlaysHereAfterTheHold() async throws {
+  @Test func ifJoiningNeverAnswersTheCommandIsDroppedAfterTheHold() async throws {
     let rig = try await casting(commandHold: .milliseconds(100))
     await lose(rig)
     await rig.h.engine.next()
     #expect(rig.sessionStarts == [living])
     #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(rig.h.player.isPlaying)
+    #expect(!rig.h.player.isPlaying)
     #expect(rig.model.notice == unreachableNotice)
-    // The late session then takes the story to the speaker, as any session started does.
+    // The late session is still the join: the speaker is followed.
     await rig.send(.started(deviceName: "Living Room", deviceID: living))
     #expect(rig.h.engine.activePlayerKind == .remote)
     #expect(rig.model.notice == nil)
@@ -546,63 +548,86 @@ import Testing
     let rig = try await casting(commandHold: .milliseconds(100))
     await rig.send(.suspendReported(.networkNotReachable))
     await rig.send(.suspended)
-    await rig.h.engine.next()
-    // This command plays here; the SDK still keeps the session suspended, so the state stays
-    // and Stop casting is still there.
+    let next = await start { await rig.h.engine.next() }
+    try await waitFor { rig.model.question != nil }
+    rig.model.answer(.cancel)
+    await next.value
+    // The command asks; the SDK still keeps the session suspended, so the state stays and Stop
+    // casting is still there.
     #expect(rig.model.state == .suspended(deviceName: "Living Room"))
     #expect(rig.model.statusLine == "Reconnecting to Living Room…")
     #expect(rig.model.notice == unreachableNotice)
     #expect(rig.h.engine.activePlayerKind == .local)
-    #expect(rig.h.player.isPlaying)
-    #expect(rig.h.engine.current?.id == e02)
+    #expect(!rig.h.player.isPlaying)
+    #expect(rig.h.engine.current?.id == e01)
     await rig.send(.stopRequested)
     #expect(rig.stopCastingCalls == 1)
   }
 
-  @Test func afterTheGiveUpLaterCommandsAreNotHeldAgain() async throws {
-    let rig = try await casting(commandHold: .milliseconds(400))
+  /// Suspended past the hold, and the user chose this phone: the command plays here.
+  func playedHereAfterGivingUp(_ rig: Rig) async throws {
     await rig.send(.suspendReported(.networkError))
     await rig.send(.suspended)
-    await rig.h.engine.next()
+    let next = await start { await rig.h.engine.next() }
+    try await waitFor { rig.model.question != nil }
+    #expect(!rig.h.player.isPlaying, "nothing on the phone before the answer")
+    rig.model.answer(.playHere)
+    await next.value
+  }
+
+  @Test func choosingThisPhonePlaysTheCommandHereAndLeavesTheSession() async throws {
+    let rig = try await casting(commandHold: .milliseconds(100))
+    try await playedHereAfterGivingUp(rig)
+    #expect(rig.h.engine.current?.id == e02, "the story asked for, not the old one")
+    #expect(rig.h.player.isPlaying)
+    #expect(rig.model.notice == nil)
+    #expect(rig.disconnectCalls == 1, "a resume must not take the story off the phone")
     let clock = ContinuousClock()
     let took = await clock.measure { await rig.h.engine.next() }
-    #expect(took < .milliseconds(200))
+    #expect(took < .milliseconds(90), "later commands are not held")
     #expect(rig.h.engine.current?.id == s2e01)
   }
 
   @Test func theSdkEndingTheGivenUpSessionLeavesTheStoryWhereItIs() async throws {
     let rig = try await casting(commandHold: .milliseconds(100))
-    await rig.send(.suspendReported(.networkError))
-    await rig.send(.suspended)
-    await rig.h.engine.next()
+    try await playedHereAfterGivingUp(rig)
     await rig.send(.ending)
     await rig.send(.ended)
     #expect(rig.model.state == .idle)
+    #expect(rig.model.notice == nil)
     #expect(rig.h.engine.activePlayerKind == .local)
     #expect(rig.h.engine.current?.id == e02)
     #expect(rig.h.player.isPlaying, "the story playing here is not paused by the end")
     #expect(rig.sessionStarts.isEmpty)
   }
 
-  @Test func aResumeAfterTheGiveUpTakesTheStoryOnThePhoneToTheSpeaker() async throws {
+  /// The speaker went on with our queue while it was out of reach: when the SDK gets it back it
+  /// is followed, never loaded over with the story this phone last heard.
+  @Test func aResumeAfterTheGiveUpFollowsTheSpeaker() async throws {
     let rig = try await casting(commandHold: .milliseconds(100))
     await rig.send(.suspendReported(.networkError))
     await rig.send(.suspended)
-    await rig.h.engine.next()
-    await rig.send(.starting)
-    await rig.send(.started(deviceName: "Living Room", resumed: true, deviceID: living))
+    rig.model.noteAppBackgrounded()
+    await rig.h.engine.next()  // dropped
+    #expect(rig.h.engine.activePlayerKind == .local)
+    let loads = rig.remote.loads.count
+    await rejoined(rig, on: e02, .playing(70), itemId: 2)
+    await rig.h.engine.flush()
     #expect(rig.h.engine.activePlayerKind == .remote)
     #expect(rig.model.notice == nil)
-    #expect(rig.remote.queues.last?.first?.episodeId == e02)
+    #expect(rig.h.engine.current?.id == e02)
+    #expect(rig.remote.loads.count == loads)
   }
 
-  @Test func aSuspensionThatIsNotTheConnectionIsNotGivenUp() async throws {
+  @Test func aCommandIsDroppedWhateverTheSuspensionsReason() async throws {
     let rig = try await casting(commandHold: .milliseconds(100))
-    await rig.send(.suspendReported(.appTerminated))
+    await rig.send(.suspendReported(.other))
     await rig.send(.suspended)
+    rig.model.noteAppBackgrounded()
     await rig.h.engine.next()
-    #expect(rig.model.state == .suspended(deviceName: "Living Room"))
-    #expect(rig.model.notice == nil)
+    #expect(rig.model.notice == unreachableNotice)
+    #expect(rig.h.engine.current?.id == e01)
+    #expect(!rig.h.player.isPlaying)
   }
 
   @Test func commandsHeldWhileEndingRunOnceItsOver() async throws {
@@ -665,7 +690,7 @@ import Testing
     await rig.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
     #expect(rig.h.player.isPlaying)
     let old = try await Rig(
-      launchHold: .seconds(60), resumeMarker: FakeResumeMarker(Date().addingTimeInterval(-7200)))
+      launchHold: .seconds(60), resumeMarker: FakeResumeMarker(Date().addingTimeInterval(-86400)))
     await old.h.engine.play(episodeId: e01, listeners: [a], reason: .userSelected)
     #expect(old.h.player.isPlaying)
   }

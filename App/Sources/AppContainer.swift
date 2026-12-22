@@ -87,6 +87,7 @@ import os
   let castVolume = CastVolumeModel()
   @ObservationIgnored private let castBridge: GoogleCastBridge
   @ObservationIgnored private var castController: CastController?
+  @ObservationIgnored private var castQuestion: CastQuestionPresenter?
   @ObservationIgnored private var castVolumeHUD: CastVolumeHUD?
   @ObservationIgnored private var phoneVolume: PhoneVolumeObserver?
   /// Counts the changes of whether the phone's volume is watched, so a slow one that finishes
@@ -403,6 +404,11 @@ import os
     hooks.rescanFinished = { [weak self] in self?.castController?.rescanFinished() }
     hooks.refreshReceiver = { [weak self] in self?.castController?.refreshReceiver() }
     hooks.receiverMedia = { [weak self] in self?.castController?.receiverMedia() }
+    hooks.receiverAnswers = { [weak self] in
+      await self?.castController?.receiverAnswers() ?? true
+    }
+    hooks.reconnectSession = { [weak self] in self?.castController?.reconnectSession() }
+    hooks.isCarPlayConnected = { [weak self] in self?.isCarPlayConnected ?? false }
     hooks.deactivateLocalAudio = { [audio] in await audio.session.deactivateIfIdle() }
     hooks.savePoint = { [weak self] in self?.requestSync(.savePoint) }
     // A story the speaker already plays after a relaunch is adopted for whoever is selected.
@@ -415,6 +421,7 @@ import os
       showsPause: { [engine] in engine.isPlaying })
     castController = CastController(
       model: cast, volume: castVolume, bridge: castBridge, probes: probes)
+    castQuestion = CastQuestionPresenter(model: cast)
     audio.nowPlaying.diagContext = { [weak self] in self?.castController?.diagCommandFields() ?? []
     }
     phoneVolume = PhoneVolumeObserver { [castVolume] in castVolume.phoneVolumeButtonPressed() }

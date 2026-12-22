@@ -443,6 +443,20 @@ extension CastController {
 
   func receiverMedia() -> ReceiverMedia? { bridge.receiverMedia() }
 
+  /// How long a connected receiver has to answer after a wake.
+  private static let answerLimit = Duration.seconds(3)
+
+  func receiverAnswers() async -> Bool {
+    await bridge.receiverAnswers(within: Self.answerLimit)
+  }
+
+  /// The session's connection is dead though the SDK calls it connected: suspended for a network
+  /// error, the SDK reconnects it as it does when it finds that out itself.
+  func reconnectSession() {
+    let started = GCKCastContext.sharedInstance().sessionManager.suspendSession(with: .networkError)
+    CastDiag.note("reconnect session", [("started", CastDiag.flag(started))])
+  }
+
   /// Starts a session with the discovered speaker `deviceID` (its `GCKDevice.uniqueID`). False
   /// when it isn't discovered (any more), or the SDK refused (a session still exists).
   func startSession(deviceID: String) -> Bool {
