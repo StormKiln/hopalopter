@@ -45,12 +45,12 @@ import Testing
 
   /// The story a listener is on, part way through it.
   private static func on(_ episodeId: String, at position: Double = 30) -> Place {
-    Place(episodeId: episodeId, positionSec: position, hasListened: false)
+    Place(episodeId: episodeId, positionSec: position, startedAt: t(1), lastListen: nil)
   }
 
   /// The story a listener heard to the end (saved place back at 0:00, a listen recorded).
   private static func finished(_ episodeId: String) -> Place {
-    Place(episodeId: episodeId, positionSec: 0, hasListened: true)
+    Place(episodeId: episodeId, positionSec: 0, startedAt: t(1), lastListen: t(2))
   }
 
   private static func plan(
@@ -104,7 +104,8 @@ import Testing
     .init(
       name: "heard before but listening again part way: the current story",
       place: Place(
-        episodeId: "a5", positionSec: 120, hasListened: true), window: 2, expected: ["a5", "a6"]),
+        episodeId: "a5", positionSec: 120, startedAt: t(1), lastListen: t(2)), window: 2,
+      expected: ["a5", "a6"]),
     .init(
       name: "at 0:00 with no listen: the current story", place: on("a5", at: 0), window: 2,
       expected: ["a5", "a6"]),

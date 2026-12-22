@@ -168,6 +168,9 @@ final class GatedStore: FamilyStore {
   func listenCount(profileId: String, episodeId: String) async throws -> Int {
     try await inner.listenCount(profileId: profileId, episodeId: episodeId)
   }
+  func lastListen(profileId: String, episodeId: String) async throws -> Date? {
+    try await inner.lastListen(profileId: profileId, episodeId: episodeId)
+  }
   func removeAll() async throws { try await inner.removeAll() }
 }
 
@@ -868,6 +871,84 @@ let old = Date(timeIntervalSince1970: 1_000_000_000)
     let target = try #require(await h.engine.continueTarget())
     #expect(target.episode.id == "legends-s1-e01")
     #expect(target.position == 0)
+  }
+
+  // MARK: Continue after a story heard before is started again
+
+  /// `p` heard `episode` to the end long ago.
+  func heardBefore(_ h: Harness, _ p: String, _ episode: String) async throws {
+    try await h.store.insert(
+      ListenEvent(id: UUID(), profileId: p, episodeId: episode, completedAt: old, deviceId: "x"))
+  }
+
+  @Test func continueStaysOnAReplayedStoryStoppedAtItsStart() async throws {
+    let h = try await Harness()
+    try await heardBefore(h, a, "legends-s1-e01")
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    await h.send(.time(40))
+    await h.engine.seek(to: 0)
+    await h.engine.pause()
+    let target = try #require(await h.engine.continueTarget())
+    #expect(target.episode.id == "legends-s1-e01")
+    #expect(target.position == 0)
+  }
+
+  @Test func continueStaysOnAReplayedStoryTheAutoAdvanceJustReached() async throws {
+    let h = try await Harness()
+    try await heardBefore(h, a, "legends-s1-e02")
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    await h.send(.time(100), .ended)
+    #expect(await h.engine.continueTarget()?.episode.id == "legends-s1-e02")
+  }
+
+  @Test func continueStaysOnAStoryOnlyOneOfItsListenersHeardBefore() async throws {
+    let h = try await Harness()
+    try await heardBefore(h, a, "legends-s1-e01")
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a, b], reason: .userSelected)
+    await h.engine.pause()
+    #expect(await h.engine.continueTarget()?.episode.id == "legends-s1-e01")
+  }
+
+  @Test func continueMovesOnOnceTheReplayIsHeardToTheEnd() async throws {
+    let h = try await Harness()
+    try await heardBefore(h, a, "legends-s1-e01")
+    h.engine.sleepTimer.set(.endOfStory)
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    await h.send(.time(100), .ended)
+    #expect(h.engine.current?.id == "legends-s1-e01")
+    #expect(await h.engine.continueTarget()?.episode.id == "legends-s1-e02")
+  }
+
+  /// Someone joins past 90%: a new recorder, but still the play-through `a` was credited in.
+  @Test func continueMovesOnWhenTheListenersChangedAfterTheListenWasCredited() async throws {
+    let h = try await Harness()
+    let index = try #require(h.catalog.index)
+    let duration = try #require(index.episode("legends-s1-e01")).durationSec
+    h.engine.sleepTimer.set(.endOfStory)
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a, b], reason: .userSelected)
+    h.player.currentTime = duration * 0.95
+    await h.send(.time(duration * 0.95))
+    await h.engine.changeListeners([a])
+    await h.send(.ended)
+    #expect(try await h.listens(a, "legends-s1-e01") == 1)
+    #expect(await h.engine.continueTarget()?.episode.id == "legends-s1-e02")
+  }
+
+  @Test func resumingAStoryMakesItTheLastPlayedAgain() async throws {
+    let h = try await Harness()
+    await h.engine.play(episodeId: "legends-s1-e01", listeners: [a], reason: .userSelected)
+    h.player.currentTime = 40
+    await h.engine.pause()
+    // Synced in meanwhile: the iPad played another story, after this one was started here.
+    let started = try #require(await h.store.state(profileId: a)).updatedAt
+    try await h.store.upsert(
+      ProfileState(
+        profileId: a, lastEpisodeId: "legends-s1-e02", updatedAt: started + 1, deviceId: "ipad"))
+    #expect(await h.engine.continueTarget()?.episode.id == "legends-s1-e02")
+    await h.engine.resume()
+    let target = try #require(await h.engine.continueTarget())
+    #expect(target.episode.id == "legends-s1-e01")
+    #expect(target.position == 40)
   }
 
   // MARK: - Serialization regressions

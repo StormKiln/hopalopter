@@ -203,6 +203,9 @@ private actor HeldListenStore: FamilyStore {
     if holding { await withCheckedContinuation { waiters.append($0) } }
     return try await inner.listenCount(profileId: profileId, episodeId: episodeId)
   }
+  func lastListen(profileId: String, episodeId: String) async throws -> Date? {
+    try await inner.lastListen(profileId: profileId, episodeId: episodeId)
+  }
   func removeAll() async throws { try await inner.removeAll() }
 }
 

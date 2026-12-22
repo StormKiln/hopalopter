@@ -265,9 +265,10 @@ public enum AutoDownloadStatus: Sendable, Equatable {
   private func place(of profileId: String) async throws -> AutoDownloadPlanner.Place? {
     guard let state = try await store.state(profileId: profileId) else { return nil }
     let progress = try await store.progress(profileId: profileId, episodeId: state.lastEpisodeId)
-    let listens = try await store.listenCount(profileId: profileId, episodeId: state.lastEpisodeId)
+    let lastListen = try await store.lastListen(
+      profileId: profileId, episodeId: state.lastEpisodeId)
     return AutoDownloadPlanner.Place(
       episodeId: state.lastEpisodeId, positionSec: progress?.positionSec ?? 0,
-      hasListened: listens > 0)
+      startedAt: state.updatedAt, lastListen: lastListen)
   }
 }
