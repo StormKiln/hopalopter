@@ -919,14 +919,20 @@ public struct ListenerHandOver: Equatable, Sendable {
     return await doSwitchPlayer(localPlayer, .local, oldPlayerLost: speakerLost)
   }
 
-  /// Whether the listener's last story is this one, or not known.
-  private func wasLastOn(_ episodeId: String, _ profileId: String) async -> Bool {
+  /// Whether a listener's listen of this story, as they left it (the app was closed since), was
+  /// counted: a listen since they last started it, or a place saved past 90% (the two are saved
+  /// together). Not if they were last on another story: a place there is from an earlier visit.
+  private func isCounted(_ episode: Episode, _ id: String, place: Double?) async -> Bool {
+    let pastMark = (place ?? 0) >= Self.finishedFraction * episode.durationSec
     do {
-      guard let state = try await store.state(profileId: profileId) else { return true }
-      return state.lastEpisodeId == episodeId
+      guard let state = try await store.state(profileId: id) else { return pastMark }
+      guard state.lastEpisodeId == episode.id else { return false }
+      if pastMark { return true }
+      let last = await lastListen(id, episode.id)
+      return PlaybackRules.isCounted(lastListen: last, startedAt: state.updatedAt)
     } catch {
       log.error("reading the last played story failed: \(error)")
-      return true
+      return pastMark
     }
   }
 
@@ -937,19 +943,13 @@ public struct ListenerHandOver: Equatable, Sendable {
     guard activePlayerKind == .remote, !isLoaded, !ids.isEmpty, let index = catalog.index,
       let episode = index.episode(episodeId), position.isFinite
     else { return false }
-    // Who already has this listen? The engine before the relaunch credits at the 90% tick and
-    // that tick saves the place, so a saved place at or past 90% means credited. (It may have
-    // been suspended with the phone locked and never got there: then nobody is credited yet,
-    // and flushing at the speaker's place below credits those who are past 90% exactly once.)
-    // Not if they were last on another story: the speaker went on to this one by itself, and the
-    // place is from an earlier visit.
+    // Who already has this listen (`isCounted`)? The app may have been suspended with the phone
+    // locked and never got to 90%: then nobody has it yet, and flushing at the speaker's place
+    // below credits those who are past 90% exactly once.
     var credited = Set<String>()
     if episode.durationSec > 0 {
       for id in ids {
-        if let saved = await savedPosition(id, episode.id),
-          saved >= Self.finishedFraction * episode.durationSec,
-          await wasLastOn(episode.id, id)
-        {
+        if await isCounted(episode, id, place: await savedPosition(id, episode.id)) {
           credited.insert(id)
         }
       }
@@ -1073,7 +1073,7 @@ public struct ListenerHandOver: Equatable, Sendable {
 
     let lost = oldPlayerLost || playerLost
     let wasPlaying = isPlaying && !lost
-    var p = lost ? position : player.currentTime
+    var p = lost ? position : currentTime
     if !p.isFinite { p = position }
     if !lost { player.pause() }
     restoreVolume()
@@ -1330,7 +1330,7 @@ public struct ListenerHandOver: Equatable, Sendable {
     case .failed(let reason):
       log.error("playback failed: \(reason)")
       // A dead or reset player may report 0: never move the saved place back to it.
-      let p = player.currentTime
+      let p = currentTime
       await doFlush(at: p.isFinite && p > 0 ? p : position)
       generation += 1
       player.pause()
@@ -1572,10 +1572,10 @@ public struct ListenerHandOver: Equatable, Sendable {
   }
 
   private func performSeek(to seconds: Double) async {
-    if seconds > Self.previousRestartThreshold { replayStart = nil }  // a place the user chose
     if seconds <= Self.previousRestartThreshold { await doFlush() }  // may be past 90% by now
     await player.seek(to: seconds)
     position = seconds
+    if replayStart != nil { replayStart = (place: seconds, at: clock.now()) }  // goes on from here
     if seconds <= Self.previousRestartThreshold { await beginReplayIfHeard() }
     // Back to full volume, unless the new place is itself inside a bedtime's last minute.
     applyFade(at: seconds)
@@ -1627,17 +1627,15 @@ public struct ListenerHandOver: Equatable, Sendable {
     }
   }
 
-  /// Who has this listen already when a story starts at `startAt`: the 90% tick credits and saves
-  /// the place, so a place saved past it, on the story they were last on, is a listen that is
-  /// carried on (the app was closed since). Not from the start: that is a replay.
+  /// Who has this listen already when a story starts at `startAt` (`isCounted`). Nobody from the
+  /// start: that is a replay.
   private func alreadyCredited(
     _ episode: Episode, startAt: Double, saved: [(id: String, place: Double?)]
   ) async -> Set<String> {
-    let mark = Self.finishedFraction * episode.durationSec
     guard episode.durationSec > 0, startAt > Self.previousRestartThreshold else { return [] }
     var credited = Set<String>()
-    for (id, place) in saved where (place ?? 0) >= mark {
-      if await wasLastOn(episode.id, id) { credited.insert(id) }
+    for (id, place) in saved where await isCounted(episode, id, place: place) {
+      credited.insert(id)
     }
     return credited
   }

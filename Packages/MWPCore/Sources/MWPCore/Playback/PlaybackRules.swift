@@ -15,7 +15,12 @@ public enum PlaybackRules {
   /// before that was started again and stopped at its start: only a listen from this
   /// play-through tells them apart.
   public static func isFinished(position: Double, lastListen: Date?, startedAt: Date) -> Bool {
-    guard position <= 0, let lastListen else { return false }
+    position <= 0 && isCounted(lastListen: lastListen, startedAt: startedAt)
+  }
+
+  /// Whether the play-through that began at `startedAt` has its listen already.
+  public static func isCounted(lastListen: Date?, startedAt: Date) -> Bool {
+    guard let lastListen else { return false }
     return epochMillis(lastListen) >= epochMillis(startedAt)
   }
 

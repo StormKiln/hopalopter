@@ -243,6 +243,82 @@ private let e1 = "legends-s1-e01"
     #expect(try await h.listens(a, e1) == 1)
     #expect(try await h.listens(b, e1) == 1)
   }
+
+  /// Past 90%, back part of the way, and the app was closed there: still the same listen, also
+  /// when it is carried on from a speaker.
+  @Test(arguments: [true, false]) func backPartOfTheWayAndRelaunchedIsTheSameListen(
+    onASpeaker: Bool
+  ) async throws {
+    let h = try await Harness()
+    let index = try #require(h.catalog.index)
+    let d = try #require(index.episode(e1)).durationSec
+    try await h.store.upsert(
+      ProfileState(profileId: a, lastEpisodeId: e1, updatedAt: old, deviceId: "dev"))
+    try await h.store.insert(
+      ListenEvent(id: UUID(), profileId: a, episodeId: e1, completedAt: old + 50, deviceId: "dev"))
+    try await h.seed(a, e1, d * 0.85)
+    var player = h.player
+    if onASpeaker {
+      player = FakeAudioPlayer()
+      await h.engine.switchPlayer(to: player, kind: .remote)
+      await h.engine.adoptRemote(
+        episodeId: e1, listeners: [a], position: d * 0.85, playing: true)
+    } else {
+      await h.engine.play(episodeId: e1, listeners: [a], reason: .userSelected)
+    }
+    #expect(player.loads.last?.startAt == d * 0.85)
+    player.emit(.time(d * 0.95))
+    await player.drain()
+    #expect(try await h.listens(a, e1) == 1)
+  }
+
+  /// A replay was under way when the app was closed: carrying it on past 90% counts it.
+  @Test func aReplayCarriedOnAfterARelaunchCounts() async throws {
+    let h = try await Harness()
+    let index = try #require(h.catalog.index)
+    let d = try #require(index.episode(e1)).durationSec
+    try await h.store.insert(
+      ListenEvent(id: UUID(), profileId: a, episodeId: e1, completedAt: old, deviceId: "dev"))
+    try await h.store.upsert(
+      ProfileState(profileId: a, lastEpisodeId: e1, updatedAt: old + 50, deviceId: "dev"))
+    try await h.seed(a, e1, d * 0.85)
+    await h.engine.play(episodeId: e1, listeners: [a], reason: .userSelected)
+    await h.send(.time(d * 0.95))
+    #expect(try await h.listens(a, e1) == 2)
+  }
+
+  /// Previous, then on a little, while the speaker still reports the place of its load.
+  @Test(arguments: [15.0, 450.0]) func movingOnAfterPreviousStillIgnoresTheOldPlace(to: Double)
+    async throws
+  {
+    let (h, remote, _, d) = try await casting()
+    await h.engine.previous()
+    await h.engine.seek(to: to)
+    remote.position = d * 0.95
+    remote.report(.playing(d * 0.95), item: remote.ours(e1))
+    await h.engine.flush()
+    #expect(try await h.listens(a, e1) == 1)
+    #expect(try await h.saved(a, e1) == to)
+  }
+
+  /// The speaker goes away, or fails, while it still reports the old place.
+  @Test(arguments: [true, false]) func losingTheSpeakerKeepsTheReplaysPlace(fails: Bool)
+    async throws
+  {
+    let (h, remote, _, d) = try await casting()
+    await h.engine.previous()
+    remote.position = d * 0.95
+    remote.report(.paused(d * 0.95), item: remote.ours(e1))
+    if fails {
+      remote.report(.failed("x"), item: remote.ours(e1))
+      await h.engine.flush()
+    } else {
+      await h.engine.returnToLocalPlayer()
+      #expect(h.player.loads.last?.startAt == 0)
+    }
+    #expect(try await h.listens(a, e1) == 1)
+    #expect(try await h.saved(a, e1) == 0)
+  }
 }
 
 /// Moves only when told to.
