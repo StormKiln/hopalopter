@@ -231,9 +231,9 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// Everyone credited with a listen in the current play-through, across listener changes (so
   /// someone who leaves and rejoins isn't credited twice). Reset when a new play-through starts.
   @ObservationIgnored private var creditedThisPlayThrough: Set<String> = []
-  /// A replay has begun and the player hasn't reported a place in it: an event may still bring one
-  /// from before the jump, which must not count as hearing it again.
-  @ObservationIgnored private var replayBegins = false
+  /// A replay began here, and the player hasn't reported a place in it yet: what it reports may
+  /// still be from before the jump, which must not count as hearing it again (`isOfReplay`).
+  @ObservationIgnored private var replayStart: (place: Double, at: Date)?
   /// The story stopped because it failed (playback error, failed handover): who had been
   /// credited by then. Resuming that story continues the same play-through, so they get no
   /// second listen. Cleared when another play-through starts or the story is left.
@@ -837,7 +837,11 @@ public struct ListenerHandOver: Equatable, Sendable {
   }
 
   /// The active player's position; the last known one while that player is lost.
-  private var currentTime: Double { playerLost ? position : player.currentTime }
+  private var currentTime: Double {
+    guard !playerLost else { return position }
+    let t = player.currentTime
+    return isOfReplay(t) ? t : position
+  }
 
   /// Where the story is now, for telling observers between ticks: the player's own place while
   /// a story is loaded and playable, otherwise the place already known.
@@ -1251,7 +1255,7 @@ public struct ListenerHandOver: Equatable, Sendable {
 
     recorder = fresh
     creditedThisPlayThrough = alreadyCredited.intersection(ids)
-    replayBegins = false
+    replayStart = nil
     interruptedPlayThrough = nil
     sleepTimer.storyStarted(episode.id, steps: runSteps)
     current = episode
@@ -1297,10 +1301,8 @@ public struct ListenerHandOver: Equatable, Sendable {
     switch event {
     case .time(let t):
       guard t.isFinite else { return }
-      if replayBegins {
-        guard t - currentTime <= Self.previousRestartThreshold else { return }
-        replayBegins = false
-      }
+      guard isOfReplay(t) else { return }
+      replayStart = nil
       if livePosition || announceNextTick || abs(t - announcedPosition) >= Self.quietPositionStep
         || isBehindAnnouncement(t)
       {
@@ -1395,6 +1397,7 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// The current story played to its end: its events are stale from here on and it is credited
   /// once. Nothing else starts.
   private func endCurrentItem() async {
+    await settleReplayAtEnd()
     generation += 1
     let finishing = recorder
     recorder = nil
@@ -1480,6 +1483,7 @@ public struct ListenerHandOver: Equatable, Sendable {
       await stopAfterStory(settlingOn: target)
       return
     }
+    if finished { await settleReplayAtEnd() }
     let leaving = recorder
     recorder = nil
     // The player's own clock already belongs to the new item: use the last place heard.
@@ -1493,6 +1497,7 @@ public struct ListenerHandOver: Equatable, Sendable {
   /// `episode` is now the current story, from 0:00, with a fresh recorder (its saved place is
   /// overwritten right away). The player isn't touched. A bedtime run moves on `steps` stories.
   private func moveToItem(_ episode: Episode, steps: Int = 1) async {
+    replayStart = nil
     creditedThisPlayThrough = []
     interruptedPlayThrough = nil
     // The speaker went on by itself. With nobody chosen it isn't stopped from here (the callers
@@ -1567,10 +1572,11 @@ public struct ListenerHandOver: Equatable, Sendable {
   }
 
   private func performSeek(to seconds: Double) async {
+    if seconds > Self.previousRestartThreshold { replayStart = nil }  // a place the user chose
     if seconds <= Self.previousRestartThreshold { await doFlush() }  // may be past 90% by now
     await player.seek(to: seconds)
-    if seconds <= Self.previousRestartThreshold { await beginReplayIfHeard() }
     position = seconds
+    if seconds <= Self.previousRestartThreshold { await beginReplayIfHeard() }
     // Back to full volume, unless the new place is itself inside a bedtime's last minute.
     applyFade(at: seconds)
     // Saved at once: the recorder only saves every 20 s on its own, and a seek is a choice
@@ -1591,18 +1597,44 @@ public struct ListenerHandOver: Equatable, Sendable {
     do {
       self.recorder = try await makeRecorder(episode, listeners)
       creditedThisPlayThrough = []
-      replayBegins = true
+      replayStart = (place: position, at: clock.now())
     } catch { log.error("starting a replay failed; it is not counted: \(error)") }
+  }
+
+  /// Whether `place` can be from the replay that just began: before 90%, or as far as it can have
+  /// got by now (the phone may have slept while a speaker played it). Always, without one.
+  private func isOfReplay(_ place: Double) -> Bool {
+    guard let replayStart, let duration = current?.durationSec, duration > 0,
+      place >= Self.finishedFraction * duration
+    else { return true }
+    let elapsed = max(0, clock.now().timeIntervalSince(replayStart.at))
+    let reach = replayStart.place + elapsed * Double(max(1, effectiveRate))
+    return place <= reach + Self.previousRestartThreshold
+  }
+
+  /// The story ended before the replay could have: that was the end of the first time, which has
+  /// its listen.
+  private func settleReplayAtEnd() async {
+    guard let episode = current, !isOfReplay(episode.durationSec) else { return }
+    replayStart = nil
+    creditedThisPlayThrough = Set(listeners)
+    do {
+      recorder = try await makeRecorder(
+        episode, listeners, alreadyCredited: creditedThisPlayThrough)
+    } catch {
+      log.error("putting a replay away failed: \(error)")
+      recorder = nil
+    }
   }
 
   /// Who has this listen already when a story starts at `startAt`: the 90% tick credits and saves
   /// the place, so a place saved past it, on the story they were last on, is a listen that is
-  /// carried on (the app was closed since).
+  /// carried on (the app was closed since). Not from the start: that is a replay.
   private func alreadyCredited(
     _ episode: Episode, startAt: Double, saved: [(id: String, place: Double?)]
   ) async -> Set<String> {
     let mark = Self.finishedFraction * episode.durationSec
-    guard episode.durationSec > 0, startAt >= mark else { return [] }
+    guard episode.durationSec > 0, startAt > Self.previousRestartThreshold else { return [] }
     var credited = Set<String>()
     for (id, place) in saved where (place ?? 0) >= mark {
       if await wasLastOn(episode.id, id) { credited.insert(id) }

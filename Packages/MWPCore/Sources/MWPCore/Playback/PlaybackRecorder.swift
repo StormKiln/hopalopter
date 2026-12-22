@@ -131,7 +131,9 @@ public actor PlaybackRecorder {
         let elapsed = epochMillis(clock.now()) - $0
         return elapsed < 0 || Double(elapsed) >= saveInterval * 1000
       } ?? true
-    if due { try await save(position: position) }
+    // The place goes with the listen: after a relaunch it tells that the listen was counted.
+    let credits = listenDone.count < listeners.count && isPastThreshold(position)
+    if due || credits { try await save(position: position) }
     try await recordListenIfNeeded(position: position)
   }
 
@@ -160,10 +162,12 @@ public actor PlaybackRecorder {
   }
 
   private func recordListenIfNeeded(position: Double) async throws {
-    guard episode.durationSec > 0, position >= listenThreshold * episode.durationSec else {
-      return
-    }
+    guard isPastThreshold(position) else { return }
     try await recordListen()
+  }
+
+  private func isPastThreshold(_ position: Double) -> Bool {
+    episode.durationSec > 0 && position >= listenThreshold * episode.durationSec
   }
 
   /// Strictly increasing, assigned synchronously (before any await).

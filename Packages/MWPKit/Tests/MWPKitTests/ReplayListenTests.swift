@@ -36,7 +36,7 @@ private let e1 = "legends-s1-e01"
     h.player.currentTime = d * 0.91
     await h.engine.previous()
     #expect(try await h.listens(a, e1) == 1)
-    await h.send(.time(d * 0.95))
+    await h.send(.time(4), .time(d * 0.95))
     #expect(try await h.listens(a, e1) == 2)
   }
 
@@ -57,7 +57,7 @@ private let e1 = "legends-s1-e01"
     await h.send(.time(d * 0.95))
     #expect(try await h.listens(a, e1) == 1)
     await h.engine.seek(to: 2)
-    await h.send(.time(d * 0.95))
+    await h.send(.time(4), .time(d * 0.95))
     #expect(try await h.listens(a, e1) == 2)
   }
 
@@ -88,7 +88,7 @@ private let e1 = "legends-s1-e01"
     let (h, d) = try await playing([a, b])
     await h.send(.time(d * 0.95))
     await h.engine.previous()
-    await h.send(.time(d * 0.95))
+    await h.send(.time(4), .time(d * 0.95))
     #expect(try await h.listens(a, e1) == 2)
     #expect(try await h.listens(b, e1) == 2)
   }
@@ -99,7 +99,7 @@ private let e1 = "legends-s1-e01"
     await h.send(.time(d * 0.95))
     await h.engine.previous()
     await h.engine.changeListeners([a, b])
-    await h.send(.time(d * 0.95))
+    await h.send(.time(4), .time(d * 0.95))
     #expect(try await h.listens(a, e1) == 2)
     #expect(try await h.listens(b, e1) == 1)
   }
@@ -128,4 +128,127 @@ private let e1 = "legends-s1-e01"
     #expect(try await h.listens(a, e1) == 1)
     #expect(await h.engine.continueTarget()?.episode.id != e1)
   }
+
+  /// Past 90% here, then moved to a speaker.
+  func casting() async throws -> (
+    h: Harness, remote: FakeRemoteMedia, ticker: ManualTicker, duration: Double
+  ) {
+    let (h, d) = try await playing()
+    await h.send(.time(d * 0.95))
+    let remote = FakeRemoteMedia()
+    let ticker = ManualTicker()
+    await h.engine.switchPlayer(to: CastAudioPlayer(remote: remote, ticker: ticker), kind: .remote)
+    #expect(try await h.listens(a, e1) == 1)
+    return (h, remote, ticker, d)
+  }
+
+  /// The speaker still reports the place of its load after Previous, then 0:00 (which says no
+  /// position), and only then a place in the replay.
+  @Test(arguments: [true, false]) func aSpeakersOldPlaceIsNotTheReplays(buffers: Bool) async throws
+  {
+    let (h, remote, ticker, d) = try await casting()
+    await h.engine.previous()
+    remote.position = d * 0.95
+    remote.report(.paused(d * 0.95), item: remote.ours(e1))
+    remote.position = 0
+    remote.report(buffers ? .buffering : .playing(0), item: remote.ours(e1))
+    await h.engine.pause()
+    #expect(try await h.listens(a, e1) == 1)
+    #expect(try await h.saved(a, e1) == 0)
+    await h.engine.resume()
+    remote.position = 3
+    remote.report(.playing(3), item: remote.ours(e1))
+    ticker.tick()
+    await h.engine.flush()
+    #expect(try await h.saved(a, e1) == 3)
+    remote.position = d * 0.95
+    remote.report(.playing(d * 0.95), item: remote.ours(e1))
+    await h.engine.flush()
+    #expect(try await h.listens(a, e1) == 2)
+  }
+
+  /// The replay was heard on the speaker while the app was suspended: it counts.
+  @Test func aReplayHeardWhileTheAppSleptCounts() async throws {
+    let clock = ReplayClock()
+    let h = try await Harness(clock: clock)
+    let index = try #require(h.catalog.index)
+    let d = try #require(index.episode(e1)).durationSec
+    await h.engine.play(episodeId: e1, listeners: [a], reason: .userSelected)
+    await h.send(.time(d * 0.95))
+    clock.advance(1)
+    await h.engine.previous()
+    await h.send(.time(d * 0.95))
+    #expect(try await h.listens(a, e1) == 1)
+    clock.advance(d)
+    await h.send(.time(d * 0.95))
+    #expect(try await h.listens(a, e1) == 2)
+  }
+
+  /// The story ends just as Previous is tapped.
+  @Test func theOldEndIsNotTheReplays() async throws {
+    let (h, d) = try await playing()
+    await h.send(.time(d - 0.2))
+    h.player.onSeek = { h.emit(.ended) }
+    await h.engine.previous()
+    h.player.onSeek = nil
+    await h.drain()
+    #expect(try await h.listens(a, e1) == 1)
+  }
+
+  /// The same on a speaker, which goes on to its next story.
+  @Test func theSpeakersMoveAtTheOldEndIsNotTheReplays() async throws {
+    let (h, d) = try await playing()
+    h.engine.sleepTimer.set(.off)
+    let remote = FakeAudioPlayer()
+    await h.engine.switchPlayer(to: remote, kind: .remote)
+    remote.emit(.time(d - 0.2))
+    await remote.drain()
+    remote.onSeek = {
+      remote.emit(.itemChanged(episodeId: "legends-s1-e02", finished: true, catchingUp: false))
+    }
+    await h.engine.previous()
+    remote.onSeek = nil
+    await remote.drain()
+    #expect(h.engine.current?.id == "legends-s1-e02")
+    #expect(try await h.listens(a, e1) == 1)
+  }
+
+  /// The place is saved with the listen, so an app closed straight after knows it was counted.
+  @Test func thePlaceIsSavedWhenTheListenIsCounted() async throws {
+    let h = try await Harness(clock: ReplayClock())
+    let index = try #require(h.catalog.index)
+    let d = try #require(index.episode(e1)).durationSec
+    await h.engine.play(episodeId: e1, listeners: [a], reason: .userSelected)
+    await h.send(.time(d * 0.9 - 5), .time(d * 0.9 + 1))
+    #expect(try await h.listens(a, e1) == 1)
+    #expect(try await h.saved(a, e1) == d * 0.9 + 1)
+    await h.send(.time(d * 0.9 + 3))
+    #expect(try await h.saved(a, e1) == d * 0.9 + 1)  // once, not on every tick after
+  }
+
+  /// One heard it past 90%, the other is half way: starting from half way is no replay.
+  @Test func joiningAnotherListenersPlaceIsNotAReplay() async throws {
+    let h = try await Harness()
+    let index = try #require(h.catalog.index)
+    let d = try #require(index.episode(e1)).durationSec
+    try await h.store.upsert(
+      ProfileState(profileId: a, lastEpisodeId: e1, updatedAt: old, deviceId: "dev"))
+    try await h.store.insert(
+      ListenEvent(id: UUID(), profileId: a, episodeId: e1, completedAt: old + 50, deviceId: "dev"))
+    try await h.seed(a, e1, d * 0.95)
+    try await h.seed(b, e1, d * 0.5)
+    await h.engine.play(episodeId: e1, listeners: [a, b], reason: .userSelected)
+    #expect(h.player.loads.last?.startAt == d * 0.5)
+    await h.send(.time(d * 0.96))
+    #expect(try await h.listens(a, e1) == 1)
+    #expect(try await h.listens(b, e1) == 1)
+  }
+}
+
+/// Moves only when told to.
+private final class ReplayClock: WallClock, @unchecked Sendable {
+  private let lock = NSLock()
+  private var date = Date(timeIntervalSince1970: 1_800_000_000)
+  func now() -> Date { lock.withLock { date } }
+  func advance(_ seconds: TimeInterval) { lock.withLock { date.addTimeInterval(seconds) } }
 }
