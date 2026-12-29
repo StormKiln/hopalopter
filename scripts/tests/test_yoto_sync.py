@@ -263,7 +263,8 @@ def test_login_uses_pkce_and_stores_the_tokens(config):
     digest = ys.hashlib.sha256(form["code_verifier"].encode()).digest()
     assert base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == seen["code_challenge"]
     assert (form["code"], form["client_id"]) == ("the-code", "client")
-    assert "offline_access" in seen["scope"]
+    scopes = {"user:content:view", "user:content:manage", "offline_access"}
+    assert set(seen["scope"].split()) == scopes
     assert (config / "yoto-token.json").is_file()
 
 

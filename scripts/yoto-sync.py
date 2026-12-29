@@ -37,7 +37,8 @@ from mwp.content import ART_TYPES, AUDIO_TYPES, ContentError, collect
 API = "https://api.yotoplay.com"
 LOGIN = "https://login.yotoplay.com"
 REDIRECT = "http://127.0.0.1:8787/callback"
-SCOPE = "user:content:manage offline_access"
+# `manage` is documented to include `view`, but reading a playlist back is refused without it.
+SCOPE = "user:content:view user:content:manage offline_access"
 USER_AGENT = "hopalopter-yoto-sync/1.0"
 CONFIG_DIR = Path("~/.config/hopalopter").expanduser()
 STATE_FILE = "yoto-cards.json"
