@@ -179,10 +179,10 @@ find "$OUT" -mindepth 1 ! -name README.md -exec rm -rf {} +
 (cd "$ROOT/backend" && uv run --locked python - "$SRC" "$OUT" <<'PY'
 import shutil, sys, time
 from pathlib import Path
-from mwp.content import _collect
+from mwp.content import collect
 
 src, out = Path(sys.argv[1]), Path(sys.argv[2])
-_, sources = _collect(src, int(time.time()))
+_, sources = collect(src, int(time.time()))
 for key, path in sources.items():
     dest = out / key
     dest.parent.mkdir(parents=True, exist_ok=True)

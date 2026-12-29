@@ -126,10 +126,10 @@ def _season_dir(collection_dir: Path, n: int, problems: list[str]) -> Path:
 
 
 def build_catalog(content_dir: Path, version: int) -> dict[str, Any]:
-    return _collect(content_dir, version)[0]
+    return collect(content_dir, version)[0]
 
 
-def _collect(content_dir: Path, version: int) -> tuple[dict[str, Any], dict[str, Path]]:
+def collect(content_dir: Path, version: int) -> tuple[dict[str, Any], dict[str, Path]]:
     """Returns the catalog plus every uploadable file keyed by its S3 key."""
     problems: list[str] = []
     meta_path = content_dir / "metadata.yaml"
@@ -399,7 +399,7 @@ def sync_content(
     media uploaded. Returns the keys uploaded; CloudFront invalidates the catalog and any
     media that replaced an existing object.
     """
-    catalog, sources = _collect(content_dir, int(time.time()))
+    catalog, sources = collect(content_dir, int(time.time()))
     body = json.dumps(catalog, indent=2, ensure_ascii=False)
     (content_dir / CATALOG).write_text(body)
     uploaded: list[str] = []
