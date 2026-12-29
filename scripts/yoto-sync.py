@@ -51,7 +51,7 @@ MAX_CARD_BYTES = 500_000_000
 MAX_TRACK_BYTES = 100_000_000
 MAX_TRACK_SECONDS = 3600
 MAX_TITLE = 140
-# Yoto stores uploads as Opus at 80-93 kbit/s (measured); 96 kbit/s leaves some room.
+# Yoto stores uploads as Opus: 93 kbit/s on average over 28 stories, 80-104 for one story.
 STORED_BYTES_PER_SECOND = 12_000
 COVER_SIZE = (638, 1011)  # the API's default cover; it crops anything of another shape
 COVER_STYLE = 1  # raise when `render_cover` changes, so existing playlists get the new cover
