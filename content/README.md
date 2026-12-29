@@ -172,7 +172,10 @@ Then, in the Yoto app, open the playlist, choose **Link to a MYO Card** and hold
 phone. The API cannot do this step.
 
 - *Limits.* Yoto allows 100 tracks and 500 MB per card, and 100 MB and 1 hour per track. A larger
-  season becomes several playlists, titled "(1 of 2)" and so on.
+  season becomes several playlists, titled "(1 of 2)" and so on. The script counts the
+  500 MB in the size Yoto stores (it re-encodes uploads, to about 40 MB per hour), not to the source files.
+- *Covers.* Yoto covers are tall and it crops square artwork, so the script sends the whole
+  artwork over a blurred copy of itself.
 - *Updates.* `content/yoto-cards.json` (gitignored) records each season's playlist. Keep it:
   without it a run makes new playlists. Unchanged playlists are skipped (`FORCE=1` updates them
   anyway), and an update replaces the playlist's stories, title and cover but keeps the icons and

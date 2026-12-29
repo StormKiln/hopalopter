@@ -19,6 +19,7 @@ import base64
 import hashlib
 import http.client
 import http.server
+import io
 import json
 import os
 import secrets
@@ -32,7 +33,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from mwp.content import ART_TYPES, AUDIO_TYPES, ContentError, collect
+from mwp.content import AUDIO_TYPES, ContentError, collect
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 API = "https://api.yotoplay.com"
 LOGIN = "https://login.yotoplay.com"
@@ -49,6 +51,10 @@ MAX_CARD_BYTES = 500_000_000
 MAX_TRACK_BYTES = 100_000_000
 MAX_TRACK_SECONDS = 3600
 MAX_TITLE = 140
+# Yoto stores uploads as Opus at 80-93 kbit/s (measured); 96 kbit/s leaves some room.
+STORED_BYTES_PER_SECOND = 12_000
+COVER_SIZE = (638, 1011)  # the API's default cover; it crops anything of another shape
+COVER_STYLE = 1  # raise when `render_cover` changes, so existing playlists get the new cover
 # The public icon the Yoto docs use; the player shows the story number over it.
 ICON = "yoto:#aUm9i3ex3qqAMYBv-i-O-pYMKuMJGICtR3Vhf289u2Q"
 
@@ -287,7 +293,7 @@ class Card:
 
     @property
     def size(self) -> int:
-        return sum(e["sizeBytes"] for e in self.episodes)
+        return sum(stored_size(e) for e in self.episodes)
 
     @property
     def seconds(self) -> float:
@@ -297,8 +303,27 @@ class Card:
         """Changes when anything the playlist shows or plays does."""
         cover = hashlib.sha256(self.cover.read_bytes()).hexdigest() if self.cover else None
         tracks = [[e["sha256"], e["title"], e["number"]] for e in self.episodes]
-        value = json.dumps([self.title, self.description, cover, tracks])
+        value = json.dumps([self.title, self.description, cover, COVER_STYLE, tracks])
         return hashlib.sha256(value.encode()).hexdigest()
+
+
+def stored_size(episode: dict[str, Any]) -> int:
+    """About what Yoto keeps of a story; the real size is checked after transcoding."""
+    return min(episode["sizeBytes"], round(episode["durationSec"] * STORED_BYTES_PER_SECOND))
+
+
+def render_cover(path: Path) -> bytes:
+    """The whole artwork across the card's width, over a blurred, darker copy filling the rest."""
+    with Image.open(path) as im:
+        art = im.convert("RGB")
+    back = ImageOps.fit(art, COVER_SIZE).filter(ImageFilter.GaussianBlur(30))
+    back = ImageEnhance.Brightness(back).enhance(0.7)
+    front = ImageOps.contain(art, COVER_SIZE)
+    x, y = ((b - f) // 2 for b, f in zip(COVER_SIZE, front.size, strict=True))
+    back.paste(front, (x, y))
+    out = io.BytesIO()
+    back.save(out, "JPEG", quality=92)
+    return out.getvalue()
 
 
 def split(episodes: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -306,11 +331,11 @@ def split(episodes: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     parts: list[list[dict[str, Any]]] = []
     size = 0
     for e in episodes:
-        if not parts or len(parts[-1]) == MAX_TRACKS or size + e["sizeBytes"] > MAX_CARD_BYTES:
+        if not parts or len(parts[-1]) == MAX_TRACKS or size + stored_size(e) > MAX_CARD_BYTES:
             parts.append([])
             size = 0
         parts[-1].append(e)
-        size += e["sizeBytes"]
+        size += stored_size(e)
     return parts
 
 
@@ -413,14 +438,14 @@ class Yoto:
             waited += POLL_SECONDS
         raise YotoError(f"{name} was not transcoded in time (last HTTP {status}); run again later")
 
-    def upload_cover(self, path: Path) -> str:
+    def upload_cover(self, jpeg: bytes) -> str:
         query = urlencode({"autoconvert": "true", "coverType": "default"})
         got = self._ok(
             "cover upload",
             "POST",
             f"/media/coverImage/user/me/upload?{query}",
-            path,
-            ART_TYPES[path.suffix.lower()],
+            jpeg,
+            "image/jpeg",
         )
         url = (got.get("coverImage") or {}).get("mediaUrl")
         if not url:
@@ -524,7 +549,7 @@ def sync(content: Path, season: str, apply: bool, force: bool, yoto: Yoto) -> No
             action = "up to date"
         print(
             f"\n{card.key}  {card.title}\n  {action}: {len(card.episodes)} stories, "
-            f"{_mb(card.size)}, {card.seconds / 3600:.1f} h",
+            f"about {_mb(card.size)} on Yoto, {card.seconds / 3600:.1f} h",
             flush=True,
         )
         if not apply or action == "up to date":
@@ -541,7 +566,7 @@ def sync(content: Path, season: str, apply: bool, force: bool, yoto: Yoto) -> No
         for n, (e, path) in enumerate(zip(card.episodes, card.files, strict=True), start=1):
             print(f"  [{n}/{len(card.files)}] {e['title']} ({_mb(e['sizeBytes'])})", flush=True)
             transcodes.append(yoto.upload_audio(path, e["sha256"], AUDIO_TYPES[e["format"]]))
-        cover = yoto.upload_cover(card.cover) if card.cover else None
+        cover = yoto.upload_cover(render_cover(card.cover)) if card.cover else None
         card_id = yoto.save_card(card_body(card, transcodes, cover, existing))
         state[card.key] = {"cardId": card_id, "fingerprint": fingerprint, "title": card.title}
         write_private(state_path, state)

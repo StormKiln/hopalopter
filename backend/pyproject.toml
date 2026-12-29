@@ -27,6 +27,7 @@ dev = [
     "botocore[crt]>=1.44.20",
     "cryptography>=51",
     "moto[dynamodb,s3,ssm,server]>=5.2.7",
+    "pillow>=13.0.0",
     "pytest",
     "ruff",
 ]

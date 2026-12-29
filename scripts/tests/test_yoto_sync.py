@@ -2,6 +2,7 @@
 
 import base64
 import importlib.util
+import io
 import json
 import shutil
 import socket
@@ -12,6 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from PIL import Image
 
 SPEC = importlib.util.spec_from_file_location(
     "yoto_sync", Path(__file__).resolve().parents[1] / "yoto-sync.py"
@@ -93,7 +95,7 @@ class FakeYoto:
 def content(tmp_path: Path) -> Path:
     root = tmp_path / "content"
     (root / "art").mkdir(parents=True)
-    (root / "art/c.jpg").write_bytes(b"\xff\xd8\xffcover")
+    Image.new("RGB", (100, 100), (200, 0, 0)).save(root / "art/c.jpg")
     (root / "metadata.yaml").write_text(META)
     for name in ("season-01/1 One", "season-01/2 Two", "season-01/3 Three", "season-02/1 Bonus"):
         dest = root / "legends" / f"{name}.mp3"
@@ -203,7 +205,7 @@ def test_playlist_deleted_in_the_app_is_not_silently_remade(content, config, cap
 
 
 def test_splits_by_size_and_by_track_count(monkeypatch):
-    eps = [{"id": n, "sizeBytes": 40} for n in range(5)]
+    eps = [{"id": n, "sizeBytes": 40, "durationSec": 9} for n in range(5)]
     monkeypatch.setattr(ys, "MAX_CARD_BYTES", 100)
     assert [[e["id"] for e in p] for p in ys.split(eps)] == [[0, 1], [2, 3], [4]]
     monkeypatch.setattr(ys, "MAX_CARD_BYTES", 1000)
@@ -287,3 +289,18 @@ def test_login_port_in_use_is_explained(monkeypatch):
         monkeypatch.setattr(ys, "REDIRECT", f"http://127.0.0.1:{port}/callback")
         with pytest.raises(ys.YotoError, match=f"cannot listen on port {port}"):
             ys.browser_code("https://login.invalid/", "s")
+
+
+def test_cover_shows_the_whole_artwork_at_the_card_shape(tmp_path):
+    art = Image.new("RGB", (1400, 1400), (200, 0, 0))
+    art.paste((0, 200, 0), (0, 0, 60, 1400))  # a left edge that a crop would lose
+    art.save(tmp_path / "a.png")
+    cover = Image.open(io.BytesIO(ys.render_cover(tmp_path / "a.png")))
+    assert (cover.format, cover.size) == ("JPEG", ys.COVER_SIZE)
+    r, g, _ = cover.getpixel((5, ys.COVER_SIZE[1] // 2))
+    assert g > 150 > r
+
+
+def test_size_is_what_yoto_stores_not_the_source():
+    assert ys.stored_size({"sizeBytes": 34_000_000, "durationSec": 1238}) == 14_856_000
+    assert ys.stored_size({"sizeBytes": 1000, "durationSec": 1238}) == 1000
