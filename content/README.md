@@ -150,3 +150,34 @@ magic-woods:
 ```
 
 After an apply run `make content-build` to check the catalog, then `make content-sync`.
+
+## Yoto cards
+
+`make content-yoto` makes one playlist per season in your Yoto library, with the stories in play
+order, their titles and the season artwork. You then link each playlist to a blank Make Your Own
+card. The script is `scripts/yoto-sync.py`; its tests are `make content-yoto-test`.
+
+Once: create a **public** client at [dashboard.yoto.dev](https://dashboard.yoto.dev/) with the
+callback URL `http://127.0.0.1:8787/callback`, put its client id in
+`~/.config/hopalopter/yoto-client-id` (or `YOTO_CLIENT_ID`), and run `make yoto-login`. The tokens
+are stored in `~/.config/hopalopter/yoto-token.json`; do not share that file.
+
+```
+make content-yoto                               # dry run: every season, stories, size, length
+make content-yoto SEASON=legends-s12 APPLY=1    # upload one season
+make content-yoto SEASON=all APPLY=1            # upload everything new or changed
+```
+
+Then, in the Yoto app, open the playlist, choose **Link to a MYO Card** and hold the card to the
+phone. The API cannot do this step.
+
+- *Limits.* Yoto allows 100 tracks and 500 MB per card, and 100 MB and 1 hour per track. A larger
+  season becomes several playlists, titled "(1 of 2)" and so on. The script counts the
+  500 MB in the size Yoto stores (it re-encodes uploads, to about 40 MB per hour), not the source files.
+- *Covers.* Yoto covers are tall and it crops square artwork, so the script sends the whole
+  artwork over a blurred copy of itself.
+- *Updates.* `content/yoto-cards.json` (gitignored) records each season's playlist. Keep it:
+  without it a run makes new playlists. Unchanged playlists are skipped (`FORCE=1` updates them
+  anyway), and an update replaces the playlist's stories, title and cover but keeps the icons and
+  settings chosen in the app. Audio Yoto already has is not uploaded again.
+- *Deleting.* The script never deletes a playlist; it names the ones no season needs any more.

@@ -484,6 +484,21 @@ content-patreon:
 content-patreon-test:
 	uv run --quiet --project backend --locked pytest -q scripts/tests/test_patreon_import.py
 
+.PHONY: yoto-login content-yoto content-yoto-test
+
+# One Yoto playlist per season (content/README.md, "Yoto cards"). `make yoto-login` once, then a dry
+# run by default; `make content-yoto SEASON=<season id>|all APPLY=1` uploads. FORCE=1 also updates
+# playlists that are up to date.
+yoto-login:
+	uv run --quiet --project backend --locked python -I scripts/yoto-sync.py login
+
+content-yoto:
+	uv run --quiet --project backend --locked python -I scripts/yoto-sync.py sync "$(CONTENT_DIR)" $(if $(SEASON),--season "$(SEASON)") $(if $(APPLY),--apply) $(if $(FORCE),--force)
+
+# Offline tests of scripts/yoto-sync.py (a fake Yoto API).
+content-yoto-test:
+	uv run --quiet --project backend --locked pytest -q scripts/tests/test_yoto_sync.py
+
 .PHONY: app-testflight-check app-testflight-preflight app-archive app-testflight-upload app-testflight app-testflight-status testflight-tester testflight-test testflight-lint
 
 # TestFlight (docs/release.md). Team, bundle id and API host come from App/Config/*.xcconfig; the
@@ -568,5 +583,5 @@ testflight-test:
 	uv run --quiet --project backend --locked pytest -q scripts/tests
 
 testflight-lint:
-	uv run --quiet --project backend --locked ruff check --config backend/pyproject.toml scripts/asc.py scripts/import-content.py scripts/patreon-import.py scripts/tests
-	uv run --quiet --project backend --locked ruff format --check --config backend/pyproject.toml scripts/asc.py scripts/import-content.py scripts/patreon-import.py scripts/tests
+	uv run --quiet --project backend --locked ruff check --config backend/pyproject.toml scripts/asc.py scripts/import-content.py scripts/patreon-import.py scripts/yoto-sync.py scripts/tests
+	uv run --quiet --project backend --locked ruff format --check --config backend/pyproject.toml scripts/asc.py scripts/import-content.py scripts/patreon-import.py scripts/yoto-sync.py scripts/tests
