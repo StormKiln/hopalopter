@@ -252,7 +252,14 @@ def browser_code(url: str, state: str, timeout: float = 300) -> str:
             pass
 
     redirect = urlsplit(REDIRECT)
-    with http.server.HTTPServer((redirect.hostname or "", redirect.port or 0), Handler) as server:
+    try:
+        server = http.server.HTTPServer((redirect.hostname or "", redirect.port or 0), Handler)
+    except OSError as e:
+        raise YotoError(
+            f"cannot listen on port {redirect.port} for the sign-in ({e.strerror}). `make "
+            f"backend-local` uses it too; `lsof -nP -iTCP:{redirect.port}` shows what has it"
+        ) from None
+    with server:
         print(f"Open this URL in your browser to sign in to Yoto:\n\n{url}\n", flush=True)
         server.timeout = 1
         deadline = time.monotonic() + timeout

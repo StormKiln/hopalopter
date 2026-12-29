@@ -4,6 +4,7 @@ import base64
 import importlib.util
 import json
 import shutil
+import socket
 import stat
 import sys
 import time
@@ -277,3 +278,11 @@ def test_callback_checks_the_state():
 def test_only_https_is_sent():
     with pytest.raises(ys.YotoError, match="not https"):
         ys.http_send("GET", "http://example.invalid/", {}, None)
+
+
+def test_login_port_in_use_is_explained(monkeypatch):
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = taken.getsockname()[1]
+        monkeypatch.setattr(ys, "REDIRECT", f"http://127.0.0.1:{port}/callback")
+        with pytest.raises(ys.YotoError, match=f"cannot listen on port {port}"):
+            ys.browser_code("https://login.invalid/", "s")
